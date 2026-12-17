@@ -17,9 +17,10 @@ Before creating an agent, confirm that your relay accepts a new public key
 without owner attestation (NIP-OA). Ask the relay operator if you don't know the
 admission policy. An open relay can accept the key directly. On a managed relay,
 ask the operator whether they can explicitly admit the generated key under the
-existing policy. [Optional owner enrollment](enrollment.md) signs a grant for
-the agent's profile only. It cannot satisfy a relay requiring a grant for
-admission or every message. Do not change relay policy just to run the
+existing policy. Read the [relay access implications](enrollment.md#before-signing)
+before signing any grant. The worker only attaches it to profiles, so
+it cannot satisfy a relay requiring a grant for admission or every message.
+Do not change relay policy just to run the
 quickstart. Use `wss://`; plain `ws://` is only allowed for literal loopback
 addresses.
 
@@ -124,7 +125,8 @@ buzz-admin add-member --pubkey "$AGENT_PUBKEY" --role member
 
 This command admits the key without joining default channels. Invite claims
 and some other administrator add paths may auto-join channels. Signing a
-profile grant (NIP-OA) does not join channels or admit a relay member.
+profile grant (NIP-OA) does not join channels or register a relay member.
+It may allow virtual membership on NIP-AA relays.
 
 Start from the Linux operator login. You can do this before choosing a channel:
 

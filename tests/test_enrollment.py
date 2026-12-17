@@ -50,7 +50,10 @@ class EnrollmentTests(unittest.TestCase):
 
     def test_local_signer_reconstructs_digest_and_rejects_untrusted_scope(self):
         request = signing_request(public(AGENT), public(OWNER), None)
+        for warning in ("NIP-AA", "read and write", "outlast", "NIP-IA"):
+            self.assertIn(warning, request["notice"])
         response = {"schema_version": 1, "operation": "owner", "ok": True, "data": request}
+        self.assertEqual(checked_request(json.dumps(request)), checked_request(json.dumps(response)))
         with tempfile.TemporaryDirectory() as temp:
             source, dest = Path(temp) / "request", Path(temp) / "tag"
             source.write_text(json.dumps(response))

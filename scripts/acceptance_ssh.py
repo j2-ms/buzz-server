@@ -75,5 +75,5 @@ if __name__ == "__main__":
     parser.add_argument("--disposable", required=True, action="store_true")
     parser.parse_args()
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix="buzz-ssh-") as directory:
+    with tempfile.TemporaryDirectory(prefix="buzz-ssh-", dir=Path.home()) as directory:
         run(Path(directory))

@@ -10,7 +10,11 @@ from .storage import agent_id, read_private
 
 
 NOTICE = ("Signing publicly links this agent to your Buzz identity across relays. "
-          "The agent may attach the grant to kind-0 profiles before the stated cutoff. "
+          "Buzz Server attaches the grant only to kind-0 profiles before the cutoff. "
+          "On NIP-AA relays where you are a member, anyone controlling the agent key may reuse it "
+          "to log in as the agent with relay-level read and write access, regardless of kind=0. "
+          "Sessions may outlast the cutoff. NIP-IA may let you archive the agent using its current "
+          "attested profile even after the cutoff. "
           "Other agents may admit it as a same-owner peer. This grants no host access. "
           "Check both public keys and the cutoff on the signing device. Never send the owner secret.")
 
@@ -18,7 +22,7 @@ NOTICE = ("Signing publicly links this agent to your Buzz identity across relays
 def register(commands, parser):
     owner = commands.add_parser("owner", help="Request, install or clear a signed profile grant")
     actions = owner.add_subparsers(dest="owner_operation", required=True, parser_class=parser)
-    request = actions.add_parser("request", help="Prepare a profile-only NIP-OA signing request")
+    request = actions.add_parser("request", help="Prepare a kind-0 NIP-OA signing request and review relay implications")
     request.add_argument("id", type=agent_id)
     request.add_argument("--expires", type=int, help="Exclusive Unix timestamp (default in 30 days)")
     enroll = actions.add_parser("enroll", help="Check and install an owner-signed profile grant while stopped")

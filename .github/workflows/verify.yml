@@ -2,7 +2,7 @@ name: Verify
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'codex/desktop-management', 'codex/alternate-harnesses']
   push:
     branches: [main]
 
@@ -17,7 +17,7 @@ jobs:
   offline:
     name: Offline verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -53,3 +53,30 @@ jobs:
           /usr/bin/python3 -B scripts/build_release.py --version "$version" --output "$stage/rebuild.pyz"
           test "$version" = "$(/usr/bin/python3 -IB "$stage/buzz-server.pyz" --version)"
           cmp "$stage/buzz-server.pyz" "$stage/rebuild.pyz"
+      - name: Check signed profiles and two client sessions in pinned Buzz Desktop
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/buzz-app"
+          git clone --depth=1 --branch v1.0.19 https://github.com/block/buzz-app.git "$app"
+          test "$(git -C "$app" rev-parse HEAD)" = 8cdfc8845a26a85c3102eb344cb87846cfd70957
+          export PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
+          node --version
+          (cd "$app" && timeout 240s npx --yes pnpm@11.28.8 install --ignore-scripts --frozen-lockfile)
+          timeout 90s /usr/bin/python3 -IB scripts/acceptance_owner.py --disposable --app "$app"
+      - name: Check source and packaged CLI with pinned Buzz and loopback fixtures
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          test "$(id -u)" != 0
+          tools=$(mktemp -d "$RUNNER_TEMP/buzz-tools.XXXXXXXX")
+          timeout 120s /usr/bin/python3 -B -c 'from buzz_server.dependencies import acquire, PACKAGES, Path, sys; acquire(PACKAGES[0], Path(sys.argv[1]))' "$tools"
+          for mode in source releases; do
+            extra=()
+            if [ "$mode" = releases ]; then extra+=(--releases); fi
+            sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+              -p Delegate=yes -p MemoryMax=1G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=300 \
+              /usr/bin/python3 -IB "$PWD/scripts/acceptance.py" --disposable --tools "$tools" "${extra[@]}"
+          done

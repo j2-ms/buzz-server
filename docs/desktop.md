@@ -1,0 +1,118 @@
+# Manage dedicated agents from Buzz Desktop
+
+The optional [Remote agents plugin](../desktop) targets [Buzz Desktop
+v1.0.19](https://github.com/block/buzz-app/tree/v1.0.19).
+The [page and process APIs](https://github.com/block/buzz-app/blob/v1.0.19/docs/plugin-authoring-guide.md)
+let an installed plugin run a declared OpenSSH client. The supported agent
+hooks do not inject a run target into the built-in local creation form or
+provide a general terminal for provider login. The plugin therefore uses its
+own **Remote agents** page and leaves interactive sign-in to the operator.
+It never starts a local copy. The CLI works independently of the plugin.
+
+## Grant access
+
+Use one operator login for the host's [dedicated agents](service-accounts.md).
+Prepare an existing account per agent and check it with `doctor --account`.
+Use the standard CLI installation and state paths, or specify the matching
+absolute paths in the forced command. Keep the operator's interactive key
+separate. Do not give Desktop an unrestricted login.
+
+1. Create a separate SSH key for each Desktop. On the host the operator
+   authorizes its **public** key with one restricted entry in the operator's
+   `authorized_keys`. Here the only permitted ID is `assistant` and its
+   only permitted service account is `buzz-assistant`. Replace the absolute
+   launcher path and public key. Repeat `--grant ID=ACCOUNT` inside the
+   command for additional authorized pairs.
+
+   ```text
+   restrict,command="/home/operator/.local/bin/buzz-server --json desktop --grant assistant=buzz-assistant" ssh-ed25519 PUBLIC_KEY
+   ```
+
+   Use ordinary OpenSSH forced commands with no environment overrides,
+   forwarding, PTY or user startup scripts for these keys. Protect the
+   operator's login files and launcher. A grant permits **full lifecycle**
+   including deletion, changing the principal, prompt and relay, and
+   running the harness with the dedicated account's access. Only grant
+   this to operators trusted with that agent and its provider access.
+   Never share the account with another agent. Removing the line denies
+   new sessions. Check outstanding operations separately.
+2. On the Desktop machine configure a dedicated SSH alias. Verify the
+   host key fingerprint out of band with the administrator and install
+   the verified host key in the client's known hosts file. Use a protected
+   desktop key accessible to OpenSSH without prompting. Use an alias with
+   no shell hooks, proxy commands, multiplexing or additional identities.
+
+   ```sshconfig
+   Host lab-agents
+       HostName lab.example.org
+       User operator
+       IdentityFile ~/.ssh/buzz-lab
+       IdentitiesOnly yes
+       StrictHostKeyChecking yes
+   ```
+
+3. Review the plugin code, then import the `desktop` directory containing
+   `manifest.json` and `plugin.js` as a local plugin. Like other Buzz
+   plugins it runs inside Desktop and has the user's trust. It requires
+   OpenSSH on Desktop's executable path. Do not install it in an untrusted
+   Desktop environment. The forced command restricts the SSH key, not
+   other authority on the Desktop device.
+4. Choose **Remote agents**, enter `lab-agents` and select **Connection
+   Test**. SSH must authenticate the pinned host and restricted key. Only
+   the literal command `buzz-server-desktop-v1` is accepted. The CLI
+   returns protocol 1, version and permitted bindings. A successful probe
+   does not create a store, inspect units, run sudo or test any reply.
+   A host-key error requires an independent fingerprint check. For access
+   denial check the key and grants. For a missing or incompatible CLI
+   verify the launcher path, plugin and CLI versions.
+
+**Privilege boundary.** The CLI runs unprivileged. The same existing
+noninteractive sudo authorization must cover each fixed effect for any
+mutation. Ordinary terminal-scoped sudo timestamps do not carry over to a
+new SSH session. Where that authority is unavailable, use the operator's
+interactive CLI for those steps. Never weaken local policy, forward a
+password or add a sudo grant for Desktop. Provider setup always uses the
+operator's own terminal. Connection Test and inventory work without sudo.
+
+## Manage the same agent from two clients
+
+- Choose **Refresh agents** to read the current host inventory. Create an
+  agent for an available grant, choose its profile and prompt and supply
+  the principal's public key and relay. Creation leaves it stopped.
+  [Owner signing](enrollment.md) is optional. Check the displayed keys and
+  relay implications before signing on the owner's device. Paste only the
+  signed JSON tag. No remote private key is requested.
+- In a trusted interactive operator terminal run
+  `buzz-server inference configure assistant` and complete provider setup.
+  Follow [relay admission and first reply](quickstart.md#first-reply).
+  Start from Desktop. Close the first Desktop and mention the agent in a
+  joined channel on Mobile. Confirm a new threaded reply by this public key.
+  Mobile needs no SSH connection.
+- Use a second restricted key with the same grant. Test and refresh on the
+  second Desktop. Compare the public identity and revision with
+  `buzz-server show assistant`. Configure replaces the complete profile,
+  principal, relay and configured prompt. The form starts empty because
+  private prompts are never sent back. Keep the previous policy or explicitly
+  select another. An approved operator prompt snapshot still takes precedence.
+  A running worker restarts. Verify the profile in Buzz and send a fresh
+  mention. Concurrent edits from stale revisions are refused.
+- Stop and confirm the inactive service from the CLI. Verify no new replies.
+  Restart from the CLI, refresh from Desktop and check a new reply. To
+  retire the fixture choose **Remove**, then **Confirm**. The system unit
+  must be stopped and removed. The ID, account and private state remain
+  reserved. Confirm absence in `buzz-server list` and no further replies.
+
+The plugin holds the selected alias and view in memory. It sends one bounded
+JSON request on SSH stdin for each operation. Only the static marker appears
+in the remote command. The CLI's v1 envelope and exit status carry the result.
+Timeouts and disconnects can leave outcomes uncertain. Refresh and check the
+CLI before retrying. Complete interrupted create or delete with the original
+inputs from an operator terminal.
+
+## Verification limits
+
+`scripts/acceptance_ssh.py --disposable` uses throwaway SSH identities and a
+loopback sshd to exercise host verification, key rejection, missing CLI and
+the non-mutating probe. `tests/test_account_cli.py` uses a synthetic system
+manager and verifies CLI and Desktop lifecycle calls share state. Neither
+proves a Mobile reply or native Desktop deployment.
