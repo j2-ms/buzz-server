@@ -97,10 +97,17 @@ def manifest_path(bindings, ident):
 
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
-    optional = {"sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation"}
+    optional = {"sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
+                "initial_enrollment_supported", "owner_change_pending", "enrolled_owner", "profile_change_pending"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
             or not config.valid_sender_policy(config.sender_policy(value))
             or value.get("initial_sender_policy_supported", True) is not True
+            or value.get("initial_enrollment_supported", True) is not True
+            or value.get("owner_change_pending", True) is not True
+            or "profile_change_pending" in value and (not isinstance(value["profile_change_pending"], str)
+                                                      or not re.fullmatch("[0-9a-f]{64}", value["profile_change_pending"]))
+            or "enrolled_owner" in value and (not isinstance(value["enrolled_owner"], str)
+                                              or not re.fullmatch("[0-9a-f]{64}", value["enrolled_owner"]))
             or value.get("sender_policy_pending", True) is not True
             or "reply_observation" in value and not valid_reply_observation(value["reply_observation"])
             or type(value["version"]) is not int or value["version"] != 1 or value["id"] != ident
@@ -157,7 +164,8 @@ class Lifecycle:
         write_json(manifest_path(self.bindings, self.binding.id), doc)
 
     def target(self, operation, request=None, *, stdin=None, terminal=False):
-        if operation not in {"install", "apply", "desired", "status", "inference", "delete"}:
+        if operation not in {"install", "apply", "desired", "status", "inference", "delete", "principal", "enroll",
+                             "profile-show", "profile-set"}:
             raise ValueError("unknown target operation")
         # Private prompts/configuration travel on stdin, never process argv.
         request_source = repr(request or {}) if terminal or operation == "install" else "json.loads(sys.stdin.buffer.read(131073))"
@@ -176,12 +184,16 @@ class Lifecycle:
             data = json.loads(result)
             if not isinstance(data, dict):
                 raise ValueError()
-            if operation in {"install", "desired", "delete"}:
+            if operation in {"install", "desired", "delete", "enroll", "profile-set"}:
                 field = "installed" if operation == "install" else "applied"
                 if set(data) != {field} or data[field] is not True:
                     raise ValueError()
+            if operation == "profile-show":
+                if set(data) != {"profile"}:
+                    raise ValueError()
+                config.validate_profile(data["profile"])
             return data
-        except (ValueError, UnicodeError):
+        except (Error, ValueError, RecursionError):
             raise Error("target_report", "The target returned an invalid report. It does not authorize system-service actions.") from None
 
     def install_payload(self, *, structured=False):
@@ -277,6 +289,7 @@ class Lifecycle:
         candidate, prompt = self.configuration(doc, path, prepared)
         acquired = self.install_payload(structured=structured)
         doc["initial_sender_policy_supported"] = True
+        doc["initial_enrollment_supported"] = True
         self.apply(doc, candidate, prompt)
         self.commands.progress("Installing the stopped system service and checking it with systemd.")
         self.supervisor.install()
@@ -339,6 +352,7 @@ class Lifecycle:
                 "service_account": {"uid": self.binding.uid, "name": self.binding.account},
                 "configuration": {"harness": "goose", "provider": "goose-managed", "model": None,
                                   "profile_configured": True, "prompt_configured": True, "prompt_source": prompt_source,
+                                  **({"profile_change_pending": True} if doc.get("profile_change_pending") else {}),
                                   "sender_policy": (None if doc.get("sender_policy_pending")
                                                     else config.sender_summary(doc))},
                 "unit": self.binding.service, "service_scope": "system", "phase": doc["phase"],
@@ -381,9 +395,42 @@ class Lifecycle:
         self.supervisor.stop()
         self.target("desired", {"identity": doc["identity"], "desired": "stopped"})
 
+    def profile(self, args, doc):
+        pending = doc.get("profile_change_pending")
+        if args.profile_operation == "show":
+            self.commands.authenticate()
+            ref = {"identity": doc["identity"], "revision": doc["revision"]}
+            report = self.target("profile-show", {**ref, "pending": bool(pending)})
+            return {"id": doc["id"], **ref, "profile": report["profile"]}
+        if args.profile_operation != "set":
+            raise Error("usage", "Use profile show or profile set.")
+        profile = config.validate_profile(args.profile)
+        digest = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
+        if pending and digest != pending:
+            raise Error("configuration_incomplete", "Retry profile set from the operator terminal with the same profile or supply a complete configuration.")
+        self.commands.authenticate()
+        running = doc["desired"] == "running"
+        self.stop(doc)
+        # Reserve the revision before contacting the target. If its response
+        # is lost, stale clients cannot overwrite the edit or restart it.
+        if not pending:
+            doc["revision"] += 1
+            doc["profile_change_pending"] = digest
+            self.save(doc)
+        self.target("profile-set", {"identity": doc["identity"], "revision": doc["revision"], "profile": profile})
+        del doc["profile_change_pending"]
+        self.save(doc)
+        return self.start(doc) if running else self.view(doc)
+
     def execute(self, args, doc):
         op = args.operation
-        if doc.get("sender_policy_pending") and op not in {"configure", "stop", "delete", "show", "status"}:
+        if doc.get("profile_change_pending") and op not in {"profile", "configure", "stop", "delete", "show", "status"}:
+            raise Error("configuration_incomplete", "Retry profile set from the operator terminal with the same profile or supply a complete configuration.")
+        if doc.get("owner_change_pending") and op not in {"owner", "stop", "delete", "show", "status"}:
+            raise Error("enrollment_incomplete", "Retry owner enroll or run owner clear before starting or changing the worker.")
+        # An expired profile grant can interrupt a policy edit. Permit grant
+        # repair while stopped, keeping the policy retry mandatory before start.
+        if doc.get("sender_policy_pending") and op not in {"configure", "owner", "stop", "delete", "show", "status"}:
             raise Error("configuration_incomplete", f"Retry the original buzz-server configure {doc['id']} --config PATH command before starting or changing the worker.")
         if op in {"worker", "prompt"}:
             return self.deployment.change(args, doc, op + " " + args.deployment_operation)
@@ -391,6 +438,11 @@ class Lifecycle:
             self.commands.authenticate()
             return self.deployment.stop_pending(doc)
         self.deployment.guard(None)
+        if op == "profile":
+            return self.profile(args, doc)
+        if op == "owner":
+            from .enrollment import manage
+            return manage(args, doc, self.supervisor, self.save, self)
         if op in {"show", "status"}:
             return self.view(doc)
         if op == "diagnostics":
@@ -409,14 +461,18 @@ class Lifecycle:
             self.stop(doc)
             return self.view(doc)
         if op == "configure":
-            candidate, prompt = self.configuration(doc, args.config)
+            candidate, prompt = self.configuration(doc, args.config, getattr(args, "prepared", None))
+            if "enrolled_owner" in doc and doc["enrolled_owner"] != candidate["owner"]:
+                raise Error("owner_enrolled", "Stop the agent and clear the existing grant before changing its principal.")
             if "sender_policy" in candidate and not self.deployment.supports_sender_policy(doc):
                 raise Error("worker_upgrade_required", f"Run buzz-server worker upgrade {doc['id']} before selecting a custom sender policy.")
             self.commands.authenticate()
             running = doc["desired"] == "running"
             self.stop(doc)
             doc["revision"] += 1
-            if config.sender_policy(candidate) != config.sender_policy(doc):
+            # A complete replacement explicitly supersedes the profile edit.
+            # If apply fails, require a full retry but allow grant repair.
+            if doc.pop("profile_change_pending", None) or config.sender_policy(candidate) != config.sender_policy(doc):
                 doc["sender_policy_pending"] = True
             self.save(doc)
             self.apply(doc, candidate, prompt)

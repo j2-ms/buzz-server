@@ -126,6 +126,42 @@ class CliTests(unittest.TestCase):
     def create(self):
         return self.call("create", "agent", "--config", str(self.config_path))
 
+    def test_owner_grant_survives_profile_changes_without_changing_sender_policy(self):
+        from buzz_server.identity import schnorr_sign, schnorr_verify
+        from buzz_server.profile import publish_profile
+        key = "0" * 63 + "3"
+        self.c.update(owner=public(key), sender_policy={"mode": "allowlist", "allowlist": ["ef" * 32]})
+        self.write_config(self.c)
+        created = self.create()
+        request = self.call("owner", "request", "agent")
+        self.assertEqual(request["identity"], created["identity"])
+        tag = ["auth", public(key), request["conditions"], schnorr_sign(key, bytes.fromhex(request["digest"])).hex()]
+        store = Store(self.root)
+        secret = (store.directory("agent") / "identity.key").read_text()
+        self.assertNotIn("owner_auth", store.load("agent"))
+        with (patch.object(FakeSystemd, "stopped", return_value=True, create=True),
+              patch("sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(tag).encode())))):
+            result = self.call("owner", "enroll", "agent", "--file", "-")
+            self.assertTrue(result["grant_installed"])
+            self.assertEqual(result["revision"], created["revision"] + 1)
+        for name in ("Synthetic agent", "After edit"):
+            if name != self.c["profile"]["name"]:
+                self.c["profile"]["name"] = name
+                self.write_config(self.c)
+                self.call("configure", "agent", "--config", str(self.config_path))
+            doc = store.load("agent")
+            self.assertEqual(doc["identity"], created["identity"])
+            self.assertEqual(doc["config"]["sender_policy"], self.c["sender_policy"])
+            self.assertNotIn(tag[3], str(self.call("show", "agent")))
+            with patch("buzz_server.profile.post", side_effect=[[], {"accepted": True}]) as post:
+                publish_profile(self.c["relay_url"], doc["config"]["profile"], secret, doc["identity"],
+                                owner_tag=doc["owner_auth"], principal=doc["config"]["owner"])
+            event = post.call_args.args[2]
+            self.assertEqual(event["tags"], [tag])
+            self.assertEqual(json.loads(event["content"])["display_name"], name)
+            self.assertTrue(schnorr_verify(bytes.fromhex(created["identity"]), bytes.fromhex(event["id"]),
+                                           bytes.fromhex(event["sig"])))
+
     def test_same_account_status_shows_prompt_source_and_start_offers_reply_check(self):
         self.create()
         data = self.call("status", "agent")
@@ -605,7 +641,7 @@ class RuntimeTests(unittest.TestCase):
             "buzz_server.runtime.subprocess.Popen", side_effect=launch
         ) as popen:
             self.assertEqual(worker(store, "agent"), 0)
-        publish.assert_called_once_with("fixture", {}, "fixture", "fixture")
+        publish.assert_called_once_with("fixture", {}, "fixture", "fixture", owner_tag=None, principal=None)
         self.assertEqual(popen.call_args.kwargs["env"], env)
         runtime.terminate.assert_called_once()
         self.assertFalse((store.directory("agent") / "ready.json").exists())

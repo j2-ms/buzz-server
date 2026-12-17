@@ -44,12 +44,39 @@ class TargetFileTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         return json.loads(result.stdout) if success else None
 
-    def apply(self, revision=1, identity=None, *, success=True):
+    def apply(self, revision=1, identity=None, *, success=True, owner="ab" * 32):
         return self.invoke("apply", {"identity": identity, "revision": revision, "prompt": "Synthetic private prompt",
-            "config": {"relay_url": "wss://relay.example.test", "owner": "ab" * 32,
+            "config": {"relay_url": "wss://relay.example.test", "owner": owner,
                        "profile": {"name": "Fixture", "about": "", "avatar": ""},
                        "prompt_file": "/unused/operator/prompt", "harness": {"kind": "goose", "command": "/unused/operator/goose"},
                        "provider": {"kind": "goose-managed"}}}, success=success)
+
+    def test_worker_grant_stays_bound_to_the_original_principal_and_agent(self):
+        from buzz_server.identity import schnorr_sign
+        from buzz_server.profile import owner_digest
+        self.invoke("install", raw=self.bundle)
+        key = "0" * 63 + "1"
+        owner = public(key)
+        identity = self.apply(owner=owner)["identity"]
+        agent = self.data / "state/agents/assistant"
+        state = agent / "home/.config/synthetic-private-state"
+        atomic(state, b"synthetic")
+        self.assertEqual(self.invoke("principal", {"identity": identity}), {"owner": owner})
+        conditions = "kind=0&created_at<4294967295"
+        tag = ["auth", owner, conditions, schnorr_sign(key, owner_digest(identity, conditions)).hex()]
+        request = {"identity": identity, "owner": owner, "revision": 2}
+        self.invoke("enroll", {**request, "owner_auth": tag[:-1]}, success=False)
+        self.invoke("enroll", {**request, "owner_auth": tag})
+        self.invoke("enroll", {**request, "owner_auth": tag})
+        self.apply(3, identity, success=False)
+        self.apply(3, identity, owner=owner)
+        doc = json.loads((agent / "definition.json").read_text())
+        self.assertEqual(doc["owner_auth"], tag)
+        self.assertEqual(doc["identity"], identity)
+        self.assertEqual(state.read_bytes(), b"synthetic")
+        self.invoke("enroll", request, success=False)
+        self.invoke("enroll", {**request, "revision": 4})
+        self.assertNotIn("owner_auth", json.loads((agent / "definition.json").read_text()))
 
     def test_restore_public_key_guard_refuses_missing_and_wrong_identity(self):
         self.invoke("install", raw=self.bundle)
@@ -65,6 +92,48 @@ class TargetFileTests(unittest.TestCase):
         self.assertFalse((agent / "definition.json").exists())
         atomic(agent / "identity.key", ("0" * 63 + "1").encode())
         self.assertEqual(self.apply(identity=identity)["identity"], identity)
+
+    def test_profile_edit_is_revision_checked_public_only_and_preserves_private_state(self):
+        from buzz_server.identity import schnorr_sign
+        from buzz_server.profile import owner_digest
+        self.invoke("install", raw=self.bundle)
+        key = "0" * 63 + "1"
+        owner = public(key)
+        identity = self.apply(owner=owner)["identity"]
+        ref = {"identity": identity, "revision": 2}
+        conditions = "kind=0&created_at<4294967295"
+        tag = ["auth", owner, conditions, schnorr_sign(key, owner_digest(identity, conditions)).hex()]
+        self.invoke("enroll", {**ref, "owner": owner, "owner_auth": tag})
+        agent = self.data / "state/agents/assistant"
+        definition = agent / "definition.json"
+        prompt = agent / "user-prompt.txt"
+        original = json.loads(definition.read_text())
+        original["config"]["sender_policy"] = {"mode": "allowlist", "allowlist": ["ef" * 32]}
+        atomic(definition, json.dumps(original).encode())
+        private = {path: (path.stat().st_ino, path.read_bytes()) for path in (agent / "identity.key", prompt)}
+        self.assertEqual(self.invoke("profile-show", ref), {"profile": original["config"]["profile"]})
+        profile = {"name": "New name", "avatar": "https://example.test/image.png", "about": "New description"}
+        change = {"identity": identity, "revision": 3, "profile": profile}
+        self.invoke("profile-show", {**ref, "revision": 3}, success=False)
+        self.invoke("profile-show", {**ref, "revision": 4, "pending": True}, success=False)
+        self.assertEqual(self.invoke("profile-show", {**ref, "revision": 3, "pending": True}),
+                         {"profile": original["config"]["profile"]})
+        self.invoke("desired", {"identity": identity, "desired": "running"})
+        self.invoke("profile-set", change, success=False)
+        self.invoke("desired", {"identity": identity, "desired": "stopped"})
+        for bad in ({"identity": "ef" * 32}, {"revision": 2}, {"revision": 4},
+                    {"profile": {**profile, "owner": owner}}, {"profile": {**profile, "name": ""}}):
+            self.invoke("profile-set", {**change, **bad}, success=False)
+        self.assertEqual(json.loads(definition.read_text()), original)
+        self.assertEqual(self.invoke("profile-set", change), {"applied": True})
+        self.assertEqual(self.invoke("profile-set", change), {"applied": True})
+        self.invoke("profile-show", ref, success=False)
+        self.assertEqual(self.invoke("profile-show", {**ref, "revision": 3}), {"profile": profile})
+        original["config"]["profile"] = profile
+        original["revision"] += 1
+        self.assertEqual(json.loads(definition.read_text()), original)
+        for path, expected in private.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), expected)
 
     def test_real_target_install_configure_delete_retains_identity_and_state(self):
         self.invoke("install", raw=self.bundle)

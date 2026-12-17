@@ -89,3 +89,50 @@ def schnorr_sign(key, message):
 def generate():
     key = f"{secrets.randbelow(ORDER - 1) + 1:064x}"
     return key, public(key)
+
+
+# Public inputs only. Signing continues to use OpenSSL for secret scalars.
+FIELD = 2**256 - 2**32 - 977
+GENERATOR = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+             0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
+
+
+def _add(left, right):
+    if left is None or right is None:
+        return left or right
+    x, y = left
+    u, v = right
+    if x == u:
+        if y != v or not y:
+            return None
+        slope = 3 * x * x * pow(2 * y, -1, FIELD) % FIELD
+    else:
+        slope = (v - y) * pow(u - x, -1, FIELD) % FIELD
+    result = (slope * slope - x - u) % FIELD
+    return result, (slope * (x - result) - y) % FIELD
+
+
+def schnorr_verify(pubkey, message, signature):
+    """Verify a BIP-340 signature over a 32-byte digest."""
+    if len(pubkey) != 32 or len(message) != 32 or len(signature) != 64:
+        return False
+    x = int.from_bytes(pubkey, "big")
+    r = int.from_bytes(signature[:32], "big")
+    s = int.from_bytes(signature[32:], "big")
+    if x >= FIELD or r >= FIELD or s >= ORDER:
+        return False
+    square = (x**3 + 7) % FIELD
+    y = pow(square, (FIELD + 1) // 4, FIELD)
+    if y * y % FIELD != square:
+        return False
+    # Compute R = sG - eP with the odd root for -P.
+    negative = (x, y if y & 1 else FIELD - y)
+    e = int.from_bytes(tagged_hash(b"BIP0340/challenge", signature[:32] + pubkey + message), "big") % ORDER
+    point = None
+    for bit in reversed(range(256)):
+        point = _add(point, point)
+        if s >> bit & 1:
+            point = _add(point, GENERATOR)
+        if e >> bit & 1:
+            point = _add(point, negative)
+    return point is not None and point[0] == r and point[1] % 2 == 0

@@ -167,11 +167,34 @@ class DedicatedCliTests(unittest.TestCase):
                 self.installs.append(header)
                 result = {"installed": True}
             elif operation == "apply":
-                identity = self.target_doc["identity"] if self.target_doc else "cd" * 32
-                self.target_doc = {"identity": identity, "revision": request["revision"], "desired": "stopped"}
+                identity = self.target_doc["identity"] if self.target_doc else getattr(self, "initial_identity", "cd" * 32)
+                self.target_doc = {"identity": identity, "revision": request["revision"], "desired": "stopped",
+                                   "profile": request["config"]["profile"]}
                 result = {"identity": identity, "revision": request["revision"]}
+            elif operation in {"profile-show", "profile-set"}:
+                self.assertEqual(request["identity"], self.target_doc["identity"])
+                if operation == "profile-show":
+                    self.assertEqual(set(request), {"identity", "revision", "pending"})
+                    self.assertIn(request["revision"] - self.target_doc["revision"], (0, 1) if request["pending"] else (0,))
+                    result = {"profile": self.target_doc["profile"]}
+                else:
+                    self.assertEqual(set(request), {"identity", "revision", "profile"})
+                    self.assertEqual(self.target_doc["desired"], "stopped")
+                    if request["revision"] == self.target_doc["revision"]:
+                        self.assertEqual(request["profile"], self.target_doc["profile"])
+                    else:
+                        self.assertEqual(request["revision"], self.target_doc["revision"] + 1)
+                    self.target_doc.update(request)
+                    result = {"applied": True}
             elif operation == "desired":
                 self.target_doc["desired"] = request["desired"]
+                result = {"applied": True}
+            elif operation == "principal":
+                result = {"owner": read_json(self.config)["owner"]}
+            elif operation == "enroll":
+                if "owner_auth" in request:
+                    self.assertNotIn(request["owner_auth"][3], " ".join(argv))
+                self.target_doc["revision"] = request["revision"]
                 result = {"applied": True}
             elif operation == "delete":
                 self.target_doc = None
@@ -208,6 +231,176 @@ class DedicatedCliTests(unittest.TestCase):
 
     def create(self):
         return self.call("create", "assistant", "--account", "fixture", "--config", str(self.config))
+
+    def test_profile_is_public_only_and_preserves_runtime_and_policy(self):
+        original = read_json(self.config)
+        write_json(self.config, {**original, "sender_policy": {"mode": "allowlist", "allowlist": ["ef" * 32]}})
+        created = self.create()
+        ref = {key: created[key] for key in ("id", "identity", "revision")}
+        self.assertEqual(self.call("profile", "show", "assistant"), {**ref, "profile": original["profile"]})
+        self.prompt.unlink()
+        self.config.unlink()
+        self.requests.clear()
+        profile = {"name": "Renamed", "about": "Synthetic\nprofile", "avatar": "https://example.test/a.png"}
+        write_json(self.config, profile)
+        edited = self.call("profile", "set", "assistant", "--file", str(self.config))
+        self.assertEqual(edited["identity"], created["identity"])
+        self.assertEqual(edited["revision"], created["revision"] + 1)
+        self.assertEqual(edited["configuration"], created["configuration"])
+        self.assertEqual(edited["desired"], "stopped")
+        self.assertEqual(json.loads(self.call("profile", "show", "assistant", structured=False)), profile)
+        self.call("start", "assistant")
+        updated = {**profile, "name": "Updated"}
+        write_json(self.config, updated)
+        restarted = self.call("profile", "set", "assistant", "--file", str(self.config))
+        self.assertTrue(restarted["runtime_started"])
+        self.assertEqual(restarted["identity"], ref["identity"])
+        self.assertEqual(self.call("profile", "show", "assistant"),
+                         {**ref, "revision": ref["revision"] + 2, "profile": updated})
+        self.assertNotIn("apply", [op for op, _ in self.requests])
+        self.assertNotIn("Renamed", manifest_path(self.bindings, "assistant").read_text())
+
+    def test_profile_rejects_unsafe_input_and_untrusted_target_reports(self):
+        original = read_json(self.config)["profile"]
+        self.assertEqual(self.call("profile", "show", "assistant", success=False)["code"], "dedicated_required")
+        self.create()
+        self.call("start", "assistant")
+        self.requests.clear()
+        for bad in (None, {}, {**original, "prompt": "SYNTHETIC-PRIVATE"}, {**original, "name": ""},
+                    {**original, "about": "\ud800"}, {**original, "avatar": "http://example.test/a.png"}):
+            write_json(self.config, bad)
+            self.assertEqual(self.call("profile", "set", "assistant", "--file", str(self.config),
+                                       success=False)["code"], "invalid_config")
+        write_json(self.config, original)
+        self.config.chmod(0o644)
+        self.assertEqual(self.call("profile", "set", "assistant", "--file", str(self.config),
+                                   success=False)["code"], "invalid_config")
+        self.assertFalse(self.requests)
+        for report in ({"profile": {**original, "prompt": "SYNTHETIC-PRIVATE"}},
+                       {"profile": original, "secret": "SYNTHETIC-PRIVATE"}, {"profile": {"name": 1}}):
+            with patch.object(Commands, "target", return_value=json.dumps(report).encode()):
+                self.assertEqual(self.call("profile", "show", "assistant", success=False)["code"], "target_report")
+        self.assertTrue(self.call("status", "assistant")["runtime_started"])
+
+    def interrupt_profile_before_save(self):
+        original = read_json(self.config)["profile"]
+        self.create()
+        profile_file = self.config.parent / "profile.json"
+        proposed = {**original, "name": "Pending"}
+        write_json(profile_file, proposed)
+        command = ("profile", "set", "assistant", "--file", str(profile_file))
+        with patch("buzz_server.account_lifecycle.Lifecycle.target",
+                   side_effect=[{"applied": True}, Error("account_command_failed", "Synthetic write failure")]):
+            self.assertEqual(self.call(*command, success=False)["code"], "account_command_failed")
+        status = self.call("status", "assistant")
+        self.assertEqual(status["revision"], 2)
+        self.assertEqual(status["desired"], "stopped")
+        self.assertIs(status["configuration"]["profile_change_pending"], True)
+        self.assertEqual(self.call("profile", "show", "assistant")["profile"], original)
+        self.assertEqual(self.target_doc["revision"], 1)
+        return command, proposed
+
+    def test_interrupted_profile_before_save_preserves_intent_and_allows_readback_and_retry(self):
+        command, proposed = self.interrupt_profile_before_save()
+        write_json(command[-1], {**proposed, "name": "Different"})
+        self.run.reset_mock()
+        for args in (command, ("owner", "clear", "assistant"), ("start", "assistant")):
+            self.assertEqual(self.call(*args, success=False)["code"], "configuration_incomplete")
+        self.run.assert_not_called()
+        write_json(command[-1], proposed)
+        result = self.call(*command)
+        self.assertEqual(result["revision"], 2)
+        self.assertNotIn("profile_change_pending", result["configuration"])
+        self.assertEqual(self.call("profile", "show", "assistant")["profile"], proposed)
+        self.assertTrue(self.call("start", "assistant")["runtime_started"])
+
+    def test_interrupted_profile_then_full_replacement_still_allows_grant_repair(self):
+        command, _ = self.interrupt_profile_before_save()
+        replace = ("configure", "assistant", "--config", str(self.config))
+        with patch("buzz_server.account_lifecycle.Lifecycle.apply",
+                   side_effect=Error("account_command_failed", "Synthetic expired grant")):
+            self.assertEqual(self.call(*replace, success=False)["code"], "account_command_failed")
+        status = self.call("status", "assistant")
+        self.assertNotIn("profile_change_pending", status["configuration"])
+        self.assertIsNone(status["configuration"]["sender_policy"])
+        self.assertFalse(self.call("owner", "clear", "assistant")["grant_installed"])
+        for args in (command, ("start", "assistant")):
+            self.assertEqual(self.call(*args, success=False)["code"], "configuration_incomplete")
+        self.assertEqual(self.call(*replace)["desired"], "stopped")
+        self.assertTrue(self.call("start", "assistant")["runtime_started"])
+
+    def test_lost_profile_acknowledgment_blocks_start_and_permits_retry(self):
+        profile = read_json(self.config)["profile"]
+        self.create()
+        self.call("start", "assistant")
+        write_json(self.config, {**profile, "name": "Updated"})
+        command = ("profile", "set", "assistant", "--file", str(self.config))
+
+        def lose_ack(argv, **kwargs):
+            result = self.system_run(argv, **kwargs)
+            if self.requests[-1][0] == "profile-set":
+                result.stdout = b'{"applied":true,"extra":"SYNTHETIC-PRIVATE"}'
+            return result
+
+        with patch("buzz_server.account_commands.run", side_effect=lose_ack):
+            self.assertEqual(self.call(*command, success=False)["code"], "target_report")
+        self.assertEqual(self.call("profile", "show", "assistant")["profile"]["name"], "Updated")
+        self.assertEqual(self.call("start", "assistant", success=False)["code"], "configuration_incomplete")
+        self.assertEqual(self.call("status", "assistant")["desired"], "stopped")
+        self.assertEqual(self.call(*command)["revision"], 2)
+        self.assertEqual(self.call("profile", "show", "assistant")["profile"]["name"], "Updated")
+        self.assertTrue(self.call("start", "assistant")["runtime_started"])
+
+    def test_restricted_desktop_and_cli_share_a_single_lifecycle(self):
+        def request(action, success=True, **data):
+            raw = json.dumps({"protocol": 1, "action": action, **data}).encode()
+            with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw))):
+                return self.call("desktop", "--grant", "assistant=fixture", success=success)
+
+        with patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "other"}):
+            self.assertEqual(request("probe", False)["code"], "desktop_denied")
+        with patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "buzz-server-desktop-v1"}):
+            before = set(self.store.root.rglob("*"))
+            self.assertFalse(request("probe")["buzz_response_verified"])
+            self.assertEqual(before, set(self.store.root.rglob("*")))
+            self.run.assert_not_called()
+            self.assertEqual(request("list"), {"agents": [], "unavailable": {}})
+            definition = {"relay_url": "wss://relay.example.test", "owner": "ab" * 32,
+                          "profile": {"name": "Fixture", "avatar": "", "about": ""},
+                          "prompt": "SYNTHETIC-PRIVATE-PROMPT"}
+            for fields in ({"prompt_file": "/etc/passwd"}, {"harness": {}}, {"provider": {}}, {"prompt": ""}):
+                self.assertEqual(request("create", False, id="assistant", definition={**definition, **fields})["code"],
+                                 "desktop_request")
+            self.assertEqual(request("create", False, id="other", definition=definition)["code"], "desktop_denied")
+            self.assertFalse(self.bindings.path("assistant").exists())
+            agent = request("create", id="assistant", definition=definition)
+            self.assertEqual(self.call("status", "assistant")["identity"], agent["identity"])
+            ref = {k: agent[k] for k in ("id", "identity", "revision")}
+            self.assertEqual(request("start", **ref)["service_state"], "active")
+            self.assertEqual(request("list")["agents"], self.call("list")["agents"])
+            definition["profile"]["name"] = "Renamed"
+            edited = request("configure", **ref, definition=definition)
+            self.assertEqual(edited["identity"], ref["identity"])
+            self.assertEqual(self.call("show", "assistant")["revision"], edited["revision"])
+            self.assertEqual(request("delete", False, **ref)["code"], "desktop_stale")
+            self.assertEqual(request("profile-show", False, **ref)["code"], "desktop_stale")
+            ref["revision"] = edited["revision"]
+            self.assertEqual(request("profile-show", **ref), {**ref, "profile": definition["profile"]})
+            public = {**definition["profile"], "name": "Second client"}
+            self.assertEqual(request("profile-set", False, **ref, profile={**public, "prompt": "SYNTHETIC-PRIVATE"})["code"],
+                             "invalid_config")
+            updated = request("profile-set", **ref, profile=public)
+            self.assertTrue(updated["runtime_started"])
+            self.assertEqual(updated["identity"], ref["identity"])
+            self.assertEqual(request("profile-set", False, **ref, profile=definition["profile"])["code"], "desktop_stale")
+            ref["revision"] = updated["revision"]
+            self.assertEqual(self.call("profile", "show", "assistant"), {**ref, "profile": public})
+            self.assertEqual(request("stop", **ref)["desired"], "stopped")
+            self.call("start", "assistant")
+            self.assertTrue(request("delete", **ref)["worker_stopped"])
+            self.assertEqual(request("list"), {"agents": [], "unavailable": {"assistant": "deleted"}})
+            self.assertEqual(self.call("list"), {"agents": []})
+            self.assertEqual(self.private_state, b"SYNTHETIC-PRIVATE-STATE")
 
     def upgrade_fixture(self):
         packages = ({"name": "buzz", "version": "desktop-v1.2.3", "sha256": "ab" * 32},
@@ -285,6 +478,10 @@ class DedicatedCliTests(unittest.TestCase):
         configured = self.call("configure", "assistant", "--config", str(self.config))
         self.assertEqual(configured["identity"], created["identity"])
         self.assertEqual(configured["deployment"]["prompt_revision"], second["deployment"]["prompt_revision"])
+        profile_file = self.config.parent / "profile.json"
+        write_json(profile_file, {"name": "Public edit", "about": "", "avatar": ""})
+        renamed = self.call("profile", "set", "assistant", "--file", str(profile_file))
+        self.assertEqual(renamed["deployment"], configured["deployment"])
         rolled_back = self.call("prompt", "rollback", "assistant")
         self.assertEqual(rolled_back["deployment"]["prompt_revision"], first["deployment"]["prompt_revision"])
         self.assertIn(first["deployment"]["prompt_revision"], self.call("status", "assistant", structured=False))
@@ -316,6 +513,44 @@ class DedicatedCliTests(unittest.TestCase):
         reset = self.call("configure", "assistant", "--config", str(self.config))
         self.assertEqual(reset["configuration"]["sender_policy"]["mode"], "owner-only")
         self.assertNotIn("sender_policy", self.requests[-1][1]["config"])
+
+    def test_owner_enrollment_retries_and_blocks_rollback_to_unsupported_worker(self):
+        from buzz_server.identity import public, schnorr_sign
+        key = "0" * 63 + "1"
+        write_json(self.config, {**read_json(self.config), "owner": public(key)})
+        created = self.create()
+        manifest = manifest_path(self.bindings, "assistant")
+        original = read_json(manifest)
+        del original["initial_enrollment_supported"]
+        write_json(manifest, original)
+        self.assertEqual(self.call("owner", "request", "assistant", success=False)["code"], "worker_upgrade_required")
+        packages, staging = self.upgrade_fixture()
+        with packages, staging:
+            self.call("worker", "upgrade", "assistant")
+        request = self.call("owner", "request", "assistant")
+        self.assertEqual(request["identity"], created["identity"])
+        proof = self.prompt.parent / "tag"
+        sig = schnorr_sign(key, bytes.fromhex(request["digest"])).hex()
+        write_json(proof, ["auth", public(key), request["conditions"], sig])
+        install = ("owner", "enroll", "assistant", "--file", str(proof))
+        self.call("start", "assistant")
+        self.assertEqual(self.call(*install, success=False)["code"], "stop_required")
+        self.call("stop", "assistant")
+        with patch("buzz_server.account_lifecycle.Lifecycle.target",
+                   side_effect=[{"owner": public(key)}, Error("target_report", "Synthetic lost response")]):
+            self.assertEqual(self.call(*install, success=False)["code"], "target_report")
+        self.assertEqual(self.call("start", "assistant", success=False)["code"], "enrollment_incomplete")
+        result = self.call(*install)
+        self.assertEqual(result["revision"], created["revision"] + 1)
+        self.assertEqual(result["revision"], self.target_doc["revision"])
+        self.assertTrue(result["grant_installed"])
+        self.assertFalse(result["profile_published"])
+        self.assertNotIn(sig, str(result) + str(self.call("status", "assistant")) + manifest.read_text())
+        self.assertEqual(self.call("worker", "rollback", "assistant", success=False)["code"], "owner_enrolled")
+        cleared = self.call("owner", "clear", "assistant")
+        self.assertFalse(cleared["grant_installed"])
+        self.assertEqual(cleared["revision"], created["revision"] + 2)
+        self.assertEqual(self.call("worker", "rollback", "assistant")["identity"], created["identity"])
 
     def test_custom_sender_policy_blocks_rollback_to_an_older_worker(self):
         self.create()
@@ -355,6 +590,10 @@ class DedicatedCliTests(unittest.TestCase):
         status = self.call("status", "assistant")
         self.assertEqual(status["service_state"], "inactive")
         self.assertIsNone(status["configuration"]["sender_policy"])
+        # An expired profile grant may have prevented the target apply.
+        # Repair must be possible without bypassing the pending policy.
+        self.assertFalse(self.call("owner", "clear", "assistant")["grant_installed"])
+        self.assertIsNone(self.call("status", "assistant")["configuration"]["sender_policy"])
         self.run.reset_mock()
         for command in (("start", "assistant"), ("worker", "upgrade", "assistant"), ("prompt", "clear", "assistant")):
             with self.subTest(command=command):

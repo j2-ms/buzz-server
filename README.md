@@ -61,6 +61,13 @@ See the [release guide](docs/releases.md) for installer verification, automation
 and recovery, and [Contributing](CONTRIBUTING.md) and [Vision](VISION.md) for
 development and future scope.
 
+## Desktop and signed ownership
+
+Use the optional [Desktop plugin](docs/desktop.md) to manage dedicated agents
+through a restricted SSH key. Read the [owner enrollment guide](docs/enrollment.md)
+before signing a public grant. See the [platform and runtime decisions](docs/qualification.md)
+for current managed support.
+
 ## License and upstream tools
 
 Buzz Server is licensed under [Apache-2.0](LICENSE). Buzz and Goose are separately released and are not bundled in Buzz Server's release assets.

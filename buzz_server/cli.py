@@ -8,7 +8,7 @@ import pwd
 import shutil
 import sys
 
-from . import __version__, config, release, dependencies
+from . import __version__, config, release, dependencies, enrollment
 from .errors import Error
 from .identity import generate, operator_public_key
 from .runtime import configure_goose, prepare
@@ -42,6 +42,9 @@ def parser():
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
+    desktop = commands.add_parser("desktop", help="Serve one restricted SSH request on stdin with --json")
+    desktop.add_argument("--grant", action="append", required=True, metavar="ID=ACCOUNT",
+                         help="Allow management of this dedicated binding (repeatable)")
     commands.add_parser("version", help="Show the embedded version offline")
     sub = commands.add_parser("install", help="Install this verified release artifact in a private prefix")
     sub.add_argument("--prefix", required=True)
@@ -80,6 +83,13 @@ def parser():
             sub.add_argument("--expect-identity", help="Require a restored dedicated agent key matching this Buzz public key")
         if op == "logs":
             sub.add_argument("--lines", type=int, default=30)
+    enrollment.register(commands, Parser)
+    profile = commands.add_parser("profile", help="Read or replace a dedicated agent's public profile")
+    profile_ops = profile.add_subparsers(dest="profile_operation", required=True, parser_class=Parser)
+    profile_ops.add_parser("show", help="Read the configured name, about and avatar").add_argument("id", type=agent_id)
+    change = profile_ops.add_parser("set", help="Replace only the public profile, restarting a running agent")
+    change.add_argument("id", type=agent_id)
+    change.add_argument("--file", required=True, help="Private JSON file containing only name, about and avatar")
     sub = commands.add_parser("inference", help="Manage inference through upstream Goose")
     inference = sub.add_subparsers(dest="inference_operation", required=True, parser_class=Parser)
     setup = inference.add_parser("configure", help="Run Goose setup interactively for a stopped agent")
@@ -152,11 +162,44 @@ def stop(store, supervisor, doc):
     supervisor.stop(doc["id"])
 
 
+def create_dedicated(args, bindings, selected, dedicated_guided, expected_identity):
+    from . import account_lifecycle
+    from .accounts import account
+    store = bindings.store
+    if bindings.expected(args.id, account(args.account)) != selected:
+        raise Error("account_binding", "The selected account changed while collecting configuration; no action was authorized.")
+    if args.config:
+        config.load(args.config)
+    path = bindings.path(args.id)
+    if path.exists() or path.is_symlink():
+        bound = bindings.load(args.id)
+        if bound.account != args.account:
+            raise Error("account_binding", "This ID is bound to a different account; no action was authorized.")
+    else:
+        bound = bindings.reserve(args.id, args.account)
+    record = account_lifecycle.manifest_path(bindings, args.id)
+    if record.exists() or record.is_symlink():
+        doc = account_lifecycle.load(bindings, args.id)
+        if doc["phase"] != "creating":
+            raise Error("already_exists", "This ID has managed or retained data. Use configure or choose another ID.")
+        if expected_identity is not None and doc["identity"] != expected_identity:
+            raise Error("identity_mismatch", "The expected public key does not match the interrupted create. Retry with the original inputs.")
+    else:
+        doc = {"version": 1, "id": args.id, "phase": "creating", "identity": expected_identity,
+               "revision": 1, "desired": "stopped"}
+    lifecycle = account_lifecycle.Lifecycle(store, bound, interactive=not args.json)
+    lifecycle.save(doc)
+    return lifecycle.create(doc, args.config, prepared=dedicated_guided, structured=args.json)
+
+
 def execute(args):
     if args.operation == "version":
         return {"version": __version__}
     if os.getuid() == 0:
         raise Error("root_denied", "Run Buzz Server as an unprivileged service user. For a dedicated account, use the documented, explicitly authorized host-admin procedure.")
+    if args.operation == "desktop":
+        from .desktop import serve
+        return serve(args)
     if args.operation == "account-plan":
         plan = account_plan(args.account)
         if args.id:
@@ -186,6 +229,13 @@ def execute(args):
         raise Error("interactive_required", "Goose setup requires an interactive terminal on stdin/stdout/stderr and cannot run with --json.")
     if args.operation == "create" and not args.config and (args.json or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))):
         raise Error("interactive_required", "Guided creation requires a terminal on stdin/stdout/stderr; use --config for JSON or non-interactive creation.")
+    if args.operation == "owner" and args.owner_operation == "enroll":
+        args.owner_tag = enrollment.read_tag(args.file)
+    if args.operation == "profile" and args.profile_operation == "set":
+        try:
+            args.profile = config.validate_profile(json.loads(read_private(args.file)))
+        except (Error, ValueError, RecursionError):
+            raise Error("invalid_config", "Use a private JSON file containing only name, about and avatar. Use an HTTPS URL or an empty string for avatar.") from None
     expected_identity = None
     if args.operation == "create" and args.expect_identity is not None:
         expected_identity = operator_public_key(args.expect_identity)
@@ -227,30 +277,7 @@ def execute(args):
                      else store.lock())
     with account_guard:
         if args.operation == "create" and args.account:
-            if bindings.expected(args.id, account(args.account)) != selected:
-                raise Error("account_binding", "The selected account changed while collecting configuration; no action was authorized.")
-            if args.config:
-                config.load(args.config)
-            path = bindings.path(args.id)
-            if path.exists() or path.is_symlink():
-                bound = bindings.load(args.id)
-                if bound.account != args.account:
-                    raise Error("account_binding", "This ID is bound to a different account; no action was authorized.")
-            else:
-                bound = bindings.reserve(args.id, args.account)
-            record = account_lifecycle.manifest_path(bindings, args.id)
-            if record.exists() or record.is_symlink():
-                doc = account_lifecycle.load(bindings, args.id)
-                if doc["phase"] != "creating":
-                    raise Error("already_exists", "This ID has managed or retained data. Use configure or choose another ID.")
-                if expected_identity is not None and doc["identity"] != expected_identity:
-                    raise Error("identity_mismatch", "The expected public key does not match the interrupted create. Retry with the original inputs.")
-            else:
-                doc = {"version": 1, "id": args.id, "phase": "creating", "identity": expected_identity,
-                       "revision": 1, "desired": "stopped"}
-            lifecycle = account_lifecycle.Lifecycle(store, bound, interactive=not args.json)
-            lifecycle.save(doc)
-            return lifecycle.create(doc, args.config, prepared=dedicated_guided, structured=args.json)
+            return create_dedicated(args, bindings, selected, dedicated_guided, expected_identity)
         if args.operation == "list":
             separate = []
             for path in sorted(bindings.root.glob("*.json")):
@@ -276,7 +303,7 @@ def execute(args):
             if doc["phase"] != "ready" and not (args.operation == "delete" and doc["phase"] in {"deleting", "unit_removed"}):
                 raise Error("account_incomplete", "The dedicated-account lifecycle is incomplete. Retry the original create/delete command.")
             return account_lifecycle.Lifecycle(store, bound, interactive=not args.json).execute(args, doc)
-    if args.operation in {"worker", "prompt", "diagnostics"}:
+    if args.operation in {"worker", "prompt", "profile", "diagnostics"}:
         raise Error("dedicated_required", "This command requires an existing dedicated-account agent.")
     supervisor = Systemd(store, args.unit_dir)
     guided = None
@@ -358,6 +385,8 @@ def execute(args):
                 raise
             return view(store, supervisor, doc)
         doc = store.load(args.id)
+        if args.operation == "owner":
+            return enrollment.manage(args, doc, supervisor, store.save)
         if args.operation in ("start", "restart", "inference"):
             config.require_current(doc["config"])
         if args.operation == "inference":
@@ -430,6 +459,7 @@ def guided_create(ident, directory, root, dedicated=None):
     if not config.text(prompt, 65536, True):
         raise Error("invalid_config", "System prompt contains invalid characters.")
     print("Sender policy: owner-only (operator and verified same-owner agents).")
+    print("The public key sets the sender policy. Optional owner signing is a separate step after creation.")
     if dedicated:
         print(f"The agent will be created stopped as {dedicated.account} (UID {dedicated.uid}). Authorize fixed system tools through ordinary sudo; the agent receives no management CLI or sudo grant.")
     else:
@@ -459,6 +489,11 @@ def account_plan(name):
 
 
 def render(operation, data):
+    if operation == "profile" and "profile" in data:
+        # Escape untrusted terminal input, including embedded newlines.
+        return json.dumps(data["profile"], sort_keys=True, indent=2)
+    if operation == "owner":
+        return enrollment.render(data)
     if operation == "list":
         if not data["agents"]:
             return "No managed agents."
@@ -495,6 +530,7 @@ def render(operation, data):
                       "anyone": "any eligible sender in joined channels"}
             lines.append(f"Sender policy: {policy['mode']} ({sender[policy['mode']]}).")
         if operation == "create":
+            lines.append(f"To link an owner publicly before starting, run buzz-server owner request {data['id']} (optional).")
             lines.append(f"Next, run buzz-server inference configure {data['id']}. Follow docs/quickstart.md for relay admission before first start.")
         elif "startup" in data:
             from .account_lifecycle import render_diagnostics, render_startup

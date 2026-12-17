@@ -2,6 +2,41 @@
 
 Run the unit tests as described in [Contributing](../CONTRIBUTING.md#develop-and-verify).
 
+## Desktop management and owner enrollment
+
+Use the [Desktop test procedure](desktop.md#verification-limits) on a disposable
+Ubuntu runner. Run the standalone Node transport tests with
+`node --test tests/desktop.test.mjs`. Run the loopback SSH trial with
+`timeout 90s /usr/bin/python3 -B scripts/acceptance_ssh.py --disposable`.
+The [owner display trial](enrollment.md) additionally uses the upstream
+Desktop test environment. Its two-client test compares plugin requests with
+a synthetic operator CLI transcript across two independent React mounts.
+The CLI, pinned upstream profile verifier, and OpenSSH transport are exercised
+separately. This does not establish an end-to-end Mobile conversation.
+
+For source and release systemd acceptance, `scripts/acceptance.py --tools DIR`
+can copy the pinned Buzz pair into a temporary private tool directory after
+checking both member digests. See the [verification workflow](../.github/workflows/verify.yml)
+for the bounded commands with a delegated cgroup on disposable runners.
+
+### Signed reply and Mobile readback
+
+Run `scripts/acceptance_reply.py --disposable --tools DIR --events FILE`
+as an unprivileged user on an isolated Ubuntu runner with the pinned Buzz
+pair in DIR. This exercises the real CLI and bridge, a temporary loopback
+relay and a deterministic ACP child. It checks the signed agent profile,
+denial before the harness, successful owner mention and signed reply with
+the expected channel and parent. The new private FILE carries six signed
+synthetic events for the next step. No model or shared relay is used.
+
+On the same disposable runner, run
+`timeout 900s bash scripts/acceptance_mobile.sh --disposable FILE`.
+Provisioning fetches the pinned Flutter SDK, Buzz Mobile source and locked
+dependencies. The widget trial rechecks the events with Mobile's verifier
+and loads the reply through the app's in-memory test relay. It covers
+thread rendering and attribution. It does not test device networking,
+push notifications, a physical phone or provider behavior.
+
 ## Dedicated-account offline checks
 
 `test_account_cli.py` drives the operator CLI through guided/scripted creation,

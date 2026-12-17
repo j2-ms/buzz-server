@@ -17,8 +17,10 @@ Before creating an agent, confirm that your relay accepts a new public key
 without owner attestation (NIP-OA). Ask the relay operator if you don't know the
 admission policy. An open relay can accept the key directly. On a managed relay,
 ask the operator whether they can explicitly admit the generated key under the
-existing policy. If their only supported route is an owner attestation, stop:
-Buzz Server does not produce it. Do not change relay policy just to run the
+existing policy. Read the [relay access implications](enrollment.md#before-signing)
+before signing any grant. The worker only attaches it to profiles, so
+it cannot satisfy a relay requiring a grant for admission or every message.
+Do not change relay policy just to run the
 quickstart. Use `wss://`; plain `ws://` is only allowed for literal loopback
 addresses.
 
@@ -57,6 +59,9 @@ On the dedicated route, authorize fixed system tools through ordinary operator
 sudo when requested. The dedicated agent receives neither the management CLI
 nor a sudo grant. To supply an explicit Goose path for the same-account route
 or automate creation, see the [configuration-file method](#configuration-file-method).
+
+The operator public key selects a sender policy. To make ownership visible
+in Buzz, optionally [sign a profile grant](enrollment.md) before first start.
 
 ### Configure Goose
 
@@ -119,9 +124,9 @@ buzz-admin add-member --pubkey "$AGENT_PUBKEY" --role member
 ```
 
 This command admits the key without joining default channels. Invite claims
-and some other administrator add paths may auto-join channels. Buzz Server
-does not supply owner attestation (NIP-OA). A relay that requires it for this
-agent is unsupported.
+and some other administrator add paths may auto-join channels. Signing a
+profile grant (NIP-OA) does not join channels or register a relay member.
+It may allow virtual membership on NIP-AA relays.
 
 Start from the Linux operator login. You can do this before choosing a channel:
 
