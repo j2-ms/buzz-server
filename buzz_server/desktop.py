@@ -68,15 +68,19 @@ def parse(raw):
     return request
 
 
-def definition(data):
+def definition(data, *, previous="goose"):
     # Neither files nor tool paths can be supplied by a client. The dedicated
     # worker chooses local paths, just as for guided creation.
-    if not isinstance(data, dict) or set(data) - {"sender_policy"} != {"relay_url", "owner", "profile", "prompt"}:
+    if not isinstance(data, dict) or set(data) - {"sender_policy", "harness"} != {"relay_url", "owner", "profile", "prompt"}:
         invalid()
     candidate = dict(data)
     prompt = candidate.pop("prompt")
     check_prompt(prompt)
-    candidate.update(provider={"kind": "goose-managed"}, harness={"kind": "goose", "command": "/usr/bin/goose"},
+    kind = candidate.pop("harness", previous)
+    if not isinstance(kind, str) or kind not in config.HARNESS_NAMES:
+        invalid()
+    candidate.update(provider={"kind": kind + "-managed"},
+                     harness={"kind": kind, "command": config.ADAPTERS.get(kind, "/usr/bin/goose")},
                      prompt_file="/user-prompt.txt")
     config.validate(candidate)
     config.validate_relay_transport(candidate["relay_url"])
@@ -99,7 +103,8 @@ def serve(args):
     op = request["action"]
     if op == "probe":
         # No store creation, manager operation, provider access or sudo.
-        return {"protocol": 1, "version": __version__, "grants": grants, "buzz_response_verified": False}
+        return {"protocol": 1, "version": __version__, "grants": grants,
+                "harnesses": list(config.HARNESS_NAMES), "buzz_response_verified": False}
     ident = request.get("id")
     if op != "list" and (not isinstance(ident, str) or ident not in grants):
         denied()
@@ -157,6 +162,6 @@ def serve(args):
                         command.file = source
                         return lifecycle.execute(command, doc)
             if op == "configure":
-                command.prepared = definition(request["definition"])
+                command.prepared = definition(request["definition"], previous=doc.get("harness", "goose"))
             return lifecycle.execute(command, doc)
         return {"agents": agents, "unavailable": unavailable}

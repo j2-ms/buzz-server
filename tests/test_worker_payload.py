@@ -8,6 +8,7 @@ import tempfile
 from threading import Thread
 import time
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from buzz_server import release, worker_payload
@@ -26,7 +27,7 @@ class WorkerPayloadTests(unittest.TestCase):
             self.assertEqual(set(archive.namelist()), {
                 "__main__.py", "buzz_server/__init__.py", "buzz_server/config.py",
                 "buzz_server/errors.py", "buzz_server/identity.py", "buzz_server/observations.py", "buzz_server/runtime.py",
-                "buzz_server/profile.py", "buzz_server/storage.py", "buzz_server/dependencies.py"})
+                "buzz_server/profile.py", "buzz_server/reply_tool.py", "buzz_server/storage.py", "buzz_server/dependencies.py"})
             for name in archive.namelist():
                 compile(archive.read(name), name, "exec")
             tools = archive.read("buzz_server/dependencies.py").decode()
@@ -37,6 +38,21 @@ class WorkerPayloadTests(unittest.TestCase):
             entry = archive.read("__main__.py")
             self.assertNotIn(b"buzz_server.cli", entry)
             self.assertNotIn(b"release", entry)
+
+    def test_reply_tool_selects_buzz_from_the_active_payload(self):
+        with tempfile.TemporaryDirectory(prefix="buzz-worker-") as temp:
+            root = Path(temp)
+            state = root / "state"
+            versioned = root / "deployment"
+            for directory, tools in ((root, state / "tools/bin"), (versioned, versioned)):
+                argv = [str(directory / "worker.pyz"), "--reply-tool", str(state), "bot"]
+                with (patch("sys.argv", argv),
+                      patch("buzz_server.reply_tool.serve", return_value=0) as serve,
+                      self.assertRaises(SystemExit) as result):
+                    exec(worker_payload.ENTRY, {"__name__": "__main__"})
+                self.assertEqual(result.exception.code, 0)
+                store, ident, binary = serve.call_args.args
+                self.assertEqual((store.root, ident, binary), (state, "bot", tools / "buzz"))
 
     def test_entry_refuses_management_commands_without_creating_state(self):
         with tempfile.TemporaryDirectory(prefix="buzz-worker-") as temp:

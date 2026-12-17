@@ -4,7 +4,7 @@ import io
 import zipfile
 
 
-MODULES = ("__init__", "config", "errors", "identity", "observations", "profile", "runtime", "storage")
+MODULES = ("__init__", "config", "errors", "identity", "observations", "profile", "reply_tool", "runtime", "storage")
 TOOL_FUNCTIONS = ("refused", "bin_dir", "resolve", "child_path")
 TOOL_CONSTANTS = ("SYSTEM_PATH", "NAMES", "FAILURE")
 ENTRY = b'''"""Worker only: no operator management commands."""
@@ -17,6 +17,12 @@ if __name__ == "__main__":
     try:
         if os.getuid() == 0 or len(sys.argv) not in (3, 4):
             sys.exit(1)
+        if len(sys.argv) == 4 and sys.argv[1] == "--reply-tool":
+            from buzz_server.reply_tool import serve
+            store = Store(sys.argv[2])
+            payload = Path(sys.argv[0]).absolute().parent
+            tools = store.root / "tools/bin" if payload == store.root.parent else payload
+            sys.exit(serve(store, agent_id(sys.argv[3]), tools / "buzz"))
         mode = sys.argv[3] if len(sys.argv) == 4 else None
         if mode not in (None, "local", "prompt-0", "prompt-1", "prompt-2"):
             sys.exit(1)

@@ -128,13 +128,15 @@ def apply():
     root = store.directory(ident)
     config = REQUEST["config"]
     config["prompt_file"] = str(root / "user-prompt.txt")
-    config["harness"]["command"] = str(store.root / "tools/bin/goose")
+    if config["harness"]["kind"] == "goose":
+        config["harness"]["command"] = str(store.root / "tools/bin/goose")
     validate(config)
     validate_relay_transport(config["relay_url"])
     with store.lock():
         if (root / "definition.json").exists():
             doc = store.load(ident)
             require(doc["desired"] == "stopped")
+            require(doc["config"].get("harness", {}).get("kind", "goose") == config["harness"]["kind"])
             if "owner_auth" in doc:
                 require(config["owner"] == doc["config"]["owner"])
             doc["config"] = config
@@ -226,8 +228,10 @@ def operation():
                     "desired": doc["desired"]}
         elif OPERATION == "inference":
             require(doc["desired"] == "stopped")
-            from buzz_server.runtime import configure_goose
-            return configure_goose(store, doc) if PAYLOAD is None else configure_goose(store, doc, tools=PAYLOAD)
+            from buzz_server import runtime
+            # Older Goose workers remain selected until explicit upgrade.
+            setup = runtime.configure_harness if hasattr(runtime, "configure_harness") else runtime.configure_goose
+            return setup(store, doc) if PAYLOAD is None else setup(store, doc, tools=PAYLOAD)
         elif OPERATION == "delete":
             (store.directory(BINDING["id"]) / "definition.json").unlink()
         else:

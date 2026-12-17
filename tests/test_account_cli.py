@@ -232,6 +232,29 @@ class DedicatedCliTests(unittest.TestCase):
     def create(self):
         return self.call("create", "assistant", "--account", "fixture", "--config", str(self.config))
 
+    @patch("buzz_server.runtime.check_system_tool")
+    def test_desktop_selects_dedicated_codex_then_keeps_it_during_edits(self, check):
+        def request(action, success=True, **data):
+            raw = json.dumps({"protocol": 1, "action": action, **data}).encode()
+            with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw))):
+                return self.call("desktop", "--grant", "assistant=fixture", success=success)
+
+        with patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "buzz-server-desktop-v1"}):
+            self.assertIn("codex", request("probe")["harnesses"])
+            check.assert_not_called()
+            definition = {"relay_url": "wss://relay.example.test", "owner": "ab" * 32,
+                          "profile": {"name": "Fixture", "avatar": "", "about": ""},
+                          "prompt": "SYNTHETIC-PRIVATE-PROMPT"}
+            agent = request("create", id="assistant", definition={**definition, "harness": "codex"})
+            self.assertEqual(agent["configuration"]["harness"], "codex")
+            ref = {k: agent[k] for k in ("id", "identity", "revision")}
+            rejected = request("configure", False, **ref, definition={**definition, "harness": "goose"})
+            self.assertEqual(rejected["code"], "harness_mismatch")
+            edited = request("configure", **ref, definition=definition)
+            self.assertEqual(edited["identity"], ref["identity"])
+            self.assertEqual(edited["configuration"]["harness"], "codex")
+            self.assertEqual(self.call("status", "assistant")["configuration"]["provider"], "codex-managed")
+
     def test_profile_is_public_only_and_preserves_runtime_and_policy(self):
         original = read_json(self.config)
         write_json(self.config, {**original, "sender_policy": {"mode": "allowlist", "allowlist": ["ef" * 32]}})
@@ -411,6 +434,61 @@ class DedicatedCliTests(unittest.TestCase):
                 (directory / name).write_bytes(name.encode())
 
         return (patch.object(dependencies, "PACKAGES", packages), patch.object(dependencies, "stage_pins", side_effect=stage))
+
+    def test_dedicated_codex_lifecycle_preserves_harness_and_identity(self):
+        self.check_harness_lifecycle("codex", "Codex", "codex", "codex-acp")
+
+    def test_dedicated_pi_lifecycle_preserves_harness_and_identity(self):
+        self.check_harness_lifecycle("pi", "Pi", "pi", "pi-acp")
+
+    def test_dedicated_claude_lifecycle_preserves_harness_and_identity(self):
+        self.check_harness_lifecycle("claude-code", "Claude Code", "claude", "claude-agent-acp")
+
+    @patch("buzz_server.runtime.check_system_tool")
+    def check_harness_lifecycle(self, kind, display, cli_name, adapter, check):
+        alternate_command = "/usr/local/bin/" + adapter
+        original = read_json(self.config)
+        alternate = {**original, "harness": {"kind": kind, "command": alternate_command},
+                     "provider": {"kind": kind + "-managed"}}
+        write_json(self.config, alternate)
+        created = self.create()
+        self.assertEqual(created["configuration"]["harness"], kind)
+        self.assertEqual(created["configuration"]["provider"], kind + "-managed")
+        self.assertEqual(self.requests[-1][1]["config"]["harness"], alternate["harness"])
+        self.assertEqual({entry.args[0] for entry in check.call_args_list},
+                         {"/usr/local/bin/" + cli_name, alternate_command})
+        with patch("sys.stdin.isatty", return_value=True):
+            self.assertIn(display + " setup closed", self.call("inference", "configure", "assistant", structured=False))
+        self.assertEqual(self.requests[-1][0], "inference")
+        self.call("start", "assistant")
+        write_json(self.config, original)
+        effects = list(self.model.effects)
+        refusal = self.call("configure", "assistant", "--config", str(self.config), success=False)
+        self.assertEqual(refusal["code"], "harness_mismatch")
+        self.assertEqual(self.model.effects, effects)
+        write_json(self.config, alternate)
+        configured = self.call("configure", "assistant", "--config", str(self.config))
+        self.assertEqual(configured["identity"], created["identity"])
+        self.assertTrue(configured["runtime_started"])
+        packages, staging = self.upgrade_fixture()
+        with packages, staging:
+            self.call("worker", "upgrade", "assistant")
+        self.assertEqual(self.call("worker", "rollback", "assistant")["configuration"]["harness"], kind)
+        self.assertEqual(self.call("list")["agents"][0]["configuration"]["harness"], kind)
+        self.call("stop", "assistant")
+        with patch("sys.stdin.isatty", return_value=True):
+            self.assertIn(display + " setup closed", self.call("inference", "configure", "assistant", structured=False))
+        self.assertEqual(self.call("start", "assistant")["identity"], created["identity"])
+        self.assertTrue(self.call("delete", "assistant")["data_retained"])
+
+    def test_missing_adapter_refuses_before_binding(self):
+        with (patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "", "yes"]),
+              patch("sys.stdin.isatty", return_value=True),
+              patch("buzz_server.runtime.check_system_tool", side_effect=Error("prerequisite_missing", "synthetic")) as check):
+            self.call("create", "assistant", "--account", "fixture", "--harness", "codex", structured=False, success=False)
+        check.assert_called_once_with("/usr/local/bin/codex-acp")
+        self.assertFalse(self.bindings.path("assistant").exists())
+        self.assertFalse(self.requests)
 
     def test_named_worker_upgrade_reports_selection_and_rolls_back_after_failed_startup(self):
         created = self.create()

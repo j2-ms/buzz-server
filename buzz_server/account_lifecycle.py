@@ -17,7 +17,7 @@ from .account_commands import Commands
 from .account_deployment import Deployment, SUFFIX as DEPLOYMENT_SUFFIX
 from .account_supervisor import AccountSystemd
 from .errors import Error
-from .runtime import STARTUP_EXIT
+from .runtime import STARTUP_EXIT, check_harness
 from .storage import read_json, read_private, write_json
 
 
@@ -97,9 +97,11 @@ def manifest_path(bindings, ident):
 
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
-    optional = {"sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
+    optional = {"harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_enrollment_supported", "owner_change_pending", "enrolled_owner", "profile_change_pending"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
+            or not isinstance(value.get("harness", "goose"), str)
+            or value.get("harness", "goose") not in config.HARNESS_NAMES
             or not config.valid_sender_policy(config.sender_policy(value))
             or value.get("initial_sender_policy_supported", True) is not True
             or value.get("initial_enrollment_supported", True) is not True
@@ -280,6 +282,10 @@ class Lifecycle:
             prompt = read_private(candidate["prompt_file"], 65536).decode("utf-8")
         else:
             candidate, prompt = prepared
+        kind = candidate["harness"]["kind"]
+        if kind != doc.get("harness", "goose"):
+            raise Error("harness_mismatch", "Keep the original harness and its private state together. Use a fresh dedicated agent for another harness.")
+        check_harness(kind)
         if not config.text(prompt, 65536, True):
             config.invalid()
         return config.preserve_sender_policy(candidate, doc), prompt
@@ -345,12 +351,13 @@ class Lifecycle:
                                 current=current and reply["invocation"] == invocation(state)
                                 and reply["revision"] == doc["revision"]) if reply else observations.observed())
         deployment = self.deployment.report(startup["local_runtime"] == "ready")
+        kind = doc.get("harness", "goose")
         prompt_source = "approved_snapshot" if deployment["prompt_revision"] else "agent_configuration"
         return {"id": doc["id"], "identity": doc["identity"], "revision": doc["revision"],
                 "desired": doc["desired"], "service_state": state["ActiveState"], "service_result": state.get("Result", "unknown"),
                 "runtime_started": startup["local_runtime"] == "ready", "buzz_response_verified": False, "startup": startup,
                 "service_account": {"uid": self.binding.uid, "name": self.binding.account},
-                "configuration": {"harness": "goose", "provider": "goose-managed", "model": None,
+                "configuration": {"harness": kind, "provider": kind + "-managed", "model": None,
                                   "profile_configured": True, "prompt_configured": True, "prompt_source": prompt_source,
                                   **({"profile_change_pending": True} if doc.get("profile_change_pending") else {}),
                                   "sender_policy": (None if doc.get("sender_policy_pending")
@@ -479,12 +486,12 @@ class Lifecycle:
             return self.start(doc) if running else self.view(doc)
         if op == "inference":
             if doc["desired"] != "stopped":
-                raise Error("stop_required", "Explicitly stop and verify this system unit before Goose setup.")
+                raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
             self.commands.authenticate()
             if not self.supervisor.stopped():
-                raise Error("stop_required", "Explicitly stop and verify this system unit before Goose setup.")
+                raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
             self.target("inference", {"identity": doc["identity"]}, terminal=True)
-            return {"id": doc["id"], "setup_exited": True, "buzz_response_verified": False}
+            return {"id": doc["id"], "harness": doc.get("harness", "goose"), "setup_exited": True, "buzz_response_verified": False}
         if op == "delete":
             self.commands.authenticate()
             if doc["phase"] != "unit_removed":

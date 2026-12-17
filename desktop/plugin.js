@@ -3,6 +3,7 @@
 export const inject = ["react", "pages", "host"];
 
 const uncertain = "The host did not confirm the result. Refresh before retrying.";
+const harnessNames = { goose: "Goose", codex: "Codex", pi: "Pi", "claude-code": "Claude Code" };
 const incompatible = "Buzz Server is missing or incompatible. Check the forced command and CLI version.";
 
 function decode(code, stdout, stderr, action) {
@@ -28,6 +29,8 @@ function decode(code, stdout, stderr, action) {
     if (error === "account_command_failed")
       throw Error("Host action failed. Check existing operator sudo authorization in a separate terminal. " + uncertain);
     if (error === "desktop_stale") throw Error("Another client changed the agent. Refresh first.");
+    if (error === "prerequisite_missing")
+      throw Error("Ask the host operator to check the selected harness and ACP adapter in docs/harnesses.md.");
     if (error === "worker_upgrade_required") throw Error("Upgrade this agent’s worker before using this feature.");
     if (error === "desktop_request") throw Error("Check the form and plugin version.");
     const label = /^[a-z_]{1,48}$/.test(error) ? error : "unknown";
@@ -191,12 +194,19 @@ export function apply(ctx) {
         const mode = form.get("policy");
         const definition = { relay_url: form.get("relay"), owner: form.get("owner"),
           prompt: form.get("prompt"), profile: { name: form.get("name"), about: form.get("about"), avatar: form.get("avatar") } };
+        const harness = form.get("harness");
+        if (!agent.identity && harness && harness !== "goose") definition.harness = harness;
         if (mode) definition.sender_policy = { mode, allowlist: mode === "allowlist" ?
           form.get("keys").trim().split(/\s+/) : [] };
         act(agent.identity ? "configure" : "create", agent, { definition });
       } },
       h("h3", null, (agent.identity ? "Replace configuration for " : "Create ") + agent.id),
       agent.identity && h("p", null, "Supply the complete profile and prompt. A running agent will restart. An approved prompt snapshot stays active."),
+      agent.identity ? h("p", null, "Harness stays " + harnessNames[agent.configuration.harness] + ".") :
+        label("Harness (alternatives to Goose require preinstalled host tools)", h("select", { name: "harness", style: field },
+          ...Object.entries(harnessNames).filter(([id]) => id === "goose" ||
+            (Array.isArray(target.harnesses) && target.harnesses.includes(id)))
+            .map(([id, name]) => h("option", { key: id, value: id }, id === "goose" ? name : name + " (experimental)")))),
       input("name", "Display name"), input("about", "Description", false), input("avatar", "Avatar HTTPS URL", false, "url"),
       input("relay", "Relay URL (wss)"), input("owner", "Principal public key (64 lowercase hex characters)"),
       label("System prompt", h("textarea", { style: field, rows: 5, required: true, name: "prompt", spellCheck: false })),
@@ -206,7 +216,8 @@ export function apply(ctx) {
         h("option", { value: "allowlist" }, "Also allow listed keys"),
         h("option", { value: "anyone" }, "Anyone in joined channels"))),
       input("keys", "Additional public keys, separated by spaces (allowlist only)", false),
-      h("p", null, "Goose uses host credentials. The principal key sets sender policy. Public owner signing is optional after creation."),
+      h("p", null, "Buzz ACP automatically approves tool requests offering allow_once, even with dont-ask. Trust the tools and account access before running unattended."),
+      h("p", null, "Provider credentials stay on the host. The principal key sets sender policy. Public owner signing is optional after creation."),
       h("div", { style: row }, h("button", { type: "submit", style: field, disabled: busy },
         agent.identity ? "Replace configuration" : "Create stopped agent"), button("Cancel", () => setEdit(null))));
     }
@@ -245,6 +256,8 @@ export function apply(ctx) {
       h("details", null, h("summary", null, "Provider and worker"),
         h("p", null, "While stopped, use the operator’s own terminal for provider setup or renewal. Never enter credentials here."),
         h("code", null, "buzz-server inference configure " + agent.id),
+        ["codex", "claude-code"].includes(agent.configuration.harness) &&
+          h("p", null, "Review buzz_thread reply permissions in docs/harnesses.md before starting. Recheck the tool path after switching workers."),
         h("p", null, "Selected worker " + (agent.deployment.selected_worker?.version ?? "version unrecorded")),
         h("div", { style: row },
           button("Upgrade worker", () => confirm({ agent, action: "worker-upgrade" })),

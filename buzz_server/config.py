@@ -8,6 +8,18 @@ from urllib.parse import urlsplit
 from .errors import Error
 
 
+# Dedicated workers use preinstalled adapters by their original basename.
+# The pinned Buzz bridge uses that name to choose the prompt transport.
+ADAPTERS = {"codex": "/usr/local/bin/codex-acp", "pi": "/usr/local/bin/pi-acp",
+            "claude-code": "/usr/local/bin/claude-agent-acp"}
+HARNESS_NAMES = {"goose": "Goose", "codex": "Codex", "pi": "Pi", "claude-code": "Claude Code"}
+
+
+def require_goose(c):
+    if c["harness"]["kind"] != "goose":
+        raise Error("dedicated_required", "Use a dedicated account for this harness. Run doctor --account NAME before create.")
+
+
 SENDER_MODES = ("owner-only", "allowlist", "anyone")
 CONFIG_FIELDS = {"relay_url", "owner", "profile", "prompt_file", "provider", "harness"}
 
@@ -42,7 +54,7 @@ def preserve_sender_policy(candidate, previous):
 
 
 def invalid() -> NoReturn:
-    raise Error("invalid_config", "Invalid configuration. Use the documented v1 schema, absolute file references and credential-free URLs; credentials belong in Goose private state.")
+    raise Error("invalid_config", "Invalid configuration. Use the documented v1 schema, absolute file references and credential-free URLs; credentials belong in private harness state.")
 
 
 def text(value, maxlen=4096, empty=False):
@@ -102,9 +114,12 @@ def validate(c):
         invalid()
     validate_profile(c["profile"])
     h = c["harness"]
-    if not isinstance(h, dict) or set(h) != {"kind", "command"} or h["kind"] != "goose" or not absolute(h["command"]):
+    if not isinstance(h, dict) or set(h) != {"kind", "command"} or not absolute(h["command"]):
         invalid()
-    if c["provider"] != {"kind": "goose-managed"} or not absolute(c["prompt_file"]):
+    kind = h["kind"]
+    if not isinstance(kind, str) or (kind != "goose" and ADAPTERS.get(kind) != h["command"]):
+        invalid()
+    if c["provider"] != {"kind": kind + "-managed"} or not absolute(c["prompt_file"]):
         invalid()
     return c
 
@@ -129,7 +144,7 @@ def validate_stored(c):
 
 
 def current(c):
-    return c["provider"] == {"kind": "goose-managed"}
+    return any(c["provider"] == {"kind": kind + "-managed"} for kind in HARNESS_NAMES)
 
 
 def require_current(c):

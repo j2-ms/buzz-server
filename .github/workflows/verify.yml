@@ -17,7 +17,7 @@ jobs:
   offline:
     name: Offline verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 48
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -63,6 +63,27 @@ jobs:
           tools=$(mktemp -d "$RUNNER_TEMP/buzz-tools.XXXXXXXX")
           timeout 120s /usr/bin/python3 -B -c 'from buzz_server.dependencies import acquire, PACKAGES, Path, sys; acquire(PACKAGES[0], Path(sys.argv[1]))' "$tools"
           echo "BUZZ_FIXTURE_TOOLS=$tools" >> "$GITHUB_ENV"
+      - name: Exercise alternate adapters without credentials or external network
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          export PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
+          stage=$(mktemp -d "$RUNNER_TEMP/buzz-acp.XXXXXXXX")
+          timeout 210s /usr/bin/python3 -IB scripts/acceptance_harnesses.py --disposable --stage "$stage" --install
+          sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+            -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=150 \
+            /usr/bin/python3 -IB "$PWD/scripts/acceptance_harnesses.py" --disposable --stage "$stage" --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)"
+          failed=0
+          for kind in codex pi claude; do
+            extra=()
+            if [ "$kind" != pi ]; then extra+=(--signed-reply); fi
+            sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+              -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=105 \
+              /usr/bin/python3 -IB "$PWD/scripts/acceptance_${kind}.py" --disposable --stage "$stage" \
+                --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" "${extra[@]}" || failed=1
+          done
+          exit "$failed"
       - name: Check signed profiles and two client sessions in pinned Buzz Desktop
         if: github.event_name == 'pull_request'
         timeout-minutes: 6
