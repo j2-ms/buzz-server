@@ -28,6 +28,7 @@ function decode(code, stdout, stderr, action) {
     if (error === "account_command_failed")
       throw Error("Host action failed. Check existing operator sudo authorization in a separate terminal. " + uncertain);
     if (error === "desktop_stale") throw Error("Another client changed the agent. Refresh first.");
+    if (error === "worker_upgrade_required") throw Error("Upgrade this agent’s worker before using this feature.");
     if (error === "desktop_request") throw Error("Check the form and plugin version.");
     const label = /^[a-z_]{1,48}$/.test(error) ? error : "unknown";
     throw Error("Buzz Server refused this operation (" + label + "). Check status with the operator.");
@@ -94,13 +95,14 @@ export function apply(ctx) {
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState("Choose a restricted OpenSSH alias to test the connection.");
     const [edit, setEdit] = useState(null);
+    const [profile, setProfile] = useState(null);
     const [confirmation, confirm] = useState(null);
     const [grant, setGrant] = useState(null);
     const button = (name, click, disabled = false) => h("button", {
       type: "button", style: { ...field, cursor: "pointer" }, disabled: busy || disabled, onClick: click,
     }, name);
     function reset() {
-      setTarget(null); setAgents([]); setUnavailable(null); setEdit(null); setGrant(null); confirm(null);
+      setTarget(null); setAgents([]); setUnavailable(null); setEdit(null); setGrant(null); setProfile(null); confirm(null);
     }
     async function run(work) {
       if (busy) return;
@@ -112,7 +114,7 @@ export function apply(ctx) {
     async function refresh() {
       const result = await send("list");
       setAgents(result.agents); setUnavailable(result.unavailable);
-      confirm(null); setEdit(null); setGrant(null);
+      confirm(null); setEdit(null); setGrant(null); setProfile(null);
     }
     const probe = () => run(async () => {
       reset();
@@ -123,16 +125,62 @@ export function apply(ctx) {
     function ref({ id, identity, revision }) { return { id, identity, revision }; }
     function act(action, agent, fields = {}) {
       return run(async () => {
+        if (action.startsWith("prompt-")) {
+          const { prompt_revision, previous_prompt_revision } = agent.deployment;
+          fields = { ...fields, prompt_revision, previous_prompt_revision };
+        }
         const result = await send(action, { ...(agent.identity ? ref(agent) : { id: agent.id }), ...fields });
+        if (action === "profile-show") {
+          setEdit(null); setProfile({ agent, ...result.profile });
+          setNotice("Loaded the configured public profile for " + agent.id + ".");
+          return;
+        }
         if (action === "owner-request") {
           setGrant({ agent, result }); setNotice("Check the request on the signing device."); return;
         }
-        setEdit(null); confirm(null); setGrant(null);
+        setEdit(null); setProfile(null); confirm(null); setGrant(null);
         await refresh();
         setNotice(action === "create" ? "Created and stopped. Complete provider setup in an operator terminal." :
           action === "delete" ? "Removed from management. Private state and history were retained." :
           "Host confirmed " + action + " for " + agent.id + ".");
       });
+    }
+    function profileEditor(agent) {
+      function input(name, title, type = "text") {
+        return label(title, h("input", { style: field, type, name, required: name === "name", defaultValue: profile[name] }));
+      }
+      return h("form", { style: card, autoComplete: "off", onSubmit: event => {
+        event.preventDefault();
+        act("profile-set", agent, { profile: Object.fromEntries(new FormData(event.currentTarget)) });
+      } },
+      h("h3", null, "Edit public profile"),
+      input("name", "Display name"),
+      label("Description", h("textarea", { style: field, name: "about", defaultValue: profile.about })),
+      input("avatar", "Avatar HTTPS URL", "url"),
+      h("p", null, "Saving restarts a running agent. A stopped agent publishes the change on its next start."),
+      h("div", { style: row }, h("button", { style: field, type: "submit", disabled: busy }, "Save profile"),
+        button("Cancel", () => setProfile(null))));
+    }
+    function promptControls(agent) {
+      const deployment = agent.deployment;
+      return h("details", null, h("summary", null, "Prompt revisions"),
+        deployment.selected_worker ? h("form", { key: deployment.prompt_revision ?? "configured",
+          style: stack, autoComplete: "off", onSubmit: event => {
+          event.preventDefault();
+          const prompt = new FormData(event.currentTarget).get("prompt");
+          event.currentTarget.reset();
+          act("prompt-activate", agent, { prompt });
+        } },
+        h("div", { style: { overflowWrap: "anywhere" } },
+          "Current snapshot " + (deployment.prompt_revision ?? "none") +
+          " · Previous snapshot " + (deployment.previous_prompt_revision ?? "none")),
+        h("p", null, "An approved snapshot overrides the configured prompt. Changing it restarts a running worker. Keep credentials out of prompts."),
+        label("New prompt snapshot", h("textarea", { style: field, rows: 5, required: true, name: "prompt", spellCheck: false })),
+        h("div", { style: row },
+          h("button", { style: field, type: "submit", disabled: busy }, "Approve and activate"),
+          button("Restore previous prompt", () => confirm({ agent, action: "prompt-rollback" }), !deployment.previous_prompt_revision),
+          button("Use configured prompt", () => confirm({ agent, action: "prompt-clear" }), !deployment.prompt_revision))) :
+          h("p", null, "Upgrade the worker before managing prompt snapshots."));
     }
     function editor(agent) {
       const input = (name, title, required = true, type = "text") =>
@@ -183,15 +231,25 @@ export function apply(ctx) {
         + " · prompt from " + agent.configuration.prompt_source.replaceAll("_", " ")),
       h("div", null, Object.entries(agent.diagnostics).map(([k,v]) => k + " " + v.outcome +
         (v.stale ? " (historical)" : "")).join(" · ")),
+      agent.configuration.profile_change_pending && h("p", { role: "alert" },
+        "Interrupted profile change. Retry the same profile at the operator terminal with buzz-server profile set " +
+        agent.id + " --file PROFILE.json or use Configure to replace the complete configuration. Start again when ready."),
       h("div", { style: row }, button("Start", () => act("start", agent), agent.desired === "running" && agent.runtime_started),
-        button("Stop", () => act("stop", agent)), button("Configure", () => setEdit(agent)),
+        button("Stop", () => act("stop", agent)),
+        button("Edit profile", () => act("profile-show", agent), !!agent.configuration.profile_change_pending),
+        button("Configure", () => { setProfile(null); setEdit(agent); }),
         button("Owner signing", () => act("owner-request", agent), agent.desired !== "stopped"),
         button("Remove", () => confirm({ agent, action: "delete" }))),
+      profile?.agent === agent && profileEditor(agent),
+      promptControls(agent),
       h("details", null, h("summary", null, "Provider and worker"),
         h("p", null, "While stopped, use the operator’s own terminal for provider setup or renewal. Never enter credentials here."),
         h("code", null, "buzz-server inference configure " + agent.id),
-        h("div", { style: row }, ...["worker-upgrade", "worker-rollback", "owner-clear"].map(action =>
-          button(action.replace("-", " "), () => confirm({ agent, action }))))),
+        h("p", null, "Selected worker " + (agent.deployment.selected_worker?.version ?? "version unrecorded")),
+        h("div", { style: row },
+          button("Upgrade worker", () => confirm({ agent, action: "worker-upgrade" })),
+          button("Roll back worker", () => confirm({ agent, action: "worker-rollback" }), !agent.deployment.worker_rollback_available),
+          button("Clear owner grant", () => confirm({ agent, action: "owner-clear" }), agent.desired !== "stopped"))),
       confirmation?.agent === agent && h("div", { style: row },
         confirmation.action === "delete" ? "Stop and remove this agent? Its private state and account will be retained." :
           "Apply " + confirmation.action + " to " + agent.id + "?",
@@ -206,7 +264,9 @@ export function apply(ctx) {
       h("p", { role: "status" }, notice),
       target && !unavailable && h("p", null, "Refresh agents to see existing agents and creation options."),
       unavailable && Object.entries(unavailable).map(([id, phase]) => h("p", { key: id }, id + (phase === "deleted" ?
-        " was removed. Its ID remains reserved." : " needs operator recovery in the host terminal (" + phase + ")."))),
+        " was removed. Its ID remains reserved." : phase === "deployment_incomplete" ?
+        " has an interrupted deployment. Retry the original command with the same inputs or run buzz-server stop " + id +
+        " in the operator terminal before refreshing." : " needs operator recovery in the host terminal (" + phase + ")."))),
       target && unavailable && h("div", { style: row }, ...Object.entries(target.grants).filter(([id]) => !Object.hasOwn(unavailable, id) && !agents.some(a => a.id === id))
         .map(([id, account]) => button("Create " + id + " on " + account, () => setEdit({ id })))),
       edit && !edit.identity && editor(edit), ...agents.map(agentCard));

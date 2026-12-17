@@ -84,6 +84,12 @@ def parser():
         if op == "logs":
             sub.add_argument("--lines", type=int, default=30)
     enrollment.register(commands, Parser)
+    profile = commands.add_parser("profile", help="Read or replace a dedicated agent's public profile")
+    profile_ops = profile.add_subparsers(dest="profile_operation", required=True, parser_class=Parser)
+    profile_ops.add_parser("show", help="Read the configured name, about and avatar").add_argument("id", type=agent_id)
+    change = profile_ops.add_parser("set", help="Replace only the public profile, restarting a running agent")
+    change.add_argument("id", type=agent_id)
+    change.add_argument("--file", required=True, help="Private JSON file containing only name, about and avatar")
     sub = commands.add_parser("inference", help="Manage inference through upstream Goose")
     inference = sub.add_subparsers(dest="inference_operation", required=True, parser_class=Parser)
     setup = inference.add_parser("configure", help="Run Goose setup interactively for a stopped agent")
@@ -225,6 +231,11 @@ def execute(args):
         raise Error("interactive_required", "Guided creation requires a terminal on stdin/stdout/stderr; use --config for JSON or non-interactive creation.")
     if args.operation == "owner" and args.owner_operation == "enroll":
         args.owner_tag = enrollment.read_tag(args.file)
+    if args.operation == "profile" and args.profile_operation == "set":
+        try:
+            args.profile = config.validate_profile(json.loads(read_private(args.file)))
+        except (Error, ValueError, RecursionError):
+            raise Error("invalid_config", "Use a private JSON file containing only name, about and avatar. Use an HTTPS URL or an empty string for avatar.") from None
     expected_identity = None
     if args.operation == "create" and args.expect_identity is not None:
         expected_identity = operator_public_key(args.expect_identity)
@@ -292,7 +303,7 @@ def execute(args):
             if doc["phase"] != "ready" and not (args.operation == "delete" and doc["phase"] in {"deleting", "unit_removed"}):
                 raise Error("account_incomplete", "The dedicated-account lifecycle is incomplete. Retry the original create/delete command.")
             return account_lifecycle.Lifecycle(store, bound, interactive=not args.json).execute(args, doc)
-    if args.operation in {"worker", "prompt", "diagnostics"}:
+    if args.operation in {"worker", "prompt", "profile", "diagnostics"}:
         raise Error("dedicated_required", "This command requires an existing dedicated-account agent.")
     supervisor = Systemd(store, args.unit_dir)
     guided = None
@@ -478,6 +489,9 @@ def account_plan(name):
 
 
 def render(operation, data):
+    if operation == "profile" and "profile" in data:
+        # Escape untrusted terminal input, including embedded newlines.
+        return json.dumps(data["profile"], sort_keys=True, indent=2)
     if operation == "owner":
         return enrollment.render(data)
     if operation == "list":

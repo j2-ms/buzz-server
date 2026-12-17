@@ -78,6 +78,21 @@ def validate_relay_transport(value):
     raise Error("invalid_config", "Use wss:// for the relay. ws:// is allowed only for a literal loopback IP address in local tests.")
 
 
+def validate_profile(profile):
+    if not isinstance(profile, dict) or set(profile) != {"name", "about", "avatar"}:
+        invalid()
+    avatar = profile["avatar"]
+    if (not text(profile["name"], 100) or not text(profile["about"], 4096, True)
+            or not (avatar == "" or url(avatar, ("https",)))):
+        invalid()
+    try:
+        for value in profile.values():
+            value.encode("utf-8")
+    except UnicodeError:
+        invalid()
+    return profile
+
+
 def validate(c):
     if not isinstance(c, dict) or set(c) - {"sender_policy"} != CONFIG_FIELDS:
         invalid()
@@ -85,11 +100,7 @@ def validate(c):
         raise Error("invalid_config", "Invalid sender policy. Use owner-only, allowlist with distinct 64-character lowercase hex public keys, or anyone with an empty allowlist.")
     if not url(c["relay_url"], ("ws", "wss")) or not isinstance(c["owner"], str) or not re.fullmatch("[0-9a-f]{64}", c["owner"]):
         invalid()
-    p = c["profile"]
-    if not isinstance(p, dict) or set(p) != {"name", "about", "avatar"}:
-        invalid()
-    if not text(p["name"], 100) or not text(p["about"], 4096, True) or not (p["avatar"] == "" or url(p["avatar"], ("https",))):
-        invalid()
+    validate_profile(c["profile"])
     h = c["harness"]
     if not isinstance(h, dict) or set(h) != {"kind", "command"} or h["kind"] != "goose" or not absolute(h["command"]):
         invalid()
