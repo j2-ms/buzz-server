@@ -588,8 +588,11 @@ def render(operation, data):
         return "\n".join(lines)
     if operation == "inference":
         name = config.HARNESS_NAMES[data.get("harness", "goose")]
+        guidance = ("Review buzz_thread reply permissions in docs/harnesses.md before starting. "
+                    "Check the tool path again after switching workers.\n"
+                    if data.get("harness") in ("codex", "claude-code") else "")
         return (f"{data['id']}: {name} setup closed. Confirm you completed the provider setup in {name} before starting.\n"
-                "Provider access and Buzz replies remain unverified.\n"
+                f"Provider access and Buzz replies remain unverified.\n{guidance}"
                 f"If you completed setup, admit the key if required, start the agent and follow {FIRST_REPLY_URL}\n"
                 f"If you cancelled, rerun buzz-server inference configure {data['id']}.")
     if operation == "delete":
