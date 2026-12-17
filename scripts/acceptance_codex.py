@@ -1,9 +1,9 @@
 #!/usr/bin/python3
-"""One text-only Codex turn, inside the isolated acceptance_harnesses runner.
+"""One signed Codex reply, inside the isolated acceptance_harnesses runner.
 
 A signed owner mention traverses buzz-acp -> codex-acp -> Codex app-server
--> loopback Responses API. No credentials, tools, login or provider traffic.
-Text alone does not post to Buzz. Signed reply readback is a separate trial.
+-> loopback Responses API. Only the fixed, staged Buzz CLI command below is
+offered, once. No host credentials, login or external model traffic.
 """
 import argparse
 from contextlib import contextmanager
@@ -11,12 +11,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -24,6 +27,48 @@ import acceptance_harnesses
 from acceptance_reply import TrialRelay, mention, require, stage
 from buzz_server import identity, runtime
 from buzz_server.storage import Store, atomic
+
+
+CALL = "call_buzz_fixture"
+REPLY = "Signed Codex fixture reply"
+
+
+def fixed_reply(tools, relay, parent):
+    # Use only the verified binary, the bound loopback endpoint, and IDs from
+    # the signed owner event. Never interpolate a model or prompt argument.
+    channel = relay.channel
+    require(str(uuid.UUID(channel, version=4)) == channel)
+    require(re.fullmatch("[0-9a-f]{64}", parent))
+    require(relay.url == f"ws://127.0.0.1:{relay.server_port}" and 0 < relay.server_port < 65536)
+    return shlex.join([str(tools / "buzz"), "--relay", relay.url, "messages", "send",
+                       "--channel", channel, "--reply-to", parent, "--content", REPLY])
+
+
+def next_item(model, body):
+    with model.lock:
+        model.requests += 1
+        if model.requests == 1:
+            require(model.command and any(model.token in json.dumps(item)
+                                          for item in body["input"] if item.get("role") == "user"))
+            names = {tool["name"] for tool in body["tools"] if tool.get("type") == "function"}
+            if "exec_command" in names:
+                name, params = "exec_command", {"cmd": model.command, "login": False}
+            elif "shell_command" in names:
+                name, params = "shell_command", {"command": model.command, "login": False}
+            else:
+                raise ValueError()
+            model.tool = name
+            return {"type": "function_call", "call_id": CALL, "name": name, "arguments": json.dumps(params)}
+        require(model.requests == 2)
+        output, = [item["output"] for item in body["input"] if item.get("type") == "function_call_output"
+                   and item.get("call_id") == CALL]
+        # Retain only static diagnostics. Output can contain private material.
+        sample = json.dumps(output).lower()
+        model.diagnostics = [token for token in ("permission denied", "sandbox", "denied", "not permitted",
+                             "not found", "private key", "connection refused", "authentication", "unshare",
+                             "exit code 0", "accepted") if token in sample]
+        return {"type": "message", "role": "assistant", "id": "msg_fixture",
+                "content": [{"type": "output_text", "text": "Disposable turn complete."}]}
 
 
 class Responses(BaseHTTPRequestHandler):
@@ -38,20 +83,18 @@ class Responses(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             require(self.path == "/v1/responses" and not self.headers.get("Authorization"))
             require(body.get("stream") is True and body.get("model") == "gpt-5.5")
-            require(any(model.token in json.dumps(item) for item in body["input"] if item.get("role") == "user"))
+            item = next_item(model, body)
         except (LookupError, ValueError, TypeError, AttributeError):
             model.rejected.set()
             self.send_error(400)
             return
-        model.requests += 1
-        # Match the pinned Codex Responses fixture. No function calls.
+        response_id = f"resp_fixture_{model.requests}"
+        # Match the pinned Codex Responses fixture.
         # https://github.com/openai/codex/blob/rust-v0.160.1/codex-rs/core/tests/common/responses.rs
         events = [
-            {"type": "response.created", "response": {"id": "resp_fixture"}},
-            {"type": "response.output_item.done",
-             "item": {"type": "message", "role": "assistant", "id": "msg_fixture",
-                      "content": [{"type": "output_text", "text": "Disposable text response."}]}},
-            {"type": "response.completed", "response": {"id": "resp_fixture",
+            {"type": "response.created", "response": {"id": response_id}},
+            {"type": "response.output_item.done", "item": item},
+            {"type": "response.completed", "response": {"id": response_id,
                 "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}},
         ]
         data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
@@ -66,6 +109,10 @@ class Model(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Responses)
         self.token = secrets.token_hex(16)
+        self.command = None
+        self.tool = "none"
+        self.diagnostics = []
+        self.lock = threading.Lock()
         self.requests = 0
         self.rejected = threading.Event()
 
@@ -90,7 +137,7 @@ def prepare(root, tools, packages, node, relay, agent, owner, model):
     store = Store(root / "state")
     directory = store.directory("trial")
     atomic(directory / "identity.key", agent[0].encode())
-    atomic(directory / "user-prompt.txt", b"Disposable text-only trial. Do not use tools.")
+    atomic(directory / "user-prompt.txt", b"Reply to the fixture owner in the same thread using Buzz.")
     definition = {"relay_url": relay.url, "owner": owner[1], "prompt_file": str(directory / "user-prompt.txt"),
                   "profile": {"name": "Fixture agent", "avatar": "", "about": ""},
                   "provider": {"kind": "codex-managed"},
@@ -150,12 +197,18 @@ def trial(root, args):
         monitor.start()
         try:
             require(relay.ready.wait(15) and bridge.poll() is None)
-            event = mention(tools, relay, owner, agent[1], "Disposable text-only trial " + model.token)
+            event = mention(tools, relay, owner, agent[1], "Disposable signed reply trial " + model.token)
+            model.command = fixed_reply(tools, relay, event["id"])
             relay.deliver(event)
             print("PASS verified and delivered a signed owner mention", flush=True)
             require(finished.wait(40) and "end_turn" in flags and bridge.poll() is None)
-            require(model.requests == 1 and not model.rejected.is_set())
-            print("PASS pinned Codex received one synthetic turn and returned end_turn via buzz-acp", flush=True)
+            require(model.requests == 2 and not model.rejected.is_set())
+            print("PASS pinned Codex completed the synthetic tool turn via buzz-acp", flush=True)
+            reply, = relay.readback(owner, {"kinds": [9], "authors": [agent[1]]})
+            require(reply["kind"] == 9 and reply["pubkey"] == agent[1] and reply["content"] == REPLY)
+            require([t for t in reply["tags"] if t[0] == "h"] == [["h", relay.channel]])
+            require([t for t in reply["tags"] if t[0] == "e"] == [["e", event["id"], "", "reply"]])
+            print("PASS verified signed Codex reply under same agent, channel and parent", flush=True)
         finally:
             if bridge.poll() is None:
                 bridge.terminate()
@@ -166,6 +219,7 @@ def trial(root, args):
                     bridge.wait(timeout=5)
             monitor.join(timeout=2)
             print(f"Codex requests={model.requests}, rejected={model.rejected.is_set()}, "
+                  f"tool={model.tool}, result={','.join(model.diagnostics) or 'none'}, "
                   f"observations={','.join(sorted(flags)) or 'none'}", flush=True)
 
 
