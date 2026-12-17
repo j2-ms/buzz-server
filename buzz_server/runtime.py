@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from .config import current, require_current, sender_policy, validate_relay_transport
+from .config import ADAPTERS, current, require_current, sender_policy, validate_relay_transport
 from .errors import Error
 from . import dependencies
 from .identity import public
@@ -44,7 +44,33 @@ def help_check(path, flags):
         raise Error("unsupported_runtime", "Cannot verify runtime help. Check the installed buzz-acp and buzz executables locally.")
 
 
-def goose_context(store, doc, *, tools=None):
+LOGIN = {"codex": ("/usr/local/bin/codex", "login", "--device-auth")}
+
+
+def check_system_tool(name):
+    """Require a system-managed entry point, allowing a single npm-style link."""
+    try:
+        path = Path(name)
+        target = path.parent / path.readlink() if path.is_symlink() else path
+        for parent in (*path.parents, *target.parents):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid or info.st_mode & 0o022:
+                raise ValueError()
+        info = target.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o6022
+                or not os.access(path, os.X_OK)):
+            raise ValueError()
+    except (OSError, ValueError):
+        raise Error("prerequisite_missing", f"Check the system installation of {name} and its permissions. See docs/harnesses.md.") from None
+
+
+def check_harness(kind):
+    if kind != "goose":
+        check_system_tool(ADAPTERS[kind])
+        check_system_tool(LOGIN[kind][0])
+
+
+def harness_context(store, doc, *, tools=None):
     """Deterministic per-agent environment shared by setup and ACP; no ambient keys."""
     directory = store.directory(doc["id"])
     work = private_dir(directory / "work")
@@ -58,18 +84,32 @@ def goose_context(store, doc, *, tools=None):
     env = {"PATH": path, "HOME": str(home),
            "XDG_CONFIG_HOME": str(config_home), "XDG_DATA_HOME": str(data_home),
            "LANG": "C.UTF-8"}
-    env["GOOSE_DISABLE_KEYRING"] = "1"
+    kind = doc["config"]["harness"]["kind"]
+    if kind == "goose":
+        env["GOOSE_DISABLE_KEYRING"] = "1"
+    else:
+        check_harness(kind)
+        # Keep the worker's own Buzz tools first. Only search system paths
+        # beyond those, including for Node in an adapter's shebang.
+        env["PATH"] = str(tools or dependencies.bin_dir(store.root)) + ":" + dependencies.SYSTEM_PATH
+        if kind == "codex":
+            env["CODEX_PATH"] = LOGIN[kind][0]
+            env["CODEX_HOME"] = str(private_dir(home / ".codex"))
     return env, work
 
 
-def configure_goose(store, doc, *, tools=None):
+def configure_harness(store, doc, *, tools=None):
     require_current(doc["config"])
-    env, work = goose_context(store, doc, tools=tools)
+    env, work = harness_context(store, doc, tools=tools)
     for key in ("TERM", "COLORTERM"):
         if key in os.environ:
             env[key] = os.environ[key]
-    goose = tools / "goose" if tools is not None else doc["config"]["harness"]["command"]
-    command = [executable(goose), "configure"]
+    kind = doc["config"]["harness"]["kind"]
+    if kind == "goose":
+        goose = tools / "goose" if tools is not None else doc["config"]["harness"]["command"]
+        command = [executable(goose), "configure"]
+    else:
+        command = list(LOGIN[kind])
     child = None
     previous = signal.getsignal(signal.SIGTERM)
 
@@ -82,9 +122,9 @@ def configure_goose(store, doc, *, tools=None):
         child = subprocess.Popen(command, env=env, cwd=work, umask=0o077)
         code = child.wait()
     except KeyboardInterrupt:
-        raise Error("inference_cancelled", "Goose setup was interrupted; existing setup may have been changed by Goose. Buzz reply remains unverified.") from None
+        raise Error("inference_cancelled", "Harness setup was interrupted; existing setup may have been changed by the harness. Buzz reply remains unverified.") from None
     except OSError:
-        raise Error("inference_failed", "Cannot run Goose setup. Buzz reply remains unverified.") from None
+        raise Error("inference_failed", "Cannot run harness setup. Buzz reply remains unverified.") from None
     finally:
         # Keep the caller's Store and prefix locks until the wizard is reaped.
         # Repeated interrupts cannot release mutation exclusion during cleanup.
@@ -102,7 +142,7 @@ def configure_goose(store, doc, *, tools=None):
             signal.signal(signal.SIGINT, old_int)
             signal.signal(signal.SIGTERM, previous)
     if code:
-        raise Error("inference_failed", "Goose setup exited without success; existing setup may have been changed by Goose. Buzz reply remains unverified.")
+        raise Error("inference_failed", "Harness setup exited without success; existing setup may have been changed by the harness. Buzz reply remains unverified.")
     return {"id": doc["id"], "setup_exited": True, "buzz_response_verified": False}
 
 
@@ -150,18 +190,25 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
     except UnicodeError:
         raise Error("invalid_config", "Prompt file must be UTF-8 text, at most 64 KiB, owned by the service user with mode 0600.")
     if tools is None:
-        goose = executable(c["harness"]["command"])
         acp = tool("buzz-acp", store.root)
         tool("buzz", store.root)
     else:
-        goose, acp = (executable(tools / name) for name in ("goose", "buzz-acp"))
+        acp = executable(tools / "buzz-acp")
         executable(tools / "buzz")
+    kind = c["harness"]["kind"]
+    if kind == "goose":
+        adapter = executable(tools / "goose" if tools is not None else c["harness"]["command"])
+        arguments = "acp"
+    else:
+        # An omitted --agent-args implies "acp" in the pinned bridge.
+        # It normalizes an explicit empty argument to a zero-argument launch.
+        adapter, arguments = ADAPTERS[kind], ""
     policy = sender_policy(c)
     flags = ["--system-prompt-file", "--agent-command", "--agent-args", "--model", "--permission-mode", "--respond-to", "--session-title", "--config"]
     if policy["mode"] == "allowlist":
         flags.append("--respond-to-allowlist")
     help_check(acp, flags)
-    env, work = goose_context(store, doc, tools=tools)
+    env, work = harness_context(store, doc, tools=tools)
     if snapshot and not managed_prompt:
         atomic(prompt_path, prompt)
     # Deployed workers use the packaged empty config from the read-only payload.
@@ -170,7 +217,7 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
         atomic(acp_config, b"")
     env["BUZZ_PRIVATE_KEY"] = key
     command = [acp, "--relay-url", c["relay_url"], "--agent-owner", c["owner"],
-               "--agent-command", goose, "--agent-args", "acp",
+               "--agent-command", adapter, "--agent-args", arguments,
                "--system-prompt-file", str(prompt_path), "--session-title", c["profile"]["name"],
                "--config", str(acp_config), "--respond-to", policy["mode"], "--permission-mode", "dont-ask"]
     if policy["mode"] == "allowlist":

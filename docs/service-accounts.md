@@ -34,7 +34,7 @@ Ctrl+C rather than killing the CLI. The CLI rechecks the binding after
 authentication and makes its service safety checks after that wait. Effects
 always use `sudo --non-interactive`: fixed system tools retain their 30-second
 deadline and target operations 60 seconds.
-Interactive Goose setup retains direct terminal forwarding and no wizard deadline.
+Interactive provider setup retains direct terminal forwarding and no wizard deadline.
 
 JSON and non-TTY calls never run interactive validation. They require existing
 passwordless authorization for the exact effects or a usable cached timestamp.
@@ -47,7 +47,7 @@ state/journals support retry. A policy such as `timestamp_timeout=0`, or a
 process-scoped timestamp that cannot be reused, may prevent this split from
 working even after successful validation. Existing exact-effect NOPASSWD grants
 can still support noninteractive/JSON operation; interactive validation itself
-may require authentication under local policy. The Goose wizard cannot use the
+may require authentication under local policy. Native provider setup cannot use the
 JSON/non-TTY fallback: its interactive validation must succeed too. If neither a
 reusable timestamp nor existing passwordless authorization is available, the
 dedicated-account route is unsupported.
@@ -67,7 +67,8 @@ Doctor does not check tools, provider credentials, relay admission or a live rep
 put `--json` before the subcommand for the versioned stdout/stderr contract.
 The prompt referenced by that JSON is read under the operator UID and transferred
 on private stdin. Tool and prompt paths in the target are chosen automatically;
-the dedicated route uses staged pinned Goose rather than the supplied harness path.
+the default route uses staged pinned Goose. For a new agent using a different
+runtime, see the [alternate harness guide](harnesses.md).
 Configure, inference setup, start, status, stop and delete then use the saved
 binding, without repeating the account argument. See the [quickstart](quickstart.md).
 
@@ -87,7 +88,7 @@ installed. Systemd uses these numeric identities for launch and prompt access.
 Native root-owned units live under `/etc/systemd/system/buzz-server-account-*.service`.
 Ordinary explicit sudo invokes only fixed system tools for placement and control;
 project Python and target-owned code never run as root. Target file operations and
-Goose setup run only at the bound target UID with a clean environment. The target
+provider setup run only at the bound target UID with a clean environment. The target
 receives a worker-only archive and pinned tools, with private files/directories;
 operator management code, credentials and unrelated account data are not copied
 or made readable. Private installed tools are reused after ownership, layout,

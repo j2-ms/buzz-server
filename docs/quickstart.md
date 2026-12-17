@@ -235,7 +235,7 @@ mention.
    }
    ```
 
-   The dedicated route replaces the harness path with its pinned staged Goose;
+   The dedicated Goose route replaces the harness path with its pinned staged Goose;
    only the prompt path must exist under the operator login. The same-account
    route uses the supplied absolute Goose executable. On that route use
    `buzz-server doctor --config FILE` to check that executable.
@@ -347,7 +347,8 @@ existing identity, profile, channel memberships and working files carry over.
 
 ## Goose setup and private state
 
-Goose is the supported harness. Scripted configuration requires
+Goose is the default qualified harness. See [alternate harnesses](harnesses.md)
+for experimental dedicated-account integrations. Scripted Goose configuration requires
 `harness: {"kind": "goose", "command": "/absolute/path/to/goose"}` and
 `provider: {"kind": "goose-managed"}`. Goose owns provider selection, model and
 credentials. Do not add `model` or `env_file` to agent JSON or create a provider

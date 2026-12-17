@@ -135,7 +135,7 @@ class ManagedTests(unittest.TestCase):
         self.assertIn("unverified", output)
         args, kwargs = popen.call_args
         self.assertEqual(args, (["/usr/bin/true", "configure"],))
-        expected, work = runtime.goose_context(Store(self.root), doc)
+        expected, work = runtime.harness_context(Store(self.root), doc)
         expected.update(TERM="xterm", COLORTERM="truecolor")
         self.assertEqual(kwargs, {"env": expected, "cwd": work, "umask": 0o077})
         self.assertEqual(Store(self.root).load("agent"), doc)
@@ -174,7 +174,7 @@ class ManagedTests(unittest.TestCase):
     def test_nonzero_and_interrupt_preserve_definition_and_existing_setup(self):
         doc = self.create()
         store = Store(self.root)
-        env, _ = runtime.goose_context(store, doc)
+        env, _ = runtime.harness_context(store, doc)
         settings = Path(env["XDG_CONFIG_HOME"]) / "opaque-goose-settings"
         atomic(settings, b"SYNTHETIC-PRIVATE-SECRET: opaque\n")
         for interrupted in (False, True):
@@ -195,14 +195,14 @@ class ManagedTests(unittest.TestCase):
     def test_running_reconfigure_restarts_without_wizard_and_preserves_private_state(self):
         doc = self.create()
         store = Store(self.root)
-        env, _ = runtime.goose_context(store, doc)
+        env, _ = runtime.harness_context(store, doc)
         settings = Path(env["XDG_CONFIG_HOME"]) / "opaque-goose-settings"
         atomic(settings, b"SYNTHETIC-PRIVATE-SETTINGS")
         self.assertEqual(self.invoke("start", "agent")[0], 0)
         self.supervisor.reset_mock()
         self.c["profile"]["name"] = "Edited"
         self.write_config()
-        with patch("buzz_server.cli.configure_goose") as wizard:
+        with patch("buzz_server.cli.configure_harness") as wizard:
             code, output = self.invoke("configure", "agent", "--config", str(self.path))
             wizard.assert_not_called()
         self.assertEqual(code, 0, output)
@@ -219,7 +219,7 @@ class ManagedTests(unittest.TestCase):
         store = Store(self.root)
         before = read_private(store.directory("agent") / "definition.json")
         expected = {"code": "invalid_config", "message":
-                    "Invalid configuration. Use the documented v1 schema, absolute file references and credential-free URLs; credentials belong in Goose private state."}
+                    "Invalid configuration. Use the documented v1 schema, absolute file references and credential-free URLs; credentials belong in private harness state."}
         for kind in ("openai", "anthropic", "goose-openai"):
             with self.subTest(kind=kind):
                 c = copy.deepcopy(self.c)
@@ -339,7 +339,7 @@ Path(os.environ['XDG_CONFIG_HOME'], 'synthetic-secret').write_text('SYNTHETIC-PR
         self.c['harness']['command'] = str(fixture)
         self.write_config()
         doc = self.create()
-        env, _ = runtime.goose_context(Store(self.root), doc)
+        env, _ = runtime.harness_context(Store(self.root), doc)
         # These values must never reach the real child (including loader keys).
         with patch.dict(os.environ, {k: 'SYNTHETIC-PRIVATE' for k in ('BUZZ_PRIVATE_KEY', 'BUZZ_AUTHOR', 'OPENAI_API_KEY', 'GOOSE_MODEL', 'GOOSE_PROVIDER', 'LD_PRELOAD', 'TERMINFO', 'LC_ALL')}):
             code, output = self.wizard()

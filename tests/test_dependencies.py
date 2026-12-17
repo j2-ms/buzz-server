@@ -325,10 +325,10 @@ class DependencyTests(unittest.TestCase):
         directory = d.bin_dir(self.store.root, create=True)
         for name in d.NAMES:
             (directory / name).write_bytes(b'synthetic'); (directory / name).chmod(0o700)
-        doc = {'id': 'test'}
+        doc = {'id': 'test', 'config': {'harness': {'kind': 'goose'}}}
         with patch.object(d.shutil, 'which', return_value=None), patch.dict(os.environ, {'PATH': '/untrusted'}):
             self.assertEqual(runtime.tool('buzz-acp', self.store.root), str(directory / 'buzz-acp'))
-            env, _ = runtime.goose_context(self.store, doc)
+            env, _ = runtime.harness_context(self.store, doc)
             self.assertEqual(env['PATH'], d.SYSTEM_PATH + ':' + str(directory))
 
     def test_archive_header_and_decompression_bounds(self):

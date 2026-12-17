@@ -1,0 +1,90 @@
+# Alternate harnesses for dedicated agents
+
+Goose remains the default and the [qualified combination](testing.md#v050-dedicated-goose-trial).
+The other integrations below are experimental. Each needs separate evidence of
+a signed threaded reply, authorization renewal and lifecycle behavior on the
+selected host. Use a disposable account and synthetic data for evaluation.
+
+## Prepare the host
+
+Use one pre-existing [dedicated Linux account](service-accounts.md) per agent.
+Have the administrator install and verify the upstream runtime and its ACP
+adapter independently. Use the exact entry points below. They must be executable
+by both the operator and the dedicated account. Use regular root-owned files
+without setuid, setgid, group or other write permissions. An entry point can
+also be a single symlink to such a file, as with a system npm installation.
+Use real root-owned directories without group or other write access throughout.
+Ensure all interpreter and package dependencies are trusted, including Node
+on the fixed system path for JavaScript launchers.
+
+Buzz Server checks entry points during creation and again at setup and launch.
+It does not install or pin these external tools, authenticate the packages, or
+run them as root. Keep versions and checksums for the complete installation.
+The usual worker still includes its pinned Buzz tools and Goose. Worker upgrade
+and rollback affect that payload. They leave the external runtime unchanged.
+
+### Codex
+
+- Provide [Codex](https://github.com/openai/codex) at `/usr/local/bin/codex` and
+  [codex-acp](https://github.com/agentclientprotocol/codex-acp) at
+  `/usr/local/bin/codex-acp`. Choose a compatible pair. For example, the
+  [2.16.1 adapter manifest](https://registry.npmjs.org/@agentclientprotocol%2fcodex-acp/2.16.1)
+  specifies `@openai/codex` in the `^0.178.0` range.
+- Setup runs `codex login --device-auth`. Follow the
+  [device login instructions](https://developers.openai.com/codex/auth)
+  in a private terminal. This requires an account permitting device login.
+  Setup and runtime share the agent's private `HOME/.codex` as `CODEX_HOME`.
+  `CODEX_PATH` selects the same CLI for the adapter's app server.
+- The [pinned Buzz bridge](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-acp/src/config.rs)
+  generates a Codex network access override for the workspace sandbox.
+  Plan for outbound network access and limit it at the host if required.
+
+## Create and operate
+
+With the prerequisites in place, run from the operator login.
+
+```sh
+buzz-server doctor --account buzz-assistant
+buzz-server create assistant --account buzz-assistant --harness codex
+buzz-server inference configure assistant
+```
+
+For automation, omit `--harness` and use [scripted creation](quickstart.md)
+with `--account` and `--config`. Replace both entries as shown below.
+
+```json
+{
+  "harness": {"kind": "codex", "command": "/usr/local/bin/codex-acp"},
+  "provider": {"kind": "codex-managed"}
+}
+```
+
+Keep the same harness for every `configure`. This keeps sessions, credentials
+and the working directory with the runtime that created them. Use a fresh
+account and identity to evaluate another harness. Stop before repeating
+`inference configure` to renew access. Native setup requires a terminal and
+ordinary operator sudo authorization. Do not record setup or pass credentials
+in configuration. A clean exit alone does not establish provider readiness.
+
+Follow [relay admission and first reply](quickstart.md#admit-the-key-and-start).
+Check the reported harness with `buzz-server status assistant`. Retain the
+default owner-only sender policy during testing. The bridge uses `dont-ask`.
+For a reply the harness must be able to invoke the Buzz CLI without a permission
+prompt. Use narrowly scoped native permissions where available. A harness
+without a permission mechanism may execute tools directly. Treat the working
+directory, agent identity, private settings and other resources accessible
+to the service UID as accessible to those tools.
+
+Stop and delete through the usual lifecycle. Deletion retains the private
+agent home, including native credentials. Revoke provider access separately.
+
+## Verification
+
+`tests/test_harnesses.py` exercises the setup and worker invocation contracts
+with synthetic tools. `tests/test_account_cli.py` checks the operator lifecycle.
+Neither invokes a provider. For each pair of upstream tools, record exact
+versions and follow the [dedicated worker qualification](testing.md#qualify-a-dedicated-worker-release)
+with the corresponding native login and an approved isolated model fixture.
+Verify identity, sender policy, prompt delivery and signed readback again
+after restart, reboot and a worker switch. The Goose backup and restore
+procedure has no qualification for alternate harness state.
