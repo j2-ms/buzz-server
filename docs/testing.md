@@ -354,3 +354,15 @@ tests. A wizard zero exit means only setup exited. Provider selection (including
 DeepSeek), credential validity, the installed Goose/buzz-acp integration and a
 signed Buzz reply require separate explicitly approved live tests. Do not infer
 readiness from status or inspect/output private Goose settings to prove it.
+
+## Offline move checks
+
+`tests/test_move.py` uses synthetic Desktop 0.5.30 registry data, a disposable
+key, private files, synthetic NSS, mocked offline mount and systemd responses.
+It checks preview redaction and refusal, changed inputs, retirement before
+staging, expected-identity routing, configuration integrity and rollback
+after deletion. For separate end-to-end evidence follow the
+[move trial](move.md) on disposable systems. Record power and exclusive mount
+proof, elapsed downtime, signed reply readback and a failed cutover followed
+by verified destination retirement and source recovery. Offline checks
+cannot verify Desktop startup, sudo, a real system manager or signed replies.

@@ -1,5 +1,7 @@
 # Back up and restore a dedicated Goose agent
 
+For an offline Linux Desktop source, see [Move one Goose agent](move.md) first.
+
 This procedure recovers a dedicated agent's Buzz identity, configured profile
 and prompt, and a single named private working file on a clean Ubuntu host.
 Use its original relay so existing channel membership and history remain

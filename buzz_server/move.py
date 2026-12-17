@@ -1,0 +1,367 @@
+"""Attended, offline cutover for a single legacy Linux Desktop Goose instance.
+
+The operator authenticates both directions of the backup channel. No secret
+transport, relay client, Desktop invocation or unit changes happen here.
+"""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import tempfile
+
+from . import __version__, account_lifecycle, config, identity
+from .account_commands import Commands
+from .account_supervisor import AccountSystemd
+from .accounts import Bindings, account, binding_for
+from .errors import Error
+from .storage import Store, agent_id, atomic, read_private, write_json
+
+
+REGISTRY = "managed-agents.json"
+FENCE = ".buzz-server-move"
+CONFLICT = "The destination has conflicting or unverifiable state. Use a fresh ID and a clean dedicated account."
+OFFLINE = "Verify an exclusively mounted offline source and rollback access before cutover. See docs/move.md."
+UNSUPPORTED = "Expected one unlinked local Desktop 0.5.30 Goose agent with an existing inline identity. See docs/move.md."
+NO_PROOF = "Destination retirement is unverified. Keep the original Desktop agent fenced."
+STALE = "The preview or selected inputs changed. Obtain a fresh destination check and preview again."
+
+
+def require(condition, message):
+    if not condition:
+        raise Error("move_refused", message)
+
+
+def add_commands(commands, parser):
+    command = commands.add_parser("move", help="Preview or fence an offline Desktop Goose agent (see docs/move.md)")
+    ops = command.add_subparsers(dest="move_operation", required=True, parser_class=parser)
+    dest = ops.add_parser("destination", help="Check a clean destination without reserving it")
+    dest.add_argument("id", type=agent_id)
+    dest.add_argument("--account", required=True)
+    dest.add_argument("--challenge", type=Path, required=True, help="Private one-use rollback challenge file")
+    dest.add_argument("--check-as-account", required=True, action="store_true",
+                      help="Use existing operator sudo to check target vacancy as that account")
+    accept = ops.add_parser("accept", help="Restore from a fenced operator backup after private target staging")
+    accept.add_argument("id", type=agent_id)
+    accept.add_argument("--account", required=True)
+    accept.add_argument("--backup", type=Path, required=True)
+    accept.add_argument("--challenge", type=Path, required=True)
+    release = ops.add_parser("release", help="Verify dedicated deletion before returning to Desktop")
+    release.add_argument("id", type=agent_id)
+    release.add_argument("--ticket", required=True, type=Path)
+    release.add_argument("--challenge", type=Path, required=True)
+    for op, purpose in (("preview", "Check portability without changing the source"),
+                        ("fence", "Take the registry offline and stage two private backups"),
+                        ("rollback", "Restore the offline registry after verified destination removal")):
+        sub = ops.add_parser(op, help=purpose)
+        sub.add_argument("--home", type=Path, required=True, help="Desktop user's Linux home on the source volume")
+        sub.add_argument("--offline", action="store_true", required=op != "preview",
+                         help="Confirm exclusive access to the original powered-off system volume and rollback authority")
+        if op == "rollback":
+            sub.add_argument("--receipt", type=Path, required=True, help="Authenticated destination release result")
+        else:
+            sub.add_argument("--destination", type=Path, required=True, help="Authenticated destination check result")
+            sub.add_argument("--owner-file", type=Path, required=True, help="Original principal's public key")
+            sub.add_argument("--work-file", type=Path, required=True, help="One private recovery-note.txt")
+            if op == "fence":
+                sub.add_argument("--approve", required=True, help="Token returned by an eligible offline preview")
+
+
+def absent(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "Duplicate fields in private move input.")
+    return obj
+
+
+def load(raw):
+    try:
+        return json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise Error("move_refused", "Malformed private move input.") from None
+
+
+def private(path, limit=131072):
+    require(path.resolve(strict=True) == path.absolute() and path.lstat().st_nlink == 1,
+            "Use private regular files without links.")
+    return read_private(path, limit)
+
+
+def response(path):
+    doc = load(private(path))
+    require(isinstance(doc, dict) and doc.get("schema_version") == 1 and doc.get("operation") == "move"
+            and doc.get("ok") is True and isinstance(doc.get("data"), dict), "Expected a successful move JSON response.")
+    return doc["data"]
+
+
+def fingerprint(*parts):
+    hasher = sha256()
+    for part in parts:
+        hasher.update(len(part).to_bytes(8, "big"))
+        hasher.update(part)
+    return hasher.hexdigest()
+
+
+def destination_id(binding):
+    # Correlation only. The authenticated backup channel establishes provenance.
+    return fingerprint(Path("/etc/machine-id").read_bytes(), json.dumps(binding.document(), sort_keys=True).encode())
+
+
+class Vacancy:
+    """Recheck an unreserved candidate for the two read-only Commands below."""
+
+    def __init__(self, state):
+        self.state = state.absolute()
+        self.root = self.state / "accounts"
+
+    def revalidate(self, binding):
+        require(binding == binding_for(self.state, binding.id, account(binding.account)), CONFLICT)
+        for parent in (self.state, self.root, self.state / "agents"):
+            if not absent(parent):
+                info = parent.lstat()
+                require(parent.resolve() == parent and stat.S_ISDIR(info.st_mode)
+                        and info.st_uid == os.getuid() and not info.st_mode & 0o077, CONFLICT)
+        require(absent(self.state / "agents" / binding.id), CONFLICT)
+        for suffix in (".json", ".unit", *account_lifecycle.RECORD_SUFFIXES):
+            require(absent(self.root / (binding.id + suffix)), CONFLICT)
+
+
+# Runs only as the pre-existing non-root target. Report a single marker.
+CHECK_EMPTY = """
+import os, pathlib, stat, sys
+uid, gid, home, data = sys.argv[1:]
+if not (os.getuid() == os.geteuid() == int(uid) != 0 and os.getgid() == os.getegid() == int(gid)):
+    sys.exit(1)
+home, data = pathlib.Path(home), pathlib.Path(data)
+path = home
+for part in data.relative_to(home).parts:
+    path = path / part
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        print("vacant")
+        break
+    mask = 0o022 if path in (home / ".local", home / ".local/share") else 0o077
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & mask:
+        sys.exit(1)
+"""
+
+
+def challenge(path):
+    value = private(path, 32)
+    require(len(value) == 32, "Provide a fresh 32-byte random challenge for this move.")
+    return sha256(b"buzz-server-move-v1\0" + value).digest()
+
+
+def destination(args):
+    state = Path(args.state_dir).absolute()
+    binding = binding_for(state, args.id, account(args.account, diagnose=True))
+    check = Vacancy(state)
+    commands = Commands(check, binding)
+    supervisor = AccountSystemd(commands)
+    check.revalidate(binding)
+    require(absent(commands.unit_path) and absent(commands.stage_path)
+            and supervisor.inspect(missing=True).get("LoadState") == "not-found", CONFLICT)
+    program = "import sys\nsys.argv = " + repr(["probe", binding.uid, binding.gid, binding.home, binding.data]) + "\n" + CHECK_EMPTY
+    require(commands.target(program) == b"vacant\n", CONFLICT)
+    check.revalidate(binding)
+    return {"destination": destination_id(binding), "id": binding.id, "account": binding.account,
+            "version": __version__, "vacant": True, "reserved": False,
+            "commitment": sha256(challenge(args.challenge)).hexdigest()}
+
+
+def read_agent(raw, owner):
+    records = load(raw)
+    require(isinstance(records, list) and len(records) == 1 and isinstance(records[0], dict), UNSUPPORTED)
+    record = records[0]
+    require(record.get("runtime_pid") is None, "A source runtime or turn may still be active. Finish the turn and stop cleanly.")
+    require(record.get("backend", {"type": "local"}) == {"type": "local"}
+            and record.get("acp_command") in ("buzz-acp", "/usr/bin/buzz-acp", "/usr/local/bin/buzz-acp")
+            and record.get("mcp_command") == "" and type(record.get("turn_timeout_seconds")) is int
+            and all(isinstance(record.get(k), str) for k in ("name", "created_at", "updated_at"))
+            and record.get("agent_command") in ("goose", "/usr/bin/goose", "/usr/local/bin/goose")
+            and record.get("runtime", "goose") == "goose"
+            and record.get("agent_args") in ([], ["acp"])
+            and record.get("session_policy", "channel") == "channel"
+            and not any(record.get(k) for k in ("persona_id", "team_id", "provider_policy_pending", "auth_tag",
+                                                "agent_command_override", "env_vars", "relay_mesh", "persona_team_dir",
+                                                "source_team", "catalog_source", "backend_agent_id", "provider_binary_path",
+                                                "persona_pack_path", "team_catalog_source", "is_builtin", "shared"))
+            and isinstance(record.get("private_key_nsec"), str), UNSUPPORTED)
+    key = identity.decode_key(record["private_key_nsec"], "nsec")
+    require(key and identity.public(key) == record.get("pubkey"), UNSUPPORTED)
+    prompt = record.get("system_prompt")
+    require(config.text(prompt, 65536, True) and len(prompt.encode()) <= 65536, UNSUPPORTED)
+    candidate = config.validate({
+        "owner": owner, "relay_url": record.get("relay_url"),
+        "profile": {"name": record.get("display_name") or record.get("name"),
+                    "about": record.get("description") or "", "avatar": record.get("avatar_url") or ""},
+        "harness": {"kind": "goose", "command": "/usr/bin/goose"},
+        "provider": {"kind": "goose-managed"}, "prompt_file": "/REPLACE-WITH-PRIVATE-PROMPT-PATH",
+        "sender_policy": {"mode": record.get("respond_to", "owner-only"),
+                          "allowlist": record.get("respond_to_allowlist", [])},
+    })
+    config.validate_relay_transport(candidate["relay_url"])
+    return candidate, prompt.encode(), key.encode(), record["pubkey"]
+
+
+def offline(home):
+    # Reject the active recovery OS's own home or a second path to its root.
+    # The operator must verify physical exclusion (no other VM or snapshot).
+    root = home.absolute().parent.parent
+    if (home.parent.name != "home" or not root.is_mount()
+            or root.stat().st_dev in {Path("/").stat().st_dev, Path.home().stat().st_dev}
+            or home.stat().st_dev != root.stat().st_dev):
+        return False
+    machine = root / "etc/machine-id"
+    if machine.resolve() != machine or not machine.is_file() or machine.stat().st_size > 64:
+        return False
+    source = machine.read_bytes().strip()
+    return bool(re.fullmatch(b"[a-f0-9]{32}", source) and source != Path("/etc/machine-id").read_bytes().strip())
+
+
+def sync(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def source(args):
+    agents = args.home.absolute() / ".local/share/xyz.block.buzz.app/agents"
+    require(agents.resolve(strict=True) == agents and agents.stat().st_uid == os.getuid()
+            and not agents.stat().st_mode & 0o022, OFFLINE)
+    registry = agents / REGISTRY
+    fence = agents / FENCE
+    receipts = agents / "agent-pids"
+    require(absent(receipts) or (not receipts.is_symlink() and not any(receipts.iterdir())),
+            "The source may still have an active turn. Verify a clean Desktop shutdown first.")
+    isolated = args.offline and offline(args.home) and agents.stat().st_dev == args.home.stat().st_dev
+    if args.move_operation == "rollback":
+        require(isolated and absent(registry), OFFLINE)
+        return rollback(registry, fence, response(args.receipt))
+    require(absent(fence), "An existing move requires inspection. Keep the source offline.")
+    destination = response(args.destination)
+    require(destination.get("vacant") is True and destination.get("reserved") is False
+            and re.fullmatch("[0-9a-f]{64}", destination.get("commitment", ""))
+            and destination.get("version") == __version__ and re.fullmatch("[0-9a-f]{64}", destination.get("destination", ""))
+            and re.fullmatch("[a-z_][a-z0-9_-]{0,31}", destination.get("account", "")), CONFLICT)
+    ident = agent_id(destination.get("id"))
+    owner = identity.operator_public_key(private(args.owner_file, 128).decode("ascii").strip())
+    require(owner is not None, "Provide the original Desktop operator's public key.")
+    raw = private(registry)
+    candidate, prompt, key, pubkey = read_agent(raw, owner)
+    require(args.work_file.name == "recovery-note.txt", "Only recovery-note.txt is supported.")
+    work = private(args.work_file, 1048576)
+    approval = fingerprint(raw, owner.encode(), work, json.dumps(destination, sort_keys=True).encode())
+    if args.move_operation == "preview":
+        return {"id": ident, "account": destination["account"], "compatible": True, "ready_for_fence": isolated,
+                "approval": approval if isolated else None, "stop_and_rollback": "operator_confirmed" if isolated else "unverified",
+                "moves": ["identity", "profile", "relay", "principal", "sender_policy", "prompt", "work/recovery-note.txt"],
+                "excluded": ["memory", "sessions", "other_work", "environment", "provider_credentials", "runtime_tuning"],
+                "required": ["fresh_goose_provider_and_model_setup", "signed_reply_readback"]}
+    require(isolated, OFFLINE)
+    require(args.approve == approval, STALE)
+    fence.mkdir(mode=0o700)
+    registry.rename(fence / REGISTRY)
+    sync(fence)
+    sync(agents)
+    require(absent(registry) and private(fence / REGISTRY) == raw, STALE)
+    # Only after durable retirement can either backup be produced.
+    operator = fence / "operator"
+    target = fence / "target"
+    operator.mkdir(mode=0o700)
+    target.mkdir(mode=0o700)
+    ticket = {"destination": destination["destination"], "id": ident, "identity": pubkey,
+              "commitment": destination["commitment"], "nonce": secrets.token_hex(32), "source": sha256(raw).hexdigest()}
+    write_json(operator / "config.json", candidate)
+    atomic(operator / "prompt.txt", prompt)
+    ticket["configuration"] = fingerprint(private(operator / "config.json"), prompt)
+    write_json(operator / "ticket.json", ticket)
+    atomic(target / "identity.key", key)
+    atomic(target / "work/recovery-note.txt", work)
+    atomic(target / "files.sha256", (f"{sha256(key).hexdigest()}  identity.key\n"
+                                      f"{sha256(work).hexdigest()}  work/recovery-note.txt\n").encode())
+    sync(target)
+    sync(fence)
+    require(absent(registry), OFFLINE)
+    return {"id": ident, "source_fenced": True, "staged": True, "destination_started": False}
+
+
+def accept(args):
+    from . import cli
+    folder = args.backup.absolute()
+    ticket = load(private(folder / "ticket.json"))
+    planned = binding_for(Path(args.state_dir).absolute(), args.id, account(args.account))
+    prompt = folder / "prompt.txt"
+    raw = private(folder / "config.json")
+    require(isinstance(ticket, dict) and ticket.get("id") == args.id
+            and ticket.get("destination") == destination_id(planned)
+            and ticket.get("commitment") == sha256(challenge(args.challenge)).hexdigest()
+            and ticket.get("configuration") == fingerprint(raw, private(prompt, 65536))
+            and re.fullmatch("[a-f0-9]{64}", ticket.get("identity", "")), STALE)
+    definition = config.validate(load(raw))
+    require(definition["harness"]["kind"] == "goose", UNSUPPORTED)
+    definition["prompt_file"] = str(prompt)
+    # Use the existing dedicated restore path, including its lock, ID conflicts,
+    # expected-key check, explicit operator authorization and stopped state.
+    with tempfile.TemporaryDirectory(dir=folder) as scratch:
+        path = Path(scratch) / "restore.json"
+        write_json(path, definition)
+        options = ["--state-dir", args.state_dir, "--unit-dir", args.unit_dir,
+                   "create", args.id, "--account", args.account, "--config", str(path),
+                   "--expect-identity", ticket["identity"]]
+        created = cli.execute(cli.parser().parse_args((["--json"] if args.json else []) + options))
+    require(created["identity"] == ticket["identity"] and created["desired"] == "stopped", STALE)
+    return {"id": args.id, "identity_preserved": True, "desired": "stopped", "provider_setup_required": True}
+
+
+def release(args):
+    raw = private(args.ticket)
+    ticket = load(raw)
+    require(isinstance(ticket, dict) and ticket.get("id") == args.id, NO_PROOF)
+    store = Store(args.state_dir)
+    with store.lock():
+        bindings = Bindings(store)
+        binding = bindings.load(args.id)
+        doc = account_lifecycle.load(bindings, args.id)
+        require(ticket.get("destination") == destination_id(binding) and doc["phase"] == "deleted"
+                and doc["desired"] == "stopped" and doc["identity"] == ticket.get("identity")
+                and account_lifecycle.Lifecycle(store, binding).supervisor.detached(), NO_PROOF)
+        value = challenge(args.challenge)
+        require(sha256(value).hexdigest() == ticket.get("commitment"), NO_PROOF)
+        return {"retired": True, "ticket": sha256(raw).hexdigest(), "opening": value.hex()}
+
+
+def rollback(registry, fence, receipt):
+    ticket = private(fence / "operator/ticket.json")
+    original = fence / REGISTRY
+    data = load(ticket)
+    require(receipt.get("retired") is True and receipt.get("ticket") == sha256(ticket).hexdigest()
+            and re.fullmatch("[0-9a-f]{64}", receipt.get("opening", ""))
+            and sha256(bytes.fromhex(receipt["opening"])).hexdigest() == data["commitment"]
+            and data["source"] == sha256(private(original)).hexdigest(), NO_PROOF)
+    # link refuses a concurrent replacement, even an empty newly created store.
+    registry.hardlink_to(original)
+    sync(registry.parent)
+    original.unlink()
+    sync(fence)
+    return {"source_restored": True, "source_started": False}
+
+
+def execute(args):
+    if args.move_operation == "destination":
+        return destination(args)
+    if args.move_operation == "release":
+        return release(args)
+    return source(args)
