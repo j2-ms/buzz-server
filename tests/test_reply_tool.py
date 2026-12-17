@@ -74,8 +74,24 @@ class ThreadReplyTests(unittest.TestCase):
         self.run_cli.assert_not_called()
         self.config["sender_policy"] = {"mode": "allowlist", "allowlist": [other[1]]}
         self.store.save(self.doc)
+        channel = profile.signed_event(*self.owner, 39000, "", [["d", self.channel], ["t", "stream"]], 1742000000)
+        self.post.side_effect = [self.post.return_value, [channel]]
         self.send(parent=self.post.return_value[0]["id"])
         self.run_cli.assert_called_once()
+
+    def test_direct_or_unresolved_channels_never_expand_sender_access(self):
+        other = identity.generate()
+        message = self.message(other)
+        for mode in ("anyone", "allowlist"):
+            self.config["sender_policy"] = {"mode": mode, "allowlist": [other[1]] if mode == "allowlist" else []}
+            self.store.save(self.doc)
+            for extra in (None, [["hidden"]], [["t", "dm"], ["t", "stream"]], [["t", "unknown"]]):
+                tags = [["d", self.channel], *(extra or [])]
+                channel = [profile.signed_event(*self.owner, 39000, "", tags, 1742000000)] if extra else []
+                self.post.side_effect = [[message], channel, []]
+                with self.assertRaises(ValueError):
+                    self.send(parent=message["id"])
+        self.run_cli.assert_not_called()
 
     def test_signed_same_owner_agent_and_revoked_state(self):
         other = identity.generate()
@@ -84,7 +100,9 @@ class ThreadReplyTests(unittest.TestCase):
         signature = identity.schnorr_sign(self.owner[0], profile.owner_digest(other[1], conditions)).hex()
         tag = ["auth", self.owner[1], conditions, signature]
         metadata = profile.signed_event(*other, 0, '{"is_agent":true}', [tag], 1742000001)
-        self.post.side_effect = [[event], [metadata]]
+        self.config["sender_policy"] = {"mode": "anyone", "allowlist": []}
+        self.store.save(self.doc)
+        self.post.side_effect = [[event], [], [metadata]]
         self.send(parent=event["id"])
         self.run_cli.assert_called_once()
         self.run_cli.reset_mock()

@@ -92,8 +92,10 @@ completion message alone does not prove delivery.
 
 The tool supports kind-9 messages with one channel tag. It accepts the
 principal, configured allowed senders, or a verified same-owner agent with
-a current time-limited kind-0 grant. The `anyone` policy still accepts other
-eligible authors. The tool cannot prove an allowed message is the most
+a current time-limited kind-0 grant. For allowlisted senders and `anyone`,
+the tool queries signed kind-39000 channel metadata. Direct messages and
+unresolved channels require the principal or a verified same-owner agent.
+The tool cannot prove an allowed message is the most
 recent one. Its authorization covers **any matching parent** the agent can
 read. The existing harness can have other tools and retains the service
 account's file access. Only authorize unattended posting if you trust it.
@@ -105,7 +107,9 @@ Before granting permission, stop the agent. From the operator login run
 and unit. Set `DATA` to the absolute data path and `ID` to the agent ID.
 Inspect the verified unit's `ExecStart` for the current absolute `worker.pyz`
 path and use that as `WORKER`. Initially it is `$DATA/worker.pyz`. A worker
-switch can change this location. Check it again after upgrade or rollback.
+switch can change this location. Stop Codex and Claude Code before an
+upgrade or rollback to prevent automatic restart with a stale tool path.
+Update and verify the per-agent registration before restarting.
 Use the dedicated account's existing private administration channel to
 manage its native settings. Never run these tools as root. Keep existing
 configuration entries intact.
@@ -117,8 +121,10 @@ It leaves native permissions to the operator. For the tested unattended
 setup, merge the following into the agent's private
 `$DATA/state/agents/$ID/home/.codex/config.toml` after replacing each
 placeholder with the actual value. Only the final line authorizes
-unattended use of this specific tool. Omit that grant if approval is
-required on each turn. Keep the Codex sandbox enabled.
+unattended use of this specific tool. Omitting the grant cannot ensure
+human review because the bridge may approve requests automatically.
+If each turn requires a human decision, leave the service stopped.
+Keep the Codex sandbox enabled.
 
 ```toml
 [mcp_servers.buzz_thread]
