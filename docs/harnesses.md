@@ -129,6 +129,20 @@ agent home, including native credentials. Revoke provider access separately.
 
 ## Verification
 
+The disposable runner tests each adapter's initialization and native setup
+interface with no provider credentials. In a private network namespace,
+`scripts/acceptance_codex.py` also sends a signed mention through Buzz,
+codex-acp and Codex to a loopback Responses fixture. It requires a completed
+text turn. Text alone does not post a reply.
+
+In the [separate signed Codex trial](https://github.com/j2-ms/buzz-server/actions/runs/50119943128)
+the tool reported a permission failure. The adapter returned `end_turn`
+without posting the requested message. To repeat that stricter test on an
+isolated runner, add `--signed-reply` to the same invocation. It requires
+a verified reply from the expected key in the original thread. Keep sandbox
+protections in place. Until that check succeeds on the intended host, treat
+Codex reply delivery as unverified.
+
 `tests/test_harnesses.py` exercises the setup and worker invocation contracts
 with synthetic tools. `tests/test_account_cli.py` checks the operator lifecycle.
 Neither invokes a provider. For each pair of upstream tools, record exact
