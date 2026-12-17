@@ -54,6 +54,22 @@ and rollback affect that payload. They leave the external runtime unchanged.
   includes standing instructions with a turn for legacy adapters. Do not
   assume a separate system role or rely on prompt text to enforce access.
 
+### Claude Code
+
+- Provide `/usr/local/bin/claude` and `/usr/local/bin/claude-agent-acp`.
+  The [adapter release](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.118.1)
+  offers a Linux x64 archive with both executables. Use `--harness claude-code`
+  or set the JSON harness kind to `claude-code`, command to
+  `/usr/local/bin/claude-agent-acp` and provider kind to `claude-code-managed`.
+- Setup uses [Claude Code Console login](https://code.claude.com/docs/en/cli-reference)
+  via `claude auth login --console` for API billing. Only proceed with an
+  authorized Console account. The worker selects this same executable with
+  `CLAUDE_CODE_EXECUTABLE`. Both paths set `CLAUDE_CONFIG_DIR` to the private
+  `HOME/.claude` and disable CLI auto-update.
+- With the unit stopped, ensure the native permissions allow only the
+  intended Buzz operations. Claude Code may deny shell tools under
+  `dont-ask`. Check readback before relying on replies.
+
 ## Create and operate
 
 With the prerequisites in place, run from the operator login.

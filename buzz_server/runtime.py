@@ -45,7 +45,8 @@ def help_check(path, flags):
 
 
 LOGIN = {"codex": ("/usr/local/bin/codex", "login", "--device-auth"),
-         "pi": ("/usr/local/bin/pi", "--no-session", "--no-tools", "--no-extensions")}
+         "pi": ("/usr/local/bin/pi", "--no-session", "--no-tools", "--no-extensions"),
+         "claude-code": ("/usr/local/bin/claude", "auth", "login", "--console")}
 
 
 def check_system_tool(name):
@@ -100,6 +101,10 @@ def harness_context(store, doc, *, tools=None):
             env["PI_ACP_PI_COMMAND"] = LOGIN[kind][0]
             env["PI_SKIP_VERSION_CHECK"] = "1"
             env["PI_CODING_AGENT_DIR"] = str(private_dir(private_dir(home / ".pi") / "agent"))
+        elif kind == "claude-code":
+            env["CLAUDE_CODE_EXECUTABLE"] = LOGIN[kind][0]
+            env["CLAUDE_CONFIG_DIR"] = str(private_dir(home / ".claude"))
+            env["DISABLE_AUTOUPDATER"] = "1"
     return env, work
 
 
