@@ -641,7 +641,7 @@ class RuntimeTests(unittest.TestCase):
             "buzz_server.runtime.subprocess.Popen", side_effect=launch
         ) as popen:
             self.assertEqual(worker(store, "agent"), 0)
-        publish.assert_called_once_with("fixture", {}, "fixture", "fixture")
+        publish.assert_called_once_with("fixture", {}, "fixture", "fixture", owner_tag=None, principal=None)
         self.assertEqual(popen.call_args.kwargs["env"], env)
         runtime.terminate.assert_called_once()
         self.assertFalse((store.directory("agent") / "ready.json").exists())
