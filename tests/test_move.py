@@ -3,6 +3,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 import io
 import json
+import os
+import subprocess
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -51,13 +53,15 @@ class MoveTests(unittest.TestCase):
         write_json(self.plan, self.invoke(*self.destination))
 
     def system(self, argv, **kwargs):
-        self.assertIsNone(kwargs["input"])
         if argv[0] == "/usr/bin/systemctl":
             self.assertEqual(argv[1:3], ["--system", "show"])
             return SimpleNamespace(returncode=0, stdout=(
                 b"LoadState=not-found\nDropInPaths=\nFragmentPath=\nActiveState=inactive\nMainPID=0\nControlGroup=\n"))
         self.assertEqual(argv[:5], ["/usr/bin/sudo", "--non-interactive", "--user=#20001", "--group=#20001", "--"])
-        self.assertIn(move.CHECK_EMPTY, argv[-1])
+        self.assertIn(move.CHECK_TARGET, argv[-1])
+        if kwargs["input"] is not None:
+            self.assertEqual(kwargs["input"], sha256(self.work.read_bytes()).digest())
+            return SimpleNamespace(returncode=0, stdout=b"staged\n")
         return SimpleNamespace(returncode=0, stdout=b"vacant\n")
 
     def invoke(self, *args, ok=True):
@@ -70,6 +74,34 @@ class MoveTests(unittest.TestCase):
         for secret in ("SYNTHETIC-", self.pub, self.record["private_key_nsec"], self.key, "ab" * 32, "ef" * 32):
             self.assertNotIn(secret, output)
         return json.loads(output)
+
+    def test_unprivileged_target_probe_checks_siblings_and_work_digest(self):
+        home = self.home
+        data = home / ".local/share/buzz-server-managed/abc/fixture"
+        (home / ".local").chmod(0o700)
+        (home / ".local/share").chmod(0o700)
+
+        def probe(digest=None):
+            argv = ["probe", os.getuid(), os.getgid(), str(home), str(data), digest is not None]
+            source = "import sys\nsys.argv = " + repr(argv) + "\n" + move.CHECK_TARGET
+            return subprocess.run(["/usr/bin/python3", "-IB", "-c", source], input=digest or b"",
+                                  capture_output=True, timeout=5).stdout
+
+        self.assertEqual(probe(), b"vacant\n")
+        sibling = data.parent / "other"
+        for directory in (data.parent.parent, data.parent, sibling):
+            directory.mkdir(mode=0o700)
+        self.assertFalse(probe())
+        sibling.rmdir()
+        for directory in (data, data / "state", data / "state/agents", data / "state/agents/fixture"):
+            directory.mkdir(mode=0o700)
+        path = data / "state/agents/fixture/work/recovery-note.txt"
+        digest = sha256(self.work.read_bytes()).digest()
+        self.assertFalse(probe(digest))
+        atomic(path, self.work.read_bytes())
+        self.assertFalse(probe())
+        self.assertFalse(probe(b"x" * 32))
+        self.assertEqual(probe(digest), b"staged\n")
 
     def test_read_only_preview_and_conflicts(self):
         before = self.registry.read_bytes()
@@ -110,6 +142,18 @@ class MoveTests(unittest.TestCase):
         self.assertTrue(self.registry.exists())
         self.assertFalse(self.fence.exists())
 
+    def test_accept_dispatch_refuses_foreign_ticket_without_host_effects(self):
+        backup = self.root / "operator"
+        write_json(backup / "ticket.json", {"id": "other"})
+        atomic(backup / "config.json", b"{}")
+        self.run.reset_mock()
+        result = self.invoke("accept", "fixture", "--account", "worker", "--backup", backup,
+                             "--challenge", self.challenge, ok=False)
+        self.assertEqual(result["error"]["code"], "move_refused")
+        self.run.assert_not_called()
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.fence.exists())
+
     def test_offline_fence_and_verified_rollback(self):
         original = self.registry.read_bytes()
         approval = self.invoke("preview", *self.common, "--offline")["data"]["approval"]
@@ -136,6 +180,8 @@ class MoveTests(unittest.TestCase):
             self.assertEqual(read_json(args.config)["prompt_file"], str(operator / "prompt.txt"))
             return {"identity": self.pub, "desired": "stopped"}
 
+        with patch.object(move.Commands, "target", return_value=b""):
+            self.invoke(*accept, ok=False)
         with patch.object(cli, "execute", side_effect=restore):
             self.assertTrue(self.invoke(*accept)["data"]["identity_preserved"])
             atomic(operator / "prompt.txt", b"changed")

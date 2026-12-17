@@ -136,24 +136,52 @@ class Vacancy:
 
 
 # Runs only as the pre-existing non-root target. Report a single marker.
-CHECK_EMPTY = """
-import os, pathlib, stat, sys
-uid, gid, home, data = sys.argv[1:]
+CHECK_TARGET = """
+import hashlib, os, pathlib, stat, sys
+uid, gid, home, data, staged = sys.argv[1:]
 if not (os.getuid() == os.geteuid() == int(uid) != 0 and os.getgid() == os.getegid() == int(gid)):
     sys.exit(1)
 home, data = pathlib.Path(home), pathlib.Path(data)
 path = home
-for part in data.relative_to(home).parts:
+namespace = data.parent
+root = data / "state" / "agents" / data.name
+end = root / "work" if staged else data
+for part in end.relative_to(home).parts:
     path = path / part
     try:
         info = path.lstat()
     except FileNotFoundError:
+        if staged:
+            sys.exit(1)
         print("vacant")
         break
     mask = 0o022 if path in (home / ".local", home / ".local/share") else 0o077
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & mask:
         sys.exit(1)
+    if path in (namespace.parent, namespace) and any(
+        p != (namespace if path == namespace.parent else data) for p in path.iterdir()
+    ):
+        sys.exit(1)
+else:
+    if staged:
+        fd = os.open(end / "recovery-note.txt", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077 or info.st_size > 1048576):
+                sys.exit(1)
+            digest = hashlib.sha256(stream.read(1048577)).digest()
+        if digest == sys.stdin.buffer.read(33):
+            print("staged")
 """
+
+
+def check_target(commands, work_digest=None):
+    binding = commands.binding
+    argv = ["probe", binding.uid, binding.gid, binding.home, binding.data, work_digest is not None]
+    program = "import sys\nsys.argv = " + repr(argv) + "\n" + CHECK_TARGET
+    expected = b"vacant\n" if work_digest is None else b"staged\n"
+    require(commands.target(program, input=work_digest) == expected, CONFLICT)
 
 
 def challenge(path):
@@ -171,8 +199,7 @@ def destination(args):
     check.revalidate(binding)
     require(absent(commands.unit_path) and absent(commands.stage_path)
             and supervisor.inspect(missing=True).get("LoadState") == "not-found", CONFLICT)
-    program = "import sys\nsys.argv = " + repr(["probe", binding.uid, binding.gid, binding.home, binding.data]) + "\n" + CHECK_EMPTY
-    require(commands.target(program) == b"vacant\n", CONFLICT)
+    check_target(commands)
     check.revalidate(binding)
     return {"destination": destination_id(binding), "id": binding.id, "account": binding.account,
             "version": __version__, "vacant": True, "reserved": False,
@@ -286,6 +313,7 @@ def source(args):
               "commitment": destination["commitment"], "nonce": secrets.token_hex(32), "source": sha256(raw).hexdigest()}
     write_json(operator / "config.json", candidate)
     atomic(operator / "prompt.txt", prompt)
+    ticket["work"] = sha256(work).hexdigest()
     ticket["configuration"] = fingerprint(private(operator / "config.json"), prompt)
     write_json(operator / "ticket.json", ticket)
     atomic(target / "identity.key", key)
@@ -310,6 +338,19 @@ def accept(args):
             and ticket.get("commitment") == sha256(challenge(args.challenge)).hexdigest()
             and ticket.get("configuration") == fingerprint(raw, private(prompt, 65536))
             and re.fullmatch("[a-f0-9]{64}", ticket.get("identity", "")), STALE)
+    require(re.fullmatch("[0-9a-f]{64}", ticket.get("work", "")), STALE)
+    pending = Vacancy(Path(args.state_dir))
+    if not absent(pending.root / (args.id + ".json")):
+        # An interrupted restore has an existing authority record.
+        bindings = Bindings(Store(args.state_dir))
+        bindings.revalidate(planned)
+        doc = account_lifecycle.load(bindings, args.id)
+        require(doc["phase"] == "creating" and doc["identity"] == ticket["identity"], CONFLICT)
+    else:
+        bindings = pending
+    commands = Commands(bindings, planned, interactive=not args.json)
+    commands.authenticate()
+    check_target(commands, bytes.fromhex(ticket["work"]))
     definition = config.validate(load(raw))
     require(definition["harness"]["kind"] == "goose", UNSUPPORTED)
     definition["prompt_file"] = str(prompt)
@@ -362,6 +403,8 @@ def rollback(registry, fence, receipt):
 def execute(args):
     if args.move_operation == "destination":
         return destination(args)
+    if args.move_operation == "accept":
+        return accept(args)
     if args.move_operation == "release":
         return release(args)
     return source(args)
