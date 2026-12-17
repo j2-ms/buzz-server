@@ -8,10 +8,10 @@ import pwd
 import shutil
 import sys
 
-from . import __version__, config, release, dependencies
+from . import __version__, config, release, dependencies, enrollment
 from .errors import Error
 from .identity import generate, operator_public_key
-from .runtime import configure_goose, prepare
+from .runtime import check_harness, configure_harness, prepare
 from .storage import Store, agent_id, atomic, private_dir, read_json, read_private
 from .supervisor import PreexistingUnit, Systemd
 
@@ -44,6 +44,9 @@ def parser():
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
     from . import move
     move.add_commands(commands, Parser)
+    desktop = commands.add_parser("desktop", help="Serve one restricted SSH request on stdin with --json")
+    desktop.add_argument("--grant", action="append", required=True, metavar="ID=ACCOUNT",
+                         help="Allow management of this dedicated binding (repeatable)")
     commands.add_parser("version", help="Show the embedded version offline")
     sub = commands.add_parser("install", help="Install this verified release artifact in a private prefix")
     sub.add_argument("--prefix", required=True)
@@ -79,12 +82,15 @@ def parser():
             sub.add_argument("--config", required=(op == "configure"), help="Private JSON configuration file; configure replaces the complete config")
         if op == "create":
             sub.add_argument("--account", help="Existing dedicated unprivileged account; authorize fixed system tools through explicit sudo")
+            sub.add_argument("--harness", choices=tuple(config.HARNESS_NAMES),
+                              help="Guided dedicated creation only. Defaults to Goose. Other harnesses require preinstalled tools.")
             sub.add_argument("--expect-identity", help="Require a restored dedicated agent key matching this Buzz public key")
         if op == "logs":
             sub.add_argument("--lines", type=int, default=30)
-    sub = commands.add_parser("inference", help="Manage inference through upstream Goose")
+    enrollment.register(commands, Parser)
+    sub = commands.add_parser("inference", help="Manage inference through the selected harness")
     inference = sub.add_subparsers(dest="inference_operation", required=True, parser_class=Parser)
-    setup = inference.add_parser("configure", help="Run Goose setup interactively for a stopped agent")
+    setup = inference.add_parser("configure", help="Run native provider setup interactively for a stopped agent")
     setup.add_argument("id", type=agent_id)
     diagnostics = commands.add_parser("diagnostics", help="Record a reply observed in Buzz for a dedicated agent")
     diagnostic_ops = diagnostics.add_subparsers(dest="diagnostic_operation", required=True, parser_class=Parser)
@@ -154,6 +160,41 @@ def stop(store, supervisor, doc):
     supervisor.stop(doc["id"])
 
 
+def create_dedicated(args, bindings, selected, dedicated_guided, expected_identity):
+    from . import account_lifecycle
+    from .accounts import account
+    store = bindings.store
+    if bindings.expected(args.id, account(args.account)) != selected:
+        raise Error("account_binding", "The selected account changed while collecting configuration; no action was authorized.")
+    candidate = config.load(args.config) if args.config else dedicated_guided[0]
+    kind = candidate["harness"]["kind"]
+    check_harness(kind)
+    path = bindings.path(args.id)
+    if path.exists() or path.is_symlink():
+        bound = bindings.load(args.id)
+        if bound.account != args.account:
+            raise Error("account_binding", "This ID is bound to a different account; no action was authorized.")
+    else:
+        bound = bindings.reserve(args.id, args.account)
+    record = account_lifecycle.manifest_path(bindings, args.id)
+    if record.exists() or record.is_symlink():
+        doc = account_lifecycle.load(bindings, args.id)
+        if doc["phase"] != "creating":
+            raise Error("already_exists", "This ID has managed or retained data. Use configure or choose another ID.")
+        if expected_identity is not None and doc["identity"] != expected_identity:
+            raise Error("identity_mismatch", "The expected public key does not match the interrupted create. Retry with the original inputs.")
+    else:
+        doc = {"version": 1, "id": args.id, "phase": "creating", "identity": expected_identity,
+               "revision": 1, "desired": "stopped"}
+        if kind != "goose":
+            doc["harness"] = kind
+    if kind != doc.get("harness", "goose"):
+        raise Error("harness_mismatch", "Retry with the original harness for this dedicated account.")
+    lifecycle = account_lifecycle.Lifecycle(store, bound, interactive=not args.json)
+    lifecycle.save(doc)
+    return lifecycle.create(doc, args.config, prepared=dedicated_guided, structured=args.json)
+
+
 def execute(args):
     if args.operation == "version":
         return {"version": __version__}
@@ -162,6 +203,9 @@ def execute(args):
     if args.operation == "move":
         from . import move
         return move.execute(args)
+    if args.operation == "desktop":
+        from .desktop import serve
+        return serve(args)
     if args.operation == "account-plan":
         plan = account_plan(args.account)
         if args.id:
@@ -188,9 +232,13 @@ def execute(args):
             data.pop("previous_version", None)
         return data
     if args.operation == "inference" and (args.json or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))):
-        raise Error("interactive_required", "Goose setup requires an interactive terminal on stdin/stdout/stderr and cannot run with --json.")
+        raise Error("interactive_required", "Provider setup requires an interactive terminal on stdin/stdout/stderr and cannot run with --json.")
+    if args.operation == "create" and args.harness and (args.config or not args.account):
+        raise Error("usage", "Use --harness with guided create --account NAME. For --config set harness and provider in the file.")
     if args.operation == "create" and not args.config and (args.json or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))):
         raise Error("interactive_required", "Guided creation requires a terminal on stdin/stdout/stderr; use --config for JSON or non-interactive creation.")
+    if args.operation == "owner" and args.owner_operation == "enroll":
+        args.owner_tag = enrollment.read_tag(args.file)
     expected_identity = None
     if args.operation == "create" and args.expect_identity is not None:
         expected_identity = operator_public_key(args.expect_identity)
@@ -212,7 +260,7 @@ def execute(args):
         selected = bindings.expected(args.id, account(args.account))
         if not args.config:
             dedicated_guided = guided_create(args.id, Path(selected.data) / "state/agents" / args.id,
-                                              Path(selected.data) / "state", selected)
+                                              Path(selected.data) / "state", selected, args.harness or "goose")
     if args.operation == "doctor" and args.account:
         entry = account(args.account, diagnose=True)
         if doctor_progress:
@@ -232,30 +280,7 @@ def execute(args):
                      else store.lock())
     with account_guard:
         if args.operation == "create" and args.account:
-            if bindings.expected(args.id, account(args.account)) != selected:
-                raise Error("account_binding", "The selected account changed while collecting configuration; no action was authorized.")
-            if args.config:
-                config.load(args.config)
-            path = bindings.path(args.id)
-            if path.exists() or path.is_symlink():
-                bound = bindings.load(args.id)
-                if bound.account != args.account:
-                    raise Error("account_binding", "This ID is bound to a different account; no action was authorized.")
-            else:
-                bound = bindings.reserve(args.id, args.account)
-            record = account_lifecycle.manifest_path(bindings, args.id)
-            if record.exists() or record.is_symlink():
-                doc = account_lifecycle.load(bindings, args.id)
-                if doc["phase"] != "creating":
-                    raise Error("already_exists", "This ID has managed or retained data. Use configure or choose another ID.")
-                if expected_identity is not None and doc["identity"] != expected_identity:
-                    raise Error("identity_mismatch", "The expected public key does not match the interrupted create. Retry with the original inputs.")
-            else:
-                doc = {"version": 1, "id": args.id, "phase": "creating", "identity": expected_identity,
-                       "revision": 1, "desired": "stopped"}
-            lifecycle = account_lifecycle.Lifecycle(store, bound, interactive=not args.json)
-            lifecycle.save(doc)
-            return lifecycle.create(doc, args.config, prepared=dedicated_guided, structured=args.json)
+            return create_dedicated(args, bindings, selected, dedicated_guided, expected_identity)
         if args.operation == "list":
             separate = []
             for path in sorted(bindings.root.glob("*.json")):
@@ -314,8 +339,12 @@ def execute(args):
             from .runtime import tool, executable
             buzz = tool("buzz", store.root)
             acp = tool("buzz-acp", store.root)
-            goose = (executable(config.load(args.config)["harness"]["command"]) if args.config
-                     else tool("goose", store.root))
+            if args.config:
+                candidate = config.load(args.config)
+                config.require_goose(candidate)
+                goose = executable(candidate["harness"]["command"])
+            else:
+                goose = tool("goose", store.root)
             dependencies.bin_dir(store.root)
             # Bounded offline checks, with no provider or relay invocation.
             import tempfile
@@ -342,6 +371,7 @@ def execute(args):
                 c = config.preserve_sender_policy(config.load(args.config), {})
             else:
                 c, prompt = guided
+            config.require_goose(c)
             key, identity = generate()
             doc = {"version": 1, "id": args.id, "identity": identity, "config": c, "desired": "stopped", "revision": 1}
             try:
@@ -363,11 +393,13 @@ def execute(args):
                 raise
             return view(store, supervisor, doc)
         doc = store.load(args.id)
+        if args.operation == "owner":
+            return enrollment.manage(args, doc, supervisor, store.save)
         if args.operation in ("start", "restart", "inference"):
             config.require_current(doc["config"])
         if args.operation == "inference":
             require_stopped(supervisor, doc)
-            return configure_goose(store, doc)
+            return configure_harness(store, doc)
         if args.operation in ("show", "status"):
             return view(store, supervisor, doc)
         if args.operation == "start":
@@ -375,6 +407,7 @@ def execute(args):
         if args.operation == "configure":
             candidate = copy.deepcopy(doc)
             candidate["config"] = config.preserve_sender_policy(config.load(args.config), doc["config"])
+            config.require_goose(candidate["config"])
             prepare(store, candidate, snapshot=False)
             # Stop is verified before replacing configuration. A failed stop
             # leaves the original definition intact, marked intentionally stopped.
@@ -402,7 +435,7 @@ def execute(args):
         raise Error("usage", "Unknown operation. Run buzz-server --help.")
 
 
-def guided_create(ident, directory, root, dedicated=None):
+def guided_create(ident, directory, root, dedicated=None, kind="goose"):
     """Collect choices only; all validation and confirmation precede agent state."""
     from .runtime import tool
 
@@ -427,14 +460,20 @@ def guided_create(ident, directory, root, dedicated=None):
     prompt = ask("System prompt (single line)", "You are a helpful assistant.")
     if len(prompt.encode("utf-8")) > 65536:
         raise Error("invalid_config", "System prompt must be UTF-8 text of at most 64 KiB.")
+    if kind == "goose":
+        command = str(Path(root) / "tools/bin/goose") if dedicated else tool("goose", root)
+    else:
+        command = config.ADAPTERS[kind]
+        print(f"Using {config.HARNESS_NAMES[kind]} with the host-installed {command}. See docs/harnesses.md for permissions and qualification.")
     c = {"relay_url": relay, "owner": owner, "profile": {"name": name, "about": about, "avatar": avatar},
-         "prompt_file": str(directory / "user-prompt.txt"), "provider": {"kind": "goose-managed"},
-         "harness": {"kind": "goose", "command": str(Path(root) / "tools/bin/goose") if dedicated else tool("goose", root)}}
+         "prompt_file": str(directory / "user-prompt.txt"), "provider": {"kind": kind + "-managed"},
+         "harness": {"kind": kind, "command": command}}
     config.validate(c)
     config.validate_relay_transport(relay)
     if not config.text(prompt, 65536, True):
         raise Error("invalid_config", "System prompt contains invalid characters.")
     print("Sender policy: owner-only (operator and verified same-owner agents).")
+    print("The public key sets the sender policy. Optional owner signing is a separate step after creation.")
     if dedicated:
         print(f"The agent will be created stopped as {dedicated.account} (UID {dedicated.uid}). Authorize fixed system tools through ordinary sudo; the agent receives no management CLI or sudo grant.")
     else:
@@ -464,6 +503,8 @@ def account_plan(name):
 
 
 def render(operation, data):
+    if operation == "owner":
+        return enrollment.render(data)
     if operation == "list":
         if not data["agents"]:
             return "No managed agents."
@@ -491,6 +532,9 @@ def render(operation, data):
         heading = (f"{data['id']}: created and left stopped." if operation == "create" else
                    f"{data['id']}: systemd reports {data['service_state']}; operator requested {data['desired']}.")
         lines = [heading, f"Buzz identity: {data['identity']}", f"Service account: {data['service_account']['name']}"]
+        kind = data["configuration"]["harness"]
+        if kind != "goose":
+            lines.append(f"Harness: {config.HARNESS_NAMES[kind]} (host-installed).")
         policy = data["configuration"]["sender_policy"]
         if policy is None:
             lines.append(f"Sender policy unconfirmed. Retry buzz-server configure {data['id']} --config PATH.")
@@ -500,6 +544,7 @@ def render(operation, data):
                       "anyone": "any eligible sender in joined channels"}
             lines.append(f"Sender policy: {policy['mode']} ({sender[policy['mode']]}).")
         if operation == "create":
+            lines.append(f"To link an owner publicly before starting, run buzz-server owner request {data['id']} (optional).")
             lines.append(f"Next, run buzz-server inference configure {data['id']}. Follow docs/quickstart.md for relay admission before first start.")
         elif "startup" in data:
             from .account_lifecycle import render_diagnostics, render_startup
@@ -532,7 +577,8 @@ def render(operation, data):
             lines.append(f"To verify a reply in Buzz, follow {FIRST_REPLY_URL}")
         return "\n".join(lines)
     if operation == "inference":
-        return (f"{data['id']}: Goose setup closed. Confirm you completed the provider setup in Goose before starting.\n"
+        name = config.HARNESS_NAMES[data.get("harness", "goose")]
+        return (f"{data['id']}: {name} setup closed. Confirm you completed the provider setup in {name} before starting.\n"
                 "Provider access and Buzz replies remain unverified.\n"
                 f"If you completed setup, admit the key if required, start the agent and follow {FIRST_REPLY_URL}\n"
                 f"If you cancelled, rerun buzz-server inference configure {data['id']}.")

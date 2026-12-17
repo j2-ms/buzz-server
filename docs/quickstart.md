@@ -17,8 +17,9 @@ Before creating an agent, confirm that your relay accepts a new public key
 without owner attestation (NIP-OA). Ask the relay operator if you don't know the
 admission policy. An open relay can accept the key directly. On a managed relay,
 ask the operator whether they can explicitly admit the generated key under the
-existing policy. If their only supported route is an owner attestation, stop:
-Buzz Server does not produce it. Do not change relay policy just to run the
+existing policy. [Optional owner enrollment](enrollment.md) signs a grant for
+the agent's profile only. It cannot satisfy a relay requiring a grant for
+admission or every message. Do not change relay policy just to run the
 quickstart. Use `wss://`; plain `ws://` is only allowed for literal loopback
 addresses.
 
@@ -57,6 +58,9 @@ On the dedicated route, authorize fixed system tools through ordinary operator
 sudo when requested. The dedicated agent receives neither the management CLI
 nor a sudo grant. To supply an explicit Goose path for the same-account route
 or automate creation, see the [configuration-file method](#configuration-file-method).
+
+The operator public key selects a sender policy. To make ownership visible
+in Buzz, optionally [sign a profile grant](enrollment.md) before first start.
 
 ### Configure Goose
 
@@ -119,9 +123,8 @@ buzz-admin add-member --pubkey "$AGENT_PUBKEY" --role member
 ```
 
 This command admits the key without joining default channels. Invite claims
-and some other administrator add paths may auto-join channels. Buzz Server
-does not supply owner attestation (NIP-OA). A relay that requires it for this
-agent is unsupported.
+and some other administrator add paths may auto-join channels. Signing a
+profile grant (NIP-OA) does not join channels or admit a relay member.
 
 Start from the Linux operator login. You can do this before choosing a channel:
 
@@ -235,7 +238,7 @@ mention.
    }
    ```
 
-   The dedicated route replaces the harness path with its pinned staged Goose;
+   The dedicated Goose route replaces the harness path with its pinned staged Goose;
    only the prompt path must exist under the operator login. The same-account
    route uses the supplied absolute Goose executable. On that route use
    `buzz-server doctor --config FILE` to check that executable.
@@ -347,7 +350,8 @@ existing identity, profile, channel memberships and working files carry over.
 
 ## Goose setup and private state
 
-Goose is the supported harness. Scripted configuration requires
+Goose is the default qualified harness. See [alternate harnesses](harnesses.md)
+for experimental dedicated-account integrations. Scripted Goose configuration requires
 `harness: {"kind": "goose", "command": "/absolute/path/to/goose"}` and
 `provider: {"kind": "goose-managed"}`. Goose owns provider selection, model and
 credentials. Do not add `model` or `env_file` to agent JSON or create a provider

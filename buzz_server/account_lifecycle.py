@@ -17,7 +17,7 @@ from .account_commands import Commands
 from .account_deployment import Deployment, SUFFIX as DEPLOYMENT_SUFFIX
 from .account_supervisor import AccountSystemd
 from .errors import Error
-from .runtime import STARTUP_EXIT
+from .runtime import STARTUP_EXIT, check_harness
 from .storage import read_json, read_private, write_json
 
 
@@ -97,10 +97,17 @@ def manifest_path(bindings, ident):
 
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
-    optional = {"sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation"}
+    optional = {"harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
+                "initial_enrollment_supported", "owner_change_pending", "enrolled_owner"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
+            or not isinstance(value.get("harness", "goose"), str)
+            or value.get("harness", "goose") not in config.HARNESS_NAMES
             or not config.valid_sender_policy(config.sender_policy(value))
             or value.get("initial_sender_policy_supported", True) is not True
+            or value.get("initial_enrollment_supported", True) is not True
+            or value.get("owner_change_pending", True) is not True
+            or "enrolled_owner" in value and (not isinstance(value["enrolled_owner"], str)
+                                              or not re.fullmatch("[0-9a-f]{64}", value["enrolled_owner"]))
             or value.get("sender_policy_pending", True) is not True
             or "reply_observation" in value and not valid_reply_observation(value["reply_observation"])
             or type(value["version"]) is not int or value["version"] != 1 or value["id"] != ident
@@ -157,7 +164,7 @@ class Lifecycle:
         write_json(manifest_path(self.bindings, self.binding.id), doc)
 
     def target(self, operation, request=None, *, stdin=None, terminal=False):
-        if operation not in {"install", "apply", "desired", "status", "inference", "delete"}:
+        if operation not in {"install", "apply", "desired", "status", "inference", "delete", "principal", "enroll"}:
             raise ValueError("unknown target operation")
         # Private prompts/configuration travel on stdin, never process argv.
         request_source = repr(request or {}) if terminal or operation == "install" else "json.loads(sys.stdin.buffer.read(131073))"
@@ -176,7 +183,7 @@ class Lifecycle:
             data = json.loads(result)
             if not isinstance(data, dict):
                 raise ValueError()
-            if operation in {"install", "desired", "delete"}:
+            if operation in {"install", "desired", "delete", "enroll"}:
                 field = "installed" if operation == "install" else "applied"
                 if set(data) != {field} or data[field] is not True:
                     raise ValueError()
@@ -268,6 +275,10 @@ class Lifecycle:
             prompt = read_private(candidate["prompt_file"], 65536).decode("utf-8")
         else:
             candidate, prompt = prepared
+        kind = candidate["harness"]["kind"]
+        if kind != doc.get("harness", "goose"):
+            raise Error("harness_mismatch", "Keep the original harness and its private state together. Use a fresh dedicated agent for another harness.")
+        check_harness(kind)
         if not config.text(prompt, 65536, True):
             config.invalid()
         return config.preserve_sender_policy(candidate, doc), prompt
@@ -277,6 +288,7 @@ class Lifecycle:
         candidate, prompt = self.configuration(doc, path, prepared)
         acquired = self.install_payload(structured=structured)
         doc["initial_sender_policy_supported"] = True
+        doc["initial_enrollment_supported"] = True
         self.apply(doc, candidate, prompt)
         self.commands.progress("Installing the stopped system service and checking it with systemd.")
         self.supervisor.install()
@@ -332,12 +344,13 @@ class Lifecycle:
                                 current=current and reply["invocation"] == invocation(state)
                                 and reply["revision"] == doc["revision"]) if reply else observations.observed())
         deployment = self.deployment.report(startup["local_runtime"] == "ready")
+        kind = doc.get("harness", "goose")
         prompt_source = "approved_snapshot" if deployment["prompt_revision"] else "agent_configuration"
         return {"id": doc["id"], "identity": doc["identity"], "revision": doc["revision"],
                 "desired": doc["desired"], "service_state": state["ActiveState"], "service_result": state.get("Result", "unknown"),
                 "runtime_started": startup["local_runtime"] == "ready", "buzz_response_verified": False, "startup": startup,
                 "service_account": {"uid": self.binding.uid, "name": self.binding.account},
-                "configuration": {"harness": "goose", "provider": "goose-managed", "model": None,
+                "configuration": {"harness": kind, "provider": kind + "-managed", "model": None,
                                   "profile_configured": True, "prompt_configured": True, "prompt_source": prompt_source,
                                   "sender_policy": (None if doc.get("sender_policy_pending")
                                                     else config.sender_summary(doc))},
@@ -383,6 +396,8 @@ class Lifecycle:
 
     def execute(self, args, doc):
         op = args.operation
+        if doc.get("owner_change_pending") and op not in {"owner", "stop", "delete", "show", "status"}:
+            raise Error("enrollment_incomplete", "Retry owner enroll or run owner clear before starting or changing the worker.")
         if doc.get("sender_policy_pending") and op not in {"configure", "stop", "delete", "show", "status"}:
             raise Error("configuration_incomplete", f"Retry the original buzz-server configure {doc['id']} --config PATH command before starting or changing the worker.")
         if op in {"worker", "prompt"}:
@@ -391,6 +406,9 @@ class Lifecycle:
             self.commands.authenticate()
             return self.deployment.stop_pending(doc)
         self.deployment.guard(None)
+        if op == "owner":
+            from .enrollment import manage
+            return manage(args, doc, self.supervisor, self.save, self)
         if op in {"show", "status"}:
             return self.view(doc)
         if op == "diagnostics":
@@ -409,7 +427,9 @@ class Lifecycle:
             self.stop(doc)
             return self.view(doc)
         if op == "configure":
-            candidate, prompt = self.configuration(doc, args.config)
+            candidate, prompt = self.configuration(doc, args.config, getattr(args, "prepared", None))
+            if "enrolled_owner" in doc and doc["enrolled_owner"] != candidate["owner"]:
+                raise Error("owner_enrolled", "Stop the agent and clear the existing grant before changing its principal.")
             if "sender_policy" in candidate and not self.deployment.supports_sender_policy(doc):
                 raise Error("worker_upgrade_required", f"Run buzz-server worker upgrade {doc['id']} before selecting a custom sender policy.")
             self.commands.authenticate()
@@ -423,12 +443,12 @@ class Lifecycle:
             return self.start(doc) if running else self.view(doc)
         if op == "inference":
             if doc["desired"] != "stopped":
-                raise Error("stop_required", "Explicitly stop and verify this system unit before Goose setup.")
+                raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
             self.commands.authenticate()
             if not self.supervisor.stopped():
-                raise Error("stop_required", "Explicitly stop and verify this system unit before Goose setup.")
+                raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
             self.target("inference", {"identity": doc["identity"]}, terminal=True)
-            return {"id": doc["id"], "setup_exited": True, "buzz_response_verified": False}
+            return {"id": doc["id"], "harness": doc.get("harness", "goose"), "setup_exited": True, "buzz_response_verified": False}
         if op == "delete":
             self.commands.authenticate()
             if doc["phase"] != "unit_removed":

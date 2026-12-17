@@ -1,0 +1,105 @@
+"""Offline invocation contract for preinstalled dedicated-account tools."""
+import os
+from pathlib import Path
+import stat
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from buzz_server import config, runtime
+from buzz_server.errors import Error
+from buzz_server.storage import Store, atomic
+
+
+class HarnessTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="buzz-harness-")
+        self.addCleanup(temp.cleanup)
+        self.store = Store(Path(temp.name) / "state")
+        self.agent = self.store.directory("fixture")
+        self.tools = Path(temp.name) / "deployed"
+        self.tools.mkdir(mode=0o700)
+        for name in ("buzz", "buzz-acp"):
+            atomic(self.tools / name, b"synthetic")
+            (self.tools / name).chmod(0o700)
+        atomic(self.agent / "identity.key", b"0" * 63 + b"1")
+        atomic(self.agent / "prompt", b"SYNTHETIC-PRIVATE")
+        self.c = {"relay_url": "wss://relay.example.test", "owner": "ab" * 32,
+                  "profile": {"name": "Synthetic", "about": "", "avatar": ""},
+                  "prompt_file": str(self.agent / "prompt"),
+                  "harness": {"kind": "codex", "command": "/usr/local/bin/codex-acp"},
+                  "provider": {"kind": "codex-managed"}}
+
+    def launch(self, login):
+        config.validate(self.c)
+        self.assertTrue(config.current(self.c))
+        with self.assertRaises(Error) as caught:
+            config.require_goose(self.c)
+        self.assertEqual(caught.exception.code, "dedicated_required")
+        doc = {"id": "fixture", "config": self.c, "identity": "ab" * 32}
+        ambient = {k: "SYNTHETIC-PRIVATE" for k in ("HOME", "PATH", "LD_PRELOAD", "OPENAI_API_KEY",
+                   "CODEX_PATH", "CODEX_HOME", "CLAUDE_CODE_EXECUTABLE", "ANTHROPIC_API_KEY",
+                   "PI_CODING_AGENT_DIR", "BUZZ_PRIVATE_KEY", "NODE_OPTIONS")}
+        with (patch.dict(os.environ, ambient), patch.object(runtime, "check_system_tool"),
+              patch.object(runtime, "public", return_value=doc["identity"]), patch.object(runtime, "help_check"),
+              patch.object(runtime.subprocess, "Popen", return_value=Mock(wait=lambda: 0)) as child):
+            runtime.configure_harness(self.store, doc, tools=self.tools)
+            self.assertEqual(child.call_args.args, (login,))
+            setup = child.call_args.kwargs
+            self.assertEqual(set(setup), {"env", "cwd", "umask"})
+            self.assertEqual(setup["umask"], 0o077)
+            self.assertNotIn("BUZZ_PRIVATE_KEY", setup["env"])
+            for tools in (None, self.tools):
+                with patch.object(runtime, "tool", side_effect=lambda name, root: str(self.tools / name)):
+                    cmd, env, cwd = runtime.prepare(self.store, doc, tools=tools)
+                self.assertEqual(cmd[0], str(self.tools / "buzz-acp"))
+                self.assertEqual(cmd[cmd.index("--agent-command") + 1], self.c["harness"]["command"])
+                self.assertEqual(cmd[cmd.index("--agent-args") + 1], "")
+                self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dont-ask")
+                self.assertEqual(cmd[cmd.index("--respond-to") + 1], "owner-only")
+                self.assertEqual(cwd, setup["cwd"])
+                self.assertEqual(env["HOME"], setup["env"]["HOME"])
+                self.assertNotIn("GOOSE_DISABLE_KEYRING", env)
+                self.assertNotIn("SYNTHETIC-PRIVATE", str((cmd, env, setup)))
+            return env
+
+    def test_codex_invocation(self):
+        env = self.launch(["/usr/local/bin/codex", "login", "--device-auth"])
+        self.assertEqual(env["CODEX_PATH"], "/usr/local/bin/codex")
+        self.assertEqual(env["CODEX_HOME"], str(self.agent / "home/.codex"))
+
+    def test_pi_invocation(self):
+        self.c["harness"] = {"kind": "pi", "command": "/usr/local/bin/pi-acp"}
+        self.c["provider"] = {"kind": "pi-managed"}
+        env = self.launch(["/usr/local/bin/pi", "--no-session", "--no-tools", "--no-extensions"])
+        self.assertEqual(env["PI_ACP_PI_COMMAND"], "/usr/local/bin/pi")
+        self.assertEqual(env["PI_CODING_AGENT_DIR"], str(self.agent / "home/.pi/agent"))
+        self.assertEqual(env["PI_SKIP_VERSION_CHECK"], "1")
+
+    def test_claude_code_invocation(self):
+        self.c["harness"] = {"kind": "claude-code", "command": "/usr/local/bin/claude-agent-acp"}
+        self.c["provider"] = {"kind": "claude-code-managed"}
+        env = self.launch(["/usr/local/bin/claude", "auth", "login", "--console"])
+        self.assertEqual(env["CLAUDE_CODE_EXECUTABLE"], "/usr/local/bin/claude")
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.agent / "home/.claude"))
+        self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
+
+    def test_inconsistent_or_custom_command_refused(self):
+        for harness in ({"kind": "codex", "command": "/tmp/codex-acp"},
+                        {"kind": "codex", "command": "/usr/local/bin/codex-acp", "args": ["extra"]},
+                        {"kind": "goose", "command": "/usr/local/bin/codex-acp"},
+                        {"kind": [], "command": "/usr/local/bin/codex-acp"}):
+            with self.assertRaises(Error):
+                config.validate({**self.c, "harness": harness})
+
+    def test_system_tool_permissions(self):
+        def info(path):
+            return SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755) if path.name != "codex" else tool
+        with patch.object(Path, "lstat", info), patch.object(os, "access", return_value=True):
+            tool = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o755)
+            runtime.check_system_tool("/usr/local/bin/codex")
+            for uid, mode in ((0, 0o775), (0, 0o4755), (123, 0o755)):
+                tool = SimpleNamespace(st_uid=uid, st_mode=stat.S_IFREG | mode)
+                with self.assertRaises(Error):
+                    runtime.check_system_tool("/usr/local/bin/codex")

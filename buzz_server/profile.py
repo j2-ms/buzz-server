@@ -5,13 +5,32 @@ from hashlib import sha256
 from http.client import HTTPConnection, HTTPSConnection
 import json
 from pathlib import Path
+import re
 from secrets import token_hex
 import ssl
 import time
 from urllib.parse import quote, urlsplit
 
 from .config import validate_relay_transport
-from .identity import schnorr_sign
+from .errors import Error
+from .identity import schnorr_sign, schnorr_verify
+
+
+def owner_digest(agent, conditions):
+    return sha256(f"nostr:agent-auth:{agent}:{conditions}".encode()).digest()
+
+
+def verify_owner_tag(tag, agent, principal, created_at):
+    """NIP-OA subset: exactly one kind-0 grant with an exclusive end."""
+    if (isinstance(tag, list) and len(tag) == 4 and all(isinstance(item, str) for item in tag)
+            and tag[0] == "auth" and tag[1] == principal != agent
+            and re.fullmatch("[0-9a-f]{64}", principal) and re.fullmatch("[0-9a-f]{64}", agent)
+            and re.fullmatch("[0-9a-f]{128}", tag[3])):
+        limit = re.fullmatch(r"kind=0&created_at<([1-9][0-9]{0,9})", tag[2])
+        if (limit and created_at < int(limit[1]) <= 4294967295
+                and schnorr_verify(bytes.fromhex(principal), owner_digest(agent, tag[2]), bytes.fromhex(tag[3]))):
+            return
+    raise Error("invalid_attestation", "Missing, invalid, mismatched or expired profile grant. Request a new owner signature or clear enrollment while stopped.")
 
 
 def json_bytes(value):
@@ -66,7 +85,7 @@ def post(relay, endpoint, value, key, pubkey):
     return json.loads(payload)
 
 
-def publish_profile(relay_url, profile, key, pubkey):
+def publish_profile(relay_url, profile, key, pubkey, *, owner_tag=None, principal=None):
     validate_relay_transport(relay_url)
     relay = urlsplit(relay_url)
     events = post(relay, "/query", [{"kinds": [0], "authors": [pubkey], "limit": 1}], key, pubkey)
@@ -93,7 +112,12 @@ def publish_profile(relay_url, profile, key, pubkey):
             created_at = int(time.time())
             if created_at <= current["created_at"]:
                 raise ValueError("Profile clock did not advance")
-    event = signed_event(key, pubkey, 0, json_bytes(content).decode("utf-8"), [], created_at)
+    tags = []
+    if owner_tag is not None:
+        # Verify again with the exact event timestamp after any replaceable-event wait.
+        verify_owner_tag(owner_tag, pubkey, principal, created_at)
+        tags.append(owner_tag)
+    event = signed_event(key, pubkey, 0, json_bytes(content).decode("utf-8"), tags, created_at)
     result = post(relay, "/events", event, key, pubkey)
     if isinstance(result, dict) and "event_id" in result and result["event_id"] != event["id"]:
         raise ValueError("Profile response refers to a different event")
