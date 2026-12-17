@@ -73,6 +73,7 @@ jobs:
           test "$(id -u)" != 0
           tools=$(mktemp -d "$RUNNER_TEMP/buzz-tools.XXXXXXXX")
           timeout 120s /usr/bin/python3 -B -c 'from buzz_server.dependencies import acquire, PACKAGES, Path, sys; acquire(PACKAGES[0], Path(sys.argv[1]))' "$tools"
+          timeout 90s /usr/bin/python3 -IB scripts/acceptance_reply.py --disposable --tools "$tools" --events "$RUNNER_TEMP/reply-events.json"
           for mode in source releases; do
             extra=()
             if [ "$mode" = releases ]; then extra+=(--releases); fi

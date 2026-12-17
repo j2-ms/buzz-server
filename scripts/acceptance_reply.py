@@ -234,5 +234,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        sys.exit("FAIL signed reply qualification. See the last completed stage.")
+    except Exception as error:
+        # A stage and line number are enough to debug without printing arguments.
+        import traceback
+        positions = [str(f.lineno) for f in traceback.extract_tb(error.__traceback__) if f.filename == __file__]
+        sys.exit(f"FAIL signed reply qualification ({type(error).__name__}, lines {', '.join(positions)}).")
