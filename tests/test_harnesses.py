@@ -82,6 +82,7 @@ class HarnessTests(unittest.TestCase):
         self.c["provider"] = {"kind": "claude-code-managed"}
         env = self.launch(["/usr/local/bin/claude", "auth", "login", "--console"])
         self.assertEqual(env["CLAUDE_CODE_EXECUTABLE"], "/usr/local/bin/claude")
+        self.assertEqual(env["CLAUDE_AGENT_ACP_PROTOCOL"], "v1")
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.agent / "home/.claude"))
         self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
 

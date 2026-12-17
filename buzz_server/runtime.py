@@ -103,6 +103,9 @@ def harness_context(store, doc, *, tools=None):
             env["PI_CODING_AGENT_DIR"] = str(private_dir(private_dir(home / ".pi") / "agent"))
         elif kind == "claude-code":
             env["CLAUDE_CODE_EXECUTABLE"] = LOGIN[kind][0]
+            # The pinned bridge advertises version 2 with v1 clientInfo.
+            # Modern ACP v2 requires info, so negotiate v1 explicitly.
+            env["CLAUDE_AGENT_ACP_PROTOCOL"] = "v1"
             env["CLAUDE_CONFIG_DIR"] = str(private_dir(home / ".claude"))
             env["DISABLE_AUTOUPDATER"] = "1"
     return env, work
