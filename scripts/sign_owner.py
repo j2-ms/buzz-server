@@ -17,11 +17,16 @@ from buzz_server.profile import verify_owner_tag
 
 
 def checked_request(raw):
-    response = json.loads(raw)
-    if (response.get("operation") != "owner" or response.get("schema_version") != 1
-            or response.get("ok") is not True):
+    if len(raw) > 4096:
         raise ValueError()
-    data = response["data"]
+    response = json.loads(raw)
+    if set(response) == {"identity", "owner", "conditions", "digest", "notice"}:
+        data = response  # The Desktop page displays the request directly.
+    elif (response.get("operation") == "owner" and response.get("schema_version") == 1
+          and response.get("ok") is True):
+        data = response["data"]
+    else:
+        raise ValueError()
     limit = re.fullmatch(r"kind=0&created_at<([1-9][0-9]{0,9})", data["conditions"])
     if not limit or not all(re.fullmatch("[0-9a-f]{64}", data[field]) for field in ("identity", "owner")):
         raise ValueError()
@@ -34,7 +39,7 @@ def checked_request(raw):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("request", type=Path, help="Saved --json owner request output")
+    parser.add_argument("request", type=Path, help="Saved --json owner request output or Desktop signing request JSON")
     parser.add_argument("output", help="New private tag file in a trusted directory")
     args = parser.parse_args()
     if os.getuid() == 0 or not all(stream.isatty() for stream in (sys.stdin, sys.stderr, sys.stdout)):
