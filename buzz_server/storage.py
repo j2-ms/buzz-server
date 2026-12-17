@@ -106,7 +106,7 @@ class Store:
         private_dir(directory)
         doc = read_json(directory / "definition.json")
         from .config import validate_stored
-        if not isinstance(doc, dict) or set(doc) != {"version", "id", "identity", "config", "desired", "revision"}:
+        if not isinstance(doc, dict) or set(doc) - {"owner_auth"} != {"version", "id", "identity", "config", "desired", "revision"}:
             fail()
         if doc["version"] != 1 or doc["id"] != ident or doc["desired"] not in ("running", "stopped"):
             fail()

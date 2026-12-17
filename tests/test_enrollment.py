@@ -1,0 +1,85 @@
+import io
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from buzz_server.enrollment import read_tag, signing_request
+from buzz_server.errors import Error
+from buzz_server.identity import ORDER, public, schnorr_sign, schnorr_verify
+from buzz_server.profile import owner_digest, publish_profile, verify_owner_tag
+from scripts.sign_owner import checked_request, main
+
+
+OWNER = "0" * 63 + "1"
+AGENT = "0" * 63 + "2"
+
+
+class EnrollmentTests(unittest.TestCase):
+    def test_upstream_nip_oa_vector_and_noncanonical_signature(self):
+        owner = public(OWNER)
+        agent = public(AGENT)
+        message = owner_digest(agent, "kind=1&created_at<1713957000")
+        self.assertEqual(message.hex(), "08cdecd55af4c28d3801fd69615dcf5cc04fab3bc134b38a840bf157197069a6")
+        signature = bytes.fromhex("8b7df2575caf0a108374f8471722b233c53f9ff827a8b0f91861966c3b9dd5cb"
+                                  "2e189eae9f49d72187674c2f5bd244145e10ff86c9f257ffe65a1ee5f108b369")
+        self.assertTrue(schnorr_verify(bytes.fromhex(owner), message, signature))
+        for key, sig in [(owner, signature[:-1]), (agent, signature), ("ff" * 32, signature),
+                         ("00" * 32, signature), (owner, signature[:32] + ORDER.to_bytes(32, "big")),
+                         (owner, b"\xff" * 32 + signature[32:])]:
+            self.assertFalse(schnorr_verify(bytes.fromhex(key), message, sig))
+
+    def test_reject_wrong_binding_invalid_signature_expired_and_other_scopes(self):
+        agent, owner = public(AGENT), public(OWNER)
+        for conditions in ("", "kind=0", "kind=1&created_at<200", "kind=0&created_at<0200",
+                           "kind=0&created_at<4294967296", "kind=0&created_at<200&", "kind=0&created_at<100"):
+            tag = ["auth", owner, conditions, schnorr_sign(OWNER, owner_digest(agent, conditions)).hex()]
+            with self.subTest(conditions=conditions), self.assertRaises(Error):
+                verify_owner_tag(tag, agent, owner, 100)
+        grant = "kind=0&created_at<200"
+        tag = ["auth", owner, grant, schnorr_sign(OWNER, owner_digest(agent, grant)).hex()]
+        verify_owner_tag(tag, agent, owner, 199)
+        for invalid, key, principal in [(tag, public("03" * 32), owner), (tag, owner, owner),
+                                        (tag, agent, "00" * 32), (tag + [""], agent, owner),
+                                        ([*tag[:3], "00" * 64], agent, owner), ([tag, tag], agent, owner),
+                                        (None, agent, owner)]:
+            with self.assertRaises(Error):
+                verify_owner_tag(invalid, key, principal, 100)
+
+    def test_local_signer_reconstructs_digest_and_rejects_untrusted_scope(self):
+        request = signing_request(public(AGENT), public(OWNER), None)
+        response = {"schema_version": 1, "operation": "owner", "ok": True, "data": request}
+        with tempfile.TemporaryDirectory() as temp:
+            source, dest = Path(temp) / "request", Path(temp) / "tag"
+            source.write_text(json.dumps(response))
+            with (patch("sys.argv", ["sign_owner.py", str(source), str(dest)]),
+                  patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True),
+                  patch("sys.stderr.isatty", return_value=True), patch("builtins.input", return_value="yes"),
+                  patch("builtins.print") as output, patch("getpass.getpass", return_value=OWNER)):
+                main()
+            tag = read_tag(dest)
+            self.assertNotIn(OWNER, str(output.call_args_list))
+            self.assertNotIn(tag[3], str(output.call_args_list))
+            verify_owner_tag(tag, public(AGENT), public(OWNER), int(time.time()))
+            dest.chmod(0o644)
+            with self.assertRaises(Error):
+                read_tag(dest)
+        for change in ({"digest": "ff" * 32}, {"conditions": ""}, {"conditions": "kind=0&created_at<1"}):
+            with self.assertRaises((ValueError, Error)):
+                checked_request(json.dumps({**response, "data": {**request, **change}}))
+        with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(b"[]" + b" " * 1023))), self.assertRaises(Error):
+            read_tag("-")
+
+    def test_event_time_after_wait_must_be_inside_grant(self):
+        agent, owner = public(AGENT), public(OWNER)
+        conditions = "kind=0&created_at<101"
+        tag = ["auth", owner, conditions, schnorr_sign(OWNER, owner_digest(agent, conditions)).hex()]
+        current = {"kind": 0, "pubkey": agent, "created_at": 100}
+        profile = {"name": "Fixture", "about": "", "avatar": ""}
+        with (patch("buzz_server.profile.post", return_value=[current]) as post,
+              patch("buzz_server.profile.time.time", side_effect=[100, 100, 101]),
+              patch("buzz_server.profile.time.sleep"), self.assertRaises(Error)):
+            publish_profile("wss://relay.example.test", profile, AGENT, agent, owner_tag=tag, principal=owner)
+        post.assert_called_once()

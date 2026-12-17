@@ -137,6 +137,8 @@ def apply():
             doc = store.load(ident)
             require(doc["desired"] == "stopped")
             require(doc["config"].get("harness", {}).get("kind", "goose") == config["harness"]["kind"])
+            if "owner_auth" in doc:
+                require(config["owner"] == doc["config"]["owner"])
             doc["config"] = config
             doc["revision"] = REQUEST["revision"]
         else:
@@ -182,7 +184,22 @@ def operation():
             return {"applied": True}
         doc = store.load(BINDING["id"])
         require(doc["identity"] == REQUEST["identity"])
-        if OPERATION == "desired":
+        if OPERATION == "principal":
+            return {"owner": doc["config"]["owner"]}
+        if OPERATION == "enroll":
+            require(doc["desired"] == "stopped" and doc["config"]["owner"] == REQUEST["owner"])
+            # An interrupted acknowledgment may already have saved this revision.
+            require(type(REQUEST["revision"]) is int and REQUEST["revision"] >= doc["revision"])
+            doc["revision"] = REQUEST["revision"]
+            if "owner_auth" in REQUEST:
+                import time
+                from buzz_server.profile import verify_owner_tag
+                verify_owner_tag(REQUEST["owner_auth"], doc["identity"], doc["config"]["owner"], int(time.time()))
+                doc["owner_auth"] = REQUEST["owner_auth"]
+            else:
+                doc.pop("owner_auth", None)
+            store.save(doc)
+        elif OPERATION == "desired":
             require(REQUEST["desired"] in ("running", "stopped"))
             doc["desired"] = REQUEST["desired"]
             store.save(doc)

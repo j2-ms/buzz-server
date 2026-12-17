@@ -1,0 +1,8 @@
+{
+  "id": "j2ms.buzz-server",
+  "name": "Buzz Server",
+  "apiVersion": 1,
+  "host": {
+    "processes": [{ "id": "ssh", "program": "ssh" }]
+  }
+}

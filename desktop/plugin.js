@@ -1,0 +1,220 @@
+// Buzz API v1. All agent state belongs to the host. Only this page's current
+// selection and transient form data live in React.
+export const inject = ["react", "pages", "host"];
+
+const uncertain = "The host did not confirm the result. Refresh before retrying.";
+const harnessNames = { goose: "Goose", codex: "Codex", pi: "Pi", "claude-code": "Claude Code" };
+const incompatible = "Buzz Server is missing or incompatible. Check the forced command and CLI version.";
+
+function decode(code, stdout, stderr, action) {
+  if (code === 255) {
+    if (/host key verification failed|host identification has changed|host key is known|host key has changed/i.test(stderr))
+      throw Error("Host identity could not be verified. Check its fingerprint with the operator.");
+    if (/permission denied|authentication failed|no supported authentication/i.test(stderr))
+      throw Error("SSH operator access denied. Check the restricted key.");
+    throw Error("SSH connection failed. Check the alias and network. " + uncertain);
+  }
+  if (code === 127 || code === 126) throw Error(incompatible);
+  let result;
+  try {
+    result = JSON.parse(code === 0 ? stdout : stderr);
+  } catch {
+    throw Error(action === "probe" ? incompatible : uncertain);
+  }
+  if (result?.schema_version !== 1 || result.operation !== "desktop")
+    throw Error(incompatible);
+  if (code !== 0 || result.ok !== true) {
+    const error = result.error?.code;
+    if (error === "desktop_denied") throw Error("Operator access denied. Check the SSH key grants.");
+    if (error === "account_command_failed")
+      throw Error("Host action failed. Check existing operator sudo authorization in a separate terminal. " + uncertain);
+    if (error === "desktop_stale") throw Error("Another client changed the agent. Refresh first.");
+    if (error === "prerequisite_missing")
+      throw Error("Ask the host operator to check the selected harness and ACP adapter in docs/harnesses.md.");
+    if (error === "desktop_request") throw Error("Check the form and plugin version.");
+    const label = /^[a-z_]{1,48}$/.test(error) ? error : "unknown";
+    throw Error("Buzz Server refused this operation (" + label + "). Check status with the operator.");
+  }
+  if (action === "probe" && (result.data?.protocol !== 1 || !result.data.grants ||
+      typeof result.data.version !== "string" || result.data.buzz_response_verified !== false))
+    throw Error(incompatible);
+  return result.data;
+}
+
+export async function exchange(host, alias, action, fields = {}) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(alias))
+    throw Error("Enter a configured OpenSSH host alias.");
+  const args = ["-T", "-S", "none", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+    "-oUpdateHostKeys=no", "-oIdentitiesOnly=yes", "-oForwardAgent=no", "-oForwardX11=no",
+    "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oConnectTimeout=10",
+    "--", alias, "buzz-server-desktop-v1"];
+  const payload = JSON.stringify({ ...fields, protocol: 1, action });
+  if (new TextEncoder().encode(payload).length > 131072) throw Error("The request exceeds 128 KiB.");
+  let stdout = "", stderr = "", timer, process, overflow = false;
+  const append = (previous, data) => {
+    if (previous.length + data.length <= 1048576) return previous + data;
+    overflow = true;
+    return "";
+  };
+  try {
+    let code;
+    try {
+      process = await host.spawn("ssh", { args,
+        onStdout: data => { stdout = append(stdout, data); },
+        onStderr: data => { stderr = append(stderr, data); },
+      });
+      code = await Promise.race([
+        process.exited,
+        new Promise((_, reject) => { timer = setTimeout(reject, action === "probe" ? 20000 : 300000); }),
+        new Promise((_, reject) => { process.end(payload).catch(reject); }),
+      ]);
+    } catch {
+      if (process) await process.kill().catch(() => {});
+      throw Error(process ? uncertain : "Cannot launch OpenSSH. Check Desktop process access.");
+    }
+    if (overflow) throw Error(uncertain);
+    return decode(code, stdout, stderr, action);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function apply(ctx) {
+  const { createElement: h, useState } = ctx.react;
+  const row = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 };
+  const stack = { display: "grid", gap: 12, minWidth: 0 };
+  const card = { ...stack, padding: 16, borderRadius: 12, border: "1px solid currentColor" };
+  const field = { font: "inherit", color: "inherit", background: "transparent", padding: 8,
+    border: "1px solid currentColor", borderRadius: 6, minWidth: 0 };
+  const label = (name, child) => h("label", { style: { ...stack, gap: 4 } }, name, child);
+
+  function Page() {
+    const [alias, setAlias] = useState("");
+    const [target, setTarget] = useState(null);
+    const [agents, setAgents] = useState([]);
+    const [busy, setBusy] = useState(false);
+    const [notice, setNotice] = useState("Choose a restricted OpenSSH alias to test the connection.");
+    const [edit, setEdit] = useState(null);
+    const [confirmation, confirm] = useState(null);
+    const [grant, setGrant] = useState(null);
+    const button = (name, click, disabled = false) => h("button", {
+      type: "button", style: { ...field, cursor: "pointer" }, disabled: busy || disabled, onClick: click,
+    }, name);
+    function reset() {
+      setTarget(null); setAgents([]); setEdit(null); setGrant(null); confirm(null);
+    }
+    async function run(work) {
+      if (busy) return;
+      setBusy(true); setNotice("Contacting " + alias + "…");
+      try { await work(); } catch (error) { setNotice(error.message); }
+      finally { setBusy(false); }
+    }
+    const send = (action, fields) => exchange(ctx.host, alias, action, fields);
+    async function refresh() {
+      const result = await send("list");
+      setAgents(result.agents);
+      confirm(null); setEdit(null); setGrant(null);
+    }
+    const probe = () => run(async () => {
+      reset();
+      const info = await send("probe");
+      setTarget(info);
+      setNotice("Connected to Buzz Server " + info.version + ". Agent and provider readiness remain unverified.");
+    });
+    function ref({ id, identity, revision }) { return { id, identity, revision }; }
+    function act(action, agent, fields = {}) {
+      return run(async () => {
+        const result = await send(action, { ...(agent.identity ? ref(agent) : { id: agent.id }), ...fields });
+        if (action === "owner-request") {
+          setGrant({ agent, result }); setNotice("Check the request on the signing device."); return;
+        }
+        setEdit(null); confirm(null); setGrant(null);
+        await refresh();
+        setNotice(action === "create" ? "Created and stopped. Complete provider setup in an operator terminal." :
+          action === "delete" ? "Removed from management. Private state and history were retained." :
+          "Host confirmed " + action + " for " + agent.id + ".");
+      });
+    }
+    function editor(agent) {
+      const input = (name, title, required = true, type = "text") =>
+        label(title, h("input", { style: field, required, name, type, autoComplete: "off" }));
+      return h("form", { key: agent.id, style: card, autoComplete: "off", onSubmit: event => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const mode = form.get("policy");
+        const definition = { relay_url: form.get("relay"), owner: form.get("owner"),
+          prompt: form.get("prompt"), profile: { name: form.get("name"), about: form.get("about"), avatar: form.get("avatar") } };
+        const harness = form.get("harness");
+        if (!agent.identity && harness && harness !== "goose") definition.harness = harness;
+        if (mode) definition.sender_policy = { mode, allowlist: mode === "allowlist" ?
+          form.get("keys").trim().split(/\s+/) : [] };
+        act(agent.identity ? "configure" : "create", agent, { definition });
+      } },
+      h("h3", null, (agent.identity ? "Replace configuration for " : "Create ") + agent.id),
+      agent.identity && h("p", null, "Supply the complete profile and prompt. A running agent will restart. An approved prompt snapshot stays active."),
+      agent.identity ? h("p", null, "Harness stays " + harnessNames[agent.configuration.harness] + ".") :
+        label("Harness (alternatives to Goose require preinstalled host tools)", h("select", { name: "harness", style: field },
+          ...Object.entries(harnessNames).filter(([id]) => id === "goose" ||
+            (Array.isArray(target.harnesses) && target.harnesses.includes(id)))
+            .map(([id, name]) => h("option", { key: id, value: id }, id === "goose" ? name : name + " (experimental)")))),
+      input("name", "Display name"), input("about", "Description", false), input("avatar", "Avatar HTTPS URL", false, "url"),
+      input("relay", "Relay URL (wss)"), input("owner", "Principal public key (64 lowercase hex characters)"),
+      label("System prompt", h("textarea", { style: field, rows: 5, required: true, name: "prompt", spellCheck: false })),
+      label("Who may prompt this agent in joined channels?", h("select", { name: "policy", style: field },
+        agent.identity && h("option", { value: "" }, "Keep previous policy"),
+        h("option", { value: "owner-only" }, "Principal and verified siblings"),
+        h("option", { value: "allowlist" }, "Also allow listed keys"),
+        h("option", { value: "anyone" }, "Anyone in joined channels"))),
+      input("keys", "Additional public keys, separated by spaces (allowlist only)", false),
+      h("p", null, "Provider credentials stay on the host. The principal key sets sender policy. Public owner signing is optional after creation."),
+      h("div", { style: row }, h("button", { type: "submit", style: field, disabled: busy },
+        agent.identity ? "Replace configuration" : "Create stopped agent"), button("Cancel", () => setEdit(null))));
+    }
+    function ownership({ agent, result }) {
+      return h("form", { style: card, onSubmit: event => {
+        event.preventDefault();
+        let tag;
+        try { tag = JSON.parse(new FormData(event.currentTarget).get("tag")); }
+        catch { setNotice("Enter the signed auth tag as JSON."); return; }
+        act("owner-enroll", agent, { tag });
+      } }, h("strong", null, "Optional owner enrollment"), h("p", null, result.notice),
+      h("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, JSON.stringify(result, null, 2)),
+      label("Signed auth tag only. Never enter a private key.", h("textarea", { name: "tag", style: field, required: true })),
+      h("div", { style: row }, h("button", { type: "submit", style: field, disabled: busy }, "Install grant"),
+        button("Cancel", () => setGrant(null))));
+    }
+    const agentCard = agent => h("section", { key: agent.id, style: card },
+      h("div", { style: row }, h("strong", null, agent.id), agent.service_state, " · " + agent.service_account.name,
+        " · revision " + agent.revision),
+      h("code", { style: { overflowWrap: "anywhere" } }, agent.identity),
+      h("div", null, agent.configuration.harness + " · " + (agent.configuration.sender_policy?.mode ?? "policy pending")
+        + " · prompt from " + agent.configuration.prompt_source.replaceAll("_", " ")),
+      h("div", null, Object.entries(agent.diagnostics).map(([k,v]) => k + " " + v.outcome +
+        (v.stale ? " (historical)" : "")).join(" · ")),
+      h("div", { style: row }, button("Start", () => act("start", agent), agent.desired === "running" && agent.runtime_started),
+        button("Stop", () => act("stop", agent)), button("Configure", () => setEdit(agent)),
+        button("Owner signing", () => act("owner-request", agent), agent.desired !== "stopped"),
+        button("Remove", () => confirm({ agent, action: "delete" }))),
+      h("details", null, h("summary", null, "Provider and worker"),
+        h("p", null, "While stopped, use the operator’s own terminal for provider setup or renewal. Never enter credentials here."),
+        h("code", null, "buzz-server inference configure " + agent.id),
+        h("div", { style: row }, ...["worker-upgrade", "worker-rollback", "owner-clear"].map(action =>
+          button(action.replace("-", " "), () => confirm({ agent, action }))))),
+      confirmation?.agent === agent && h("div", { style: row },
+        confirmation.action === "delete" ? "Stop and remove this agent? Its private state and account will be retained." :
+          "Apply " + confirmation.action + " to " + agent.id + "?",
+        button("Confirm", () => act(confirmation.action, agent)), button("Cancel", () => confirm(null))),
+      grant?.agent === agent && ownership(grant), edit === agent && editor(agent));
+    return h("main", { style: { ...stack, padding: 24, maxWidth: 820, margin: "0 auto", overflowY: "auto", maxHeight: "100%" } },
+      h("h1", null, "Remote agents"),
+      h("div", { style: row }, label("Run target", h("input", { value: alias, disabled: busy, placeholder: "SSH alias", style: field,
+        onChange: event => { reset(); setAlias(event.target.value); setNotice("Test the new run target before continuing."); } })),
+        button("Connection Test", probe, !alias),
+        target && button("Refresh agents", () => run(async () => { await refresh(); setNotice("Loaded agents from " + alias + "."); }))),
+      h("p", { role: "status" }, notice),
+      target && h("div", { style: row }, ...Object.entries(target.grants).filter(([id]) => !agents.some(a => a.id === id))
+        .map(([id, account]) => button("Create " + id + " on " + account, () => setEdit({ id })))),
+      edit && !edit.identity && editor(edit), ...agents.map(agentCard));
+  }
+  ctx.pages.register({ id: "main", title: "Remote agents", primary: true, component: Page });
+}
