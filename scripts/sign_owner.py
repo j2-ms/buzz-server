@@ -12,7 +12,7 @@ import warnings
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from buzz_server.enrollment import NOTICE, signing_request
 from buzz_server.errors import Error
-from buzz_server.identity import public, schnorr_sign
+from buzz_server.identity import ORDER, decode_key, public, schnorr_sign
 from buzz_server.profile import verify_owner_tag
 
 
@@ -37,6 +37,13 @@ def checked_request(raw):
     return request, expires
 
 
+def owner_secret(value):
+    key = decode_key(value, "nsec") if value.lower().startswith("nsec1") else value
+    if not key or not re.fullmatch(r"[0-9a-fA-F]{64}", key) or not 0 < int(key, 16) < ORDER:
+        raise SystemExit("Invalid owner secret. Use a valid nsec1 key or 64 hexadecimal characters.")
+    return key
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("request", type=Path, help="Saved --json owner request output or Desktop signing request JSON")
@@ -46,6 +53,10 @@ def main():
         raise SystemExit("Use an unprivileged local terminal on your trusted owner device.")
     with args.request.open("rb") as source:
         request, expires = checked_request(source.read(4097))
+    # Avoid prompting for a secret when the output already exists. O_EXCL
+    # below remains authoritative if a file appears after this check.
+    if os.path.lexists(args.output):
+        raise FileExistsError()
     print(NOTICE)
     print("Other clients may trust older profiles even after the cutoff. The agent controls event timestamps.")
     print("Agent:", request["identity"])
@@ -57,9 +68,9 @@ def main():
     # Forbid getpass's echoing fallback.
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
-        key = getpass.getpass("Local owner secret (64 hex characters): ")
+        key = owner_secret(getpass.getpass("Local owner secret (nsec1 or 64 hex characters): "))
     if public(key) != request["owner"]:
-        raise ValueError()
+        raise SystemExit("The secret does not match the requested owner. Check the owner public key.")
     signature = schnorr_sign(key, bytes.fromhex(request["digest"])).hex()
     tag = ["auth", request["owner"], request["conditions"], signature]
     verify_owner_tag(tag, request["identity"], request["owner"], int(datetime.datetime.now().timestamp()))
@@ -72,6 +83,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except FileExistsError:
+        sys.exit("The output file already exists. Choose a new private output path.")
     except (Error, ValueError, TypeError, KeyError, AttributeError, OSError, EOFError,
             RecursionError, KeyboardInterrupt, getpass.GetPassWarning):
         sys.exit("Signing failed. Check the request, key, terminal and unused output path.")

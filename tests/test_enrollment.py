@@ -10,11 +10,13 @@ from buzz_server.enrollment import read_tag, signing_request
 from buzz_server.errors import Error
 from buzz_server.identity import ORDER, public, schnorr_sign, schnorr_verify
 from buzz_server.profile import owner_digest, publish_profile, verify_owner_tag
-from scripts.sign_owner import checked_request, main
+from scripts.sign_owner import checked_request, main, owner_secret
 
 
 OWNER = "0" * 63 + "1"
 AGENT = "0" * 63 + "2"
+# Synthetic scalar 1, the same fixture as the offline move tests.
+OWNER_NSEC = "nsec1" + "q" * 51 + "smhltgl"
 
 
 class EnrollmentTests(unittest.TestCase):
@@ -74,6 +76,41 @@ class EnrollmentTests(unittest.TestCase):
                 checked_request(json.dumps({**response, "data": {**request, **change}}))
         with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(b"[]" + b" " * 1023))), self.assertRaises(Error):
             read_tag("-")
+
+    def test_signer_accepts_nsec_and_keeps_malformed_secrets_private(self):
+        self.assertEqual(owner_secret(OWNER_NSEC), OWNER)
+        self.assertEqual(owner_secret(OWNER_NSEC.upper()), OWNER)
+        self.assertEqual(owner_secret(OWNER), OWNER)
+        for invalid in (OWNER_NSEC[:-1] + "q", OWNER_NSEC.capitalize(), "npub" + OWNER_NSEC[4:],
+                        "0" * 64, f"{ORDER:064x}", "not-a-secret"):
+            with self.assertRaisesRegex(SystemExit, "Invalid owner secret") as failure:
+                owner_secret(invalid)
+            self.assertNotIn(invalid, str(failure.exception))
+
+    def test_nsec_signs_only_for_matching_owner(self):
+        agent, owner = public(AGENT), public(OWNER)
+        with tempfile.TemporaryDirectory() as temp:
+            source, dest = Path(temp) / "request", Path(temp) / "tag"
+            with (patch("sys.argv", ["sign_owner.py", str(source), str(dest)]),
+                  patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True),
+                  patch("sys.stderr.isatty", return_value=True), patch("builtins.input", return_value="yes"),
+                  patch("builtins.print") as output, patch("getpass.getpass", return_value=OWNER_NSEC) as secret):
+                source.write_text(json.dumps(signing_request(owner, agent, None)))
+                with self.assertRaisesRegex(SystemExit, "does not match"):
+                    main()
+                self.assertFalse(dest.exists())
+                source.write_text(json.dumps(signing_request(agent, owner, None)))
+                main()
+                secret.reset_mock()
+                with self.assertRaises(FileExistsError):
+                    main()
+                secret.assert_not_called()
+            tag = json.loads(dest.read_bytes())
+            verify_owner_tag(tag, agent, owner, int(time.time()))
+            for secret in (OWNER_NSEC, OWNER):
+                self.assertNotIn(secret, str(output.call_args_list))
+                self.assertNotIn(secret, dest.read_text())
+            self.assertNotIn(tag[3], str(output.call_args_list))
 
     def test_event_time_after_wait_must_be_inside_grant(self):
         agent, owner = public(AGENT), public(OWNER)
