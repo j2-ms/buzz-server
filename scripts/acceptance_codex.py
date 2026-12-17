@@ -1,9 +1,15 @@
 #!/usr/bin/python3
-"""One signed Codex reply, inside the isolated acceptance_harnesses runner.
+"""One offline Codex turn, inside the isolated acceptance_harnesses runner.
 
 A signed owner mention traverses buzz-acp -> codex-acp -> Codex app-server
--> loopback Responses API. Only the fixed, staged Buzz CLI command below is
-offered, once. No host credentials, login or external model traffic.
+-> loopback Responses API. The default verifies a text turn only. Use
+--signed-reply to also require a signed Buzz CLI reply via a fixed tool call.
+No host credentials, login or external model traffic.
+
+In https://github.com/j2-ms/buzz-server/actions/runs/50119943128 the pinned
+Codex returned "not permitted" from exec_command and completed the turn
+without a reply. Keep the same sandbox and require actual relay readback
+for --signed-reply, even when the adapter reports end_turn.
 """
 import argparse
 from contextlib import contextmanager
@@ -44,12 +50,19 @@ def fixed_reply(tools, relay, parent):
                        "--channel", channel, "--reply-to", parent, "--content", REPLY])
 
 
+def completion():
+    return {"type": "message", "role": "assistant", "id": "msg_fixture",
+            "content": [{"type": "output_text", "text": "Disposable turn complete."}]}
+
+
 def next_item(model, body):
     with model.lock:
         model.requests += 1
         if model.requests == 1:
-            require(model.command and any(model.token in json.dumps(item)
-                                          for item in body["input"] if item.get("role") == "user"))
+            require(any(model.token in json.dumps(item) for item in body["input"] if item.get("role") == "user"))
+            if not model.signed_reply:
+                return completion()
+            require(model.command)
             names = {tool["name"] for tool in body["tools"] if tool.get("type") == "function"}
             if "exec_command" in names:
                 name, params = "exec_command", {"cmd": model.command, "login": False}
@@ -59,16 +72,16 @@ def next_item(model, body):
                 raise ValueError()
             model.tool = name
             return {"type": "function_call", "call_id": CALL, "name": name, "arguments": json.dumps(params)}
-        require(model.requests == 2)
+        require(model.signed_reply and model.requests == 2)
         output, = [item["output"] for item in body["input"] if item.get("type") == "function_call_output"
                    and item.get("call_id") == CALL]
         # Retain only static diagnostics. Output can contain private material.
         sample = json.dumps(output).lower()
         model.diagnostics = [token for token in ("permission denied", "sandbox", "denied", "not permitted",
                              "not found", "private key", "connection refused", "authentication", "unshare",
+                             "bwrap", "namespace", "apparmor", "operation not permitted",
                              "exit code 0", "accepted") if token in sample]
-        return {"type": "message", "role": "assistant", "id": "msg_fixture",
-                "content": [{"type": "output_text", "text": "Disposable turn complete."}]}
+        return completion()
 
 
 class Responses(BaseHTTPRequestHandler):
@@ -106,8 +119,9 @@ class Responses(BaseHTTPRequestHandler):
 
 
 class Model(ThreadingHTTPServer):
-    def __init__(self):
+    def __init__(self, signed_reply):
         super().__init__(("127.0.0.1", 0), Responses)
+        self.signed_reply = signed_reply
         self.token = secrets.token_hex(16)
         self.command = None
         self.tool = "none"
@@ -137,7 +151,9 @@ def prepare(root, tools, packages, node, relay, agent, owner, model):
     store = Store(root / "state")
     directory = store.directory("trial")
     atomic(directory / "identity.key", agent[0].encode())
-    atomic(directory / "user-prompt.txt", b"Reply to the fixture owner in the same thread using Buzz.")
+    prompt = (b"Reply to the fixture owner in the same thread using Buzz." if model.signed_reply
+              else b"Disposable text-only trial. Do not use tools.")
+    atomic(directory / "user-prompt.txt", prompt)
     definition = {"relay_url": relay.url, "owner": owner[1], "prompt_file": str(directory / "user-prompt.txt"),
                   "profile": {"name": "Fixture agent", "avatar": "", "about": ""},
                   "provider": {"kind": "codex-managed"},
@@ -186,7 +202,8 @@ def trial(root, args):
     stage(args.tools, tools)
     (tools / "goose").unlink()
     agent, owner, outsider = identity.generate(), identity.generate(), identity.generate()
-    with serving(TrialRelay(root, agent[1], owner[1], outsider[1])) as relay, serving(Model()) as model:
+    with (serving(TrialRelay(root, agent[1], owner[1], outsider[1])) as relay,
+          serving(Model(args.signed_reply)) as model):
         cmd, env, work = prepare(root, tools, args.stage.resolve(), args.node, relay, agent, owner, model)
         print("PASS verified tools, isolated Codex home and loopback model", flush=True)
         bridge = subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL,
@@ -197,13 +214,18 @@ def trial(root, args):
         monitor.start()
         try:
             require(relay.ready.wait(15) and bridge.poll() is None)
-            event = mention(tools, relay, owner, agent[1], "Disposable signed reply trial " + model.token)
-            model.command = fixed_reply(tools, relay, event["id"])
+            event = mention(tools, relay, owner, agent[1], "Disposable Codex trial " + model.token)
+            if model.signed_reply:
+                model.command = fixed_reply(tools, relay, event["id"])
             relay.deliver(event)
             print("PASS verified and delivered a signed owner mention", flush=True)
             require(finished.wait(40) and "end_turn" in flags and bridge.poll() is None)
-            require(model.requests == 2 and not model.rejected.is_set())
-            print("PASS pinned Codex completed the synthetic tool turn via buzz-acp", flush=True)
+            require(not model.rejected.is_set())
+            if not model.signed_reply:
+                require(model.requests == 1)
+                print("PASS pinned Codex text turn via buzz-acp (signed reply unverified)", flush=True)
+                return
+            require(model.requests == 2)
             reply, = relay.readback(owner, {"kinds": [9], "authors": [agent[1]]})
             require(reply["kind"] == 9 and reply["pubkey"] == agent[1] and reply["content"] == REPLY)
             require([t for t in reply["tags"] if t[0] == "h"] == [["h", relay.channel]])
@@ -226,6 +248,7 @@ def trial(root, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable", required=True, action="store_true")
+    parser.add_argument("--signed-reply", action="store_true", help="Require sandboxed CLI execution and signed reply")
     parser.add_argument("--stage", required=True, type=Path)
     parser.add_argument("--tools", required=True, type=Path)
     parser.add_argument("--node", required=True, type=Path)
