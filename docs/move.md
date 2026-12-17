@@ -116,7 +116,8 @@ registry. Keep the original volume offline. Never transfer the entire directory.
    buzz-server inference configure fixture
    ```
 
-   Acceptance checks the destination binding, challenge, prompt and config
+   Acceptance checks the staged work digest as the target UID and the
+   destination binding, challenge, prompt and config
    and invokes dedicated creation with the original expected identity. The
    unit stays stopped. Verify policy and fresh authorization, and recheck
    source exclusion before `buzz-server start fixture`. Follow
