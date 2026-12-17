@@ -76,7 +76,7 @@ jobs:
             /usr/bin/python3 -IB "$PWD/scripts/acceptance_harnesses.py" --disposable --stage "$stage" --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)"
           sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
             -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=105 \
-            /usr/bin/python3 -IB "$PWD/scripts/acceptance_codex.py" --disposable --stage "$stage" --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)"
+            /usr/bin/python3 -IB "$PWD/scripts/acceptance_codex.py" --disposable --stage "$stage" --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" --signed-reply
       - name: Check signed profiles and two client sessions in pinned Buzz Desktop
         if: github.event_name == 'pull_request'
         timeout-minutes: 6

@@ -80,6 +80,8 @@ def next_item(model, body):
         model.diagnostics = [token for token in ("permission denied", "sandbox", "denied", "not permitted",
                              "not found", "private key", "connection refused", "authentication", "unshare",
                              "bwrap", "namespace", "apparmor", "operation not permitted",
+                             "landlock", "seccomp", "clone", "new user", "bubblewrap", "failed to create",
+                             "file not found", "create new", "error spawning", "failed to spawn", "connect",
                              "exit code 0", "accepted") if token in sample]
         return completion()
 
