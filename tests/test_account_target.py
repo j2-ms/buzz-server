@@ -10,7 +10,7 @@ import unittest
 
 from buzz_server import worker_payload
 from buzz_server.identity import public
-from buzz_server.storage import atomic
+from buzz_server.storage import Store, atomic
 
 
 class TargetFileTests(unittest.TestCase):
@@ -81,7 +81,7 @@ class TargetFileTests(unittest.TestCase):
 
     def test_ordinary_create_cannot_adopt_staged_move_identity(self):
         self.invoke("install", raw=self.bundle)
-        agent = self.data / "state/agents/assistant"
+        agent = Store(self.data / "state").directory("assistant")
         key = "0" * 63 + "1"
         atomic(agent / "identity.key", key.encode())
         atomic(agent / "work/recovery-note.txt", b"synthetic")
