@@ -106,6 +106,12 @@ in configuration. A clean exit alone does not establish provider readiness.
 Follow [relay admission and first reply](quickstart.md#admit-the-key-and-start).
 Check the reported harness with `buzz-server status assistant`. Retain the
 default owner-only sender policy during testing. The bridge uses `dont-ask`.
+**An ACP tool request can be approved automatically.** The pinned
+[Buzz permission handler](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-acp/src/acp.rs)
+selects `allow_once` whenever offered. The bridge requests `dont-ask`
+only from adapters that advertise it. This setting does not prevent
+automatic approvals of ACP requests. Only start agents whose tools and
+service account access you trust to run unattended.
 For a reply the harness must be able to invoke the Buzz CLI without a permission
 prompt. Use narrowly scoped native permissions where available. A harness
 without a permission mechanism may execute tools directly. Treat the working
