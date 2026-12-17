@@ -256,6 +256,8 @@ export function apply(ctx) {
       h("details", null, h("summary", null, "Provider and worker"),
         h("p", null, "While stopped, use the operator’s own terminal for provider setup or renewal. Never enter credentials here."),
         h("code", null, "buzz-server inference configure " + agent.id),
+        ["codex", "claude-code"].includes(agent.configuration.harness) &&
+          h("p", null, "Review buzz_thread reply permissions in docs/harnesses.md before starting. Recheck the tool path after switching workers."),
         h("p", null, "Selected worker " + (agent.deployment.selected_worker?.version ?? "version unrecorded")),
         h("div", { style: row },
           button("Upgrade worker", () => confirm({ agent, action: "worker-upgrade" })),

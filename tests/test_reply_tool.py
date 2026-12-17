@@ -1,0 +1,115 @@
+"""Test the worker's restricted reply surface without a network or a shell."""
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from buzz_server import identity, profile, reply_tool
+from buzz_server.storage import Store, atomic
+
+
+class ThreadReplyTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = Store(root / "state")
+        self.binary = root / "payload/buzz"
+        self.agent = identity.generate()
+        self.owner = identity.generate()
+        self.channel = str(uuid4())
+        self.key = self.store.directory("bot") / "identity.key"
+        atomic(self.key, self.agent[0].encode())
+        self.config = {"owner": self.owner[1], "relay_url": "wss://relay.example.test",
+                       "harness": {"kind": "codex", "command": "/usr/local/bin/codex-acp"},
+                       "provider": {"kind": "codex-managed"}, "prompt_file": "/private/prompt",
+                       "profile": {"name": "Fixture", "about": "", "avatar": ""}}
+        self.doc = {"version": 1, "revision": 1, "id": "bot", "identity": self.agent[1],
+                    "config": self.config, "desired": "running"}
+        self.store.save(self.doc)
+        self.event = self.message(self.owner)
+        self.post = self.enterContext(patch.object(profile, "post", return_value=[self.event]))
+        self.run_cli = self.enterContext(patch.object(reply_tool, "run"))
+
+    def message(self, author, extra=None):
+        return profile.signed_event(*author, 9, "Synthetic message", [["h", self.channel], *(extra or [])], 1742000000)
+
+    def send(self, **changes):
+        reply_tool.send(self.store, "bot", self.binary, {"parent": self.event["id"], "content": "Synthetic", **changes})
+
+    def test_fixed_command_and_private_input(self):
+        data = "--relay wss://other.example.test\n$(echo test)"
+        self.send(content=data)
+        self.run_cli.assert_called_once()
+        args, options = self.run_cli.call_args
+        self.assertEqual(args[0], [str(self.binary), "--relay", self.config["relay_url"], "messages", "send",
+                                    "--channel", self.channel, "--reply-to", self.event["id"], "--content", "-"])
+        self.assertEqual(options["input"], data.encode())
+        self.assertNotIn(self.agent[0], str(args))
+        self.assertNotIn("shell", options)
+
+    def test_invalid_input_stopped_state_and_identity_mismatch_have_no_side_effects(self):
+        for bad in ({"channel": self.channel}, {"parent": "not an id"}, {"content": " "},
+                    {"content": "a" * 16385}, {"relay": "wss://other.example.test"}):
+            with self.assertRaises(ValueError):
+                self.send(**bad)
+        self.store.save({**self.doc, "desired": "stopped"})
+        with self.assertRaises(ValueError):
+            self.send()
+        self.store.save(self.doc)
+        atomic(self.key, self.owner[0].encode())
+        with self.assertRaises(ValueError):
+            self.send()
+        self.post.assert_not_called()
+        self.run_cli.assert_not_called()
+
+    def test_parent_must_be_signed_unique_and_from_an_admitted_author(self):
+        other = identity.generate()
+        for event in ({**self.event, "sig": "00" * 64}, {**self.event, "content": "changed"},
+                      self.message(self.owner, [["h", str(uuid4())]]), self.message(self.agent), self.message(other)):
+            self.post.return_value = [event]
+            with self.assertRaises(ValueError):
+                self.send(parent=event["id"])
+        self.run_cli.assert_not_called()
+        self.config["sender_policy"] = {"mode": "allowlist", "allowlist": [other[1]]}
+        self.store.save(self.doc)
+        self.send(parent=self.post.return_value[0]["id"])
+        self.run_cli.assert_called_once()
+
+    def test_signed_same_owner_agent_and_revoked_state(self):
+        other = identity.generate()
+        event = self.message(other)
+        conditions = "kind=0&created_at<4294967295"
+        signature = identity.schnorr_sign(self.owner[0], profile.owner_digest(other[1], conditions)).hex()
+        tag = ["auth", self.owner[1], conditions, signature]
+        metadata = profile.signed_event(*other, 0, '{"is_agent":true}', [tag], 1742000001)
+        self.post.side_effect = [[event], [metadata]]
+        self.send(parent=event["id"])
+        self.run_cli.assert_called_once()
+        self.run_cli.reset_mock()
+
+        def stop_during_query(*args):
+            self.store.save({**self.doc, "desired": "stopped"})
+            return [self.event]
+
+        self.post.side_effect = stop_during_query
+        with self.assertRaises(ValueError):
+            self.send()
+        self.run_cli.assert_not_called()
+
+    def test_protocol_never_exposes_credentials_or_provides_other_actions(self):
+        messages = [("initialize", {}), ("tools/list", {}), ("tools/call", {"name": "shell"}),
+                    ("tools/call", {"name": "reply", "arguments": {"content": "SYNTHETIC-PRIVATE"}})]
+        data = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n"
+                       for i, (method, params) in enumerate(messages))
+        with (patch("sys.stdin", io.TextIOWrapper(io.BytesIO(data.encode()))),
+              patch("sys.stdout", io.StringIO()) as out):
+            self.assertEqual(reply_tool.serve(self.store, "bot", self.binary), 0)
+        replies = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(replies[1]["result"]["tools"], [reply_tool.TOOL])
+        self.assertIn("error", replies[2])
+        self.assertTrue(replies[3]["result"]["isError"])
+        self.assertNotIn("SYNTHETIC-PRIVATE", out.getvalue())
+        self.assertNotIn(self.agent[0], out.getvalue())
+        self.run_cli.assert_not_called()

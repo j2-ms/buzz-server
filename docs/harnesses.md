@@ -1,9 +1,10 @@
 # Alternate harnesses for dedicated agents
 
 Goose remains the default and the [qualified combination](testing.md#v050-dedicated-goose-trial).
-The other integrations below are experimental. Each needs separate evidence of
-a signed threaded reply, authorization renewal and lifecycle behavior on the
-selected host. Use a disposable account and synthetic data for evaluation.
+The other integrations below are experimental. The disposable trials use
+the upstream adapters and native runtimes with local model fixtures.
+Verify a signed threaded reply, authorization renewal and lifecycle behavior
+on the selected host before relying on an integration.
 
 ## Prepare the host
 
@@ -72,9 +73,84 @@ system role or rely on prompt text to enforce access.
   `HOME/.claude` and disable CLI auto-update.
   Buzz Server sets [`CLAUDE_AGENT_ACP_PROTOCOL=v1`](https://github.com/agentclientprotocol/claude-agent-acp/blob/v0.118.1/src/serve.ts)
   to negotiate the compatible protocol.
-- With the unit stopped, ensure the native permissions allow only the
-  intended Buzz operations. Claude Code may deny shell tools under
-  `dont-ask`. Check readback before relying on replies.
+- Configure a narrowly scoped reply tool while stopped. The tested Claude
+  adapter does not advertise `dont-ask`. Check the active native permission
+  settings and verify thread readback.
+
+## Authorize a thread reply tool
+
+For Codex and Claude Code the worker provides a stdio MCP server named
+`buzz_thread`. Its only tool, `reply`, accepts an existing Buzz message ID
+(`parent`) and plain text (`content`). It fetches the message from the
+configured relay, verifies the event ID, signature and sender, and takes the
+channel from the signed event. It rechecks the running definition before
+sending through the worker's Buzz CLI. Text goes over stdin. There is no
+model-supplied command, relay, channel, key or file path.
+
+Verify a signed reply from the original agent in Buzz after setup. A tool
+completion message alone does not prove delivery.
+
+The tool supports kind-9 messages with one channel tag. It accepts the
+principal, configured allowed senders, or a verified same-owner agent with
+a current time-limited kind-0 grant. The `anyone` policy still accepts other
+eligible authors. The tool cannot prove an allowed message is the most
+recent one. Its authorization covers **any matching parent** the agent can
+read. The existing harness can have other tools and retains the service
+account's file access. Only authorize unattended posting if you trust it.
+A useful prompt instruction is “For a Buzz reply, call buzz_thread's reply
+tool with the incoming event ID and your reply text.”
+
+Before granting permission, stop the agent. From the operator login run
+`buzz-server account-plan --account ACCOUNT --id ID` to find the data path
+and unit. Set `DATA` to the absolute data path and `ID` to the agent ID.
+Inspect the verified unit's `ExecStart` for the current absolute `worker.pyz`
+path and use that as `WORKER`. Initially it is `$DATA/worker.pyz`. A worker
+switch can change this location. Check it again after upgrade or rollback.
+Use the dedicated account's existing private administration channel to
+manage its native settings. Never run these tools as root. Keep existing
+configuration entries intact.
+
+### Codex authorization
+
+The worker offers the server through the adapter's session configuration.
+It leaves native permissions to the operator. For the tested unattended
+setup, merge the following into the agent's private
+`$DATA/state/agents/$ID/home/.codex/config.toml` after replacing each
+placeholder with the actual value. Only the final line authorizes
+unattended use of this specific tool. Omit that grant if approval is
+required on each turn. Keep the Codex sandbox enabled.
+
+```toml
+[mcp_servers.buzz_thread]
+command = "/usr/bin/python3"
+args = ["-I", "/absolute/path/to/worker.pyz", "--reply-tool", "/absolute/data/path/state", "assistant"]
+
+[mcp_servers.buzz_thread.tools.reply]
+approval_mode = "approve"
+```
+
+### Claude Code authorization
+
+Register the same worker in this agent's private user configuration.
+Run the following as the dedicated account with the three variables set
+as described above.
+
+```sh
+set -eu
+export HOME="$DATA/state/agents/$ID/home"
+export CLAUDE_CONFIG_DIR="$HOME/.claude"
+cd "$DATA/state/agents/$ID/work"
+/usr/local/bin/claude mcp add --scope user buzz_thread -- \
+  /usr/bin/python3 -I "$WORKER" --reply-tool "$DATA/state" "$ID"
+```
+
+For unattended replies, add only `mcp__buzz_thread__reply` to the
+`permissions.allow` list in `$CLAUDE_CONFIG_DIR/settings.json`.
+The disposable gateway also sets `ENABLE_TOOL_SEARCH=false` for upfront
+tool discovery. This setting is optional when the provider supports deferred
+tools. Verify the registration after a worker switch. If its path changed,
+remove the old user registration with `claude mcp remove --scope user buzz_thread`
+and repeat the registration before restarting.
 
 ## Create and operate
 
@@ -129,19 +205,24 @@ agent home, including native credentials. Revoke provider access separately.
 
 ## Verification
 
-The disposable runner tests each adapter's initialization and native setup
-interface with no provider credentials. In a private network namespace,
-`scripts/acceptance_codex.py` also sends a signed mention through Buzz,
-codex-acp and Codex to a loopback Responses fixture. It requires a completed
-text turn. Text alone does not post a reply.
+The disposable Ubuntu runner verifies package integrity, native setup
+interfaces and ACP initialization separately. It then starts each adapter
+in a private network namespace with its own synthetic home, identity,
+relay and loopback model. Each trial requires a signed owner mention, the
+actual event ID in the model input, a completed turn and exactly one signed
+reply under the expected key in the original channel and thread.
 
-In the [separate signed Codex trial](https://github.com/j2-ms/buzz-server/actions/runs/50119943128)
-the tool reported a permission failure. The adapter returned `end_turn`
-without posting the requested message. To repeat that stricter test on an
-isolated runner, add `--signed-reply` to the same invocation. It requires
-a verified reply from the expected key in the original thread. Keep sandbox
-protections in place. Until that check succeeds on the intended host, treat
-Codex reply delivery as unverified.
+| Harness | Loopback fixture | Reply path |
+| --- | --- | --- |
+| [Codex](../scripts/acceptance_codex.py) | Responses | Codex discovers and invokes the worker's `buzz_thread` tool. The fixture authorizes this tool explicitly. |
+| [Pi](../scripts/acceptance_pi.py) | Chat Completions | Pi runs one fixed Buzz command through its native Bash tool. |
+| [Claude Code](../scripts/acceptance_claude.py) | Messages | The disposable user registers the worker and approves only its reply tool. The fixture loads tools upfront using [Claude Code's tool search setting](https://code.claude.com/docs/en/mcp). |
+
+The Codex [shell trial](https://github.com/j2-ms/buzz-server/actions/runs/50123421743)
+could not start Bubblewrap. The worker tool avoids requiring a shell for
+replies. Keep the sandbox intact. The [workflow](../.github/workflows/verify.yml)
+requires signed readback. Text-only test runs do not establish reply delivery.
+These checks do not exercise hosted inference or real provider login.
 
 `tests/test_harnesses.py` exercises the setup and worker invocation contracts
 with synthetic tools. `tests/test_account_cli.py` checks the operator lifecycle.

@@ -1,4 +1,5 @@
 """Offline invocation contract for preinstalled dedicated-account tools."""
+import json
 import os
 from pathlib import Path
 import stat
@@ -61,6 +62,16 @@ class HarnessTests(unittest.TestCase):
                 self.assertEqual(cwd, setup["cwd"])
                 self.assertEqual(env["HOME"], setup["env"]["HOME"])
                 self.assertNotIn("GOOSE_DISABLE_KEYRING", env)
+                if self.c["harness"]["kind"] == "codex":
+                    session = json.loads(env["CODEX_CONFIG"])
+                    self.assertNotIn("approval_mode", env["CODEX_CONFIG"])
+                    self.assertNotIn(env["BUZZ_PRIVATE_KEY"], env["CODEX_CONFIG"])
+                    self.assertEqual(session["mcp_servers"]["buzz_thread"], {
+                        "command": "/usr/bin/python3", "required": True,
+                        "args": ["-I", str((tools or self.store.root.parent) / "worker.pyz"),
+                                 "--reply-tool", str(self.store.root), "fixture"]})
+                else:
+                    self.assertNotIn("CODEX_CONFIG", env)
                 self.assertNotIn("SYNTHETIC-PRIVATE", str((cmd, env, setup)))
             return env
 

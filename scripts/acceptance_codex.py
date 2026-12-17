@@ -3,7 +3,7 @@
 
 A signed owner mention traverses buzz-acp -> codex-acp -> Codex app-server
 -> loopback Responses API. The default verifies a text turn only. Use
---signed-reply to also require a signed Buzz CLI reply via a fixed tool call.
+--signed-reply to also require a signed reply from the scoped Buzz thread MCP tool.
 No host credentials, login or external model traffic.
 
 In https://github.com/j2-ms/buzz-server/actions/runs/50119943128 the pinned
@@ -19,35 +19,36 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shlex
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
-import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance_harnesses
 from acceptance_reply import TrialRelay, mention, require, stage
-from buzz_server import identity, runtime
+from buzz_server import identity, runtime, worker_payload
 from buzz_server.storage import Store, atomic
 
 
+SEARCH = "search_buzz_fixture"
 CALL = "call_buzz_fixture"
+NAMESPACE = "mcp__buzz_thread"
 REPLY = "Signed Codex fixture reply"
 
 
-def fixed_reply(tools, relay, parent):
-    # Use only the verified binary, the bound loopback endpoint, and IDs from
-    # the signed owner event. Never interpolate a model or prompt argument.
-    channel = relay.channel
-    require(str(uuid.UUID(channel, version=4)) == channel)
-    require(re.fullmatch("[0-9a-f]{64}", parent))
-    require(relay.url == f"ws://127.0.0.1:{relay.server_port}" and 0 < relay.server_port < 65536)
-    return shlex.join([str(tools / "buzz"), "--relay", relay.url, "messages", "send",
-                       "--channel", channel, "--reply-to", parent, "--content", REPLY])
+def has_reply(tools):
+    return any(tool.get("type") == "namespace" and tool.get("name") == NAMESPACE
+               and any(child.get("name") == "reply" for child in tool["tools"]) for tool in tools)
+
+
+def call_reply(model):
+    require(re.fullmatch("[0-9a-f]{64}", model.parent))
+    model.tool = NAMESPACE + "/reply"
+    return {"type": "function_call", "call_id": CALL, "namespace": NAMESPACE, "name": "reply",
+            "arguments": json.dumps({"parent": model.parent, "content": REPLY})}
 
 
 def completion():
@@ -62,25 +63,31 @@ def next_item(model, body):
             require(any(model.token in json.dumps(item) for item in body["input"] if item.get("role") == "user"))
             if not model.signed_reply:
                 return completion()
-            require(model.command)
-            names = {tool["name"] for tool in body["tools"] if tool.get("type") == "function"}
-            if "exec_command" in names:
-                name, params = "exec_command", {"cmd": model.command, "login": False}
-            elif "shell_command" in names:
-                name, params = "shell_command", {"command": model.command, "login": False}
-            else:
-                raise ValueError()
-            model.tool = name
-            return {"type": "function_call", "call_id": CALL, "name": name, "arguments": json.dumps(params)}
-        require(model.signed_reply and model.requests == 2)
+            require(any(model.parent in json.dumps(item) for item in body["input"] if item.get("role") == "user"))
+            # Codex defers MCP tools when the Responses model supports tool search.
+            # https://github.com/openai/codex/blob/rust-v0.160.1/codex-rs/core/tests/suite/rmcp_client.rs#L1081-L1110
+            if has_reply(body["tools"]):
+                return call_reply(model)
+            require(any(tool.get("type") == "tool_search" for tool in body["tools"]))
+            model.searched = True
+            model.tool = "tool_search"
+            return {"type": "tool_search_call", "call_id": SEARCH, "execution": "client",
+                    "arguments": {"query": "buzz_thread reply"}}
+        require(model.signed_reply)
+        if model.searched and model.requests == 2:
+            tools, = [item["tools"] for item in body["input"] if item.get("type") == "tool_search_output"
+                      and item.get("call_id") == SEARCH]
+            require(has_reply(tools))
+            return call_reply(model)
+        require(model.requests == 2 + model.searched)
         output, = [item["output"] for item in body["input"] if item.get("type") == "function_call_output"
                    and item.get("call_id") == CALL]
         # Retain only static diagnostics. Output can contain private material.
         sample = json.dumps(output).lower()
-        model.diagnostics = [token for token in ("permission denied", "sandbox", "denied", "not permitted",
-                             "not found", "private key", "connection refused", "authentication", "unshare",
-                             "bwrap", "namespace", "apparmor", "operation not permitted",
-                             "exit code 0", "accepted") if token in sample]
+        model.diagnostics = [token for token in ("permission denied", "denied", "not permitted", "not found",
+                             "private key", "connection refused", "authentication", "invalid", "timeout",
+                             "error", "failed", "rejected", "accepted", "sent", "mcp", "cancelled",
+                             "approval", "transport", "completed", "unconfirmed", "tool call", "closed") if token in sample]
         return completion()
 
 
@@ -123,7 +130,8 @@ class Model(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Responses)
         self.signed_reply = signed_reply
         self.token = secrets.token_hex(16)
-        self.command = None
+        self.parent = None
+        self.searched = False
         self.tool = "none"
         self.diagnostics = []
         self.lock = threading.Lock()
@@ -158,17 +166,29 @@ def prepare(root, tools, packages, node, relay, agent, owner, model):
                   "profile": {"name": "Fixture agent", "avatar": "", "about": ""},
                   "provider": {"kind": "codex-managed"},
                   "harness": {"kind": "codex", "command": runtime.ADAPTERS["codex"]}}
+    # Store the production command before substituting verified test paths for launch.
+    doc = {"id": "trial", "identity": agent[1], "config": definition,
+           "version": 1, "revision": 1, "desired": "running"}
+    store.save(doc)
+    atomic(tools / "worker.pyz", worker_payload.build())
     # Redirect the fixed entry points to the exact packages checked by
     # acceptance_harnesses.verify. No host tools or settings are selected.
     with (patch.dict(runtime.ADAPTERS, {"codex": str(bins / "codex-acp")}),
           patch.dict(runtime.LOGIN, {"codex": (str(bins / "codex"),)}),
           patch.object(runtime, "check_system_tool")):
-        cmd, env, work = runtime.prepare(store, {"id": "trial", "identity": agent[1], "config": definition}, tools=tools)
+        cmd, env, work = runtime.prepare(store, doc, tools=tools)
     env["PATH"] = f"{tools}:{node.parent}:{bins}:/usr/bin:/bin"
     env["RUST_LOG"] = "buzz_acp=info,pool::prompt=info"
+    server = json.loads(env["CODEX_CONFIG"])["mcp_servers"]["buzz_thread"]
     settings = f"""model = "gpt-5.5"
 model_provider = "fixture"
 check_for_update_on_startup = false
+# The disposable operator approves only the scoped tool on this loopback relay.
+[mcp_servers.buzz_thread]
+command = {json.dumps(server["command"])}
+args = {json.dumps(server["args"])}
+[mcp_servers.buzz_thread.tools.reply]
+approval_mode = "approve"
 [model_providers.fixture]
 name = "Disposable"
 base_url = "http://127.0.0.1:{model.server_port}/v1"
@@ -216,7 +236,7 @@ def trial(root, args):
             require(relay.ready.wait(15) and bridge.poll() is None)
             event = mention(tools, relay, owner, agent[1], "Disposable Codex trial " + model.token)
             if model.signed_reply:
-                model.command = fixed_reply(tools, relay, event["id"])
+                model.parent = event["id"]
             relay.deliver(event)
             print("PASS verified and delivered a signed owner mention", flush=True)
             require(finished.wait(40) and "end_turn" in flags and bridge.poll() is None)
@@ -225,7 +245,7 @@ def trial(root, args):
                 require(model.requests == 1)
                 print("PASS pinned Codex text turn via buzz-acp (signed reply unverified)", flush=True)
                 return
-            require(model.requests == 2)
+            require(model.requests == 2 + model.searched and model.tool == NAMESPACE + "/reply")
             reply, = relay.readback(owner, {"kinds": [9], "authors": [agent[1]]})
             require(reply["kind"] == 9 and reply["pubkey"] == agent[1] and reply["content"] == REPLY)
             require([t for t in reply["tags"] if t[0] == "h"] == [["h", relay.channel]])
@@ -241,14 +261,14 @@ def trial(root, args):
                     bridge.wait(timeout=5)
             monitor.join(timeout=2)
             print(f"Codex requests={model.requests}, rejected={model.rejected.is_set()}, "
-                  f"tool={model.tool}, result={','.join(model.diagnostics) or 'none'}, "
+                  f"searched={model.searched}, tool={model.tool}, result={','.join(model.diagnostics) or 'none'}, "
                   f"observations={','.join(sorted(flags)) or 'none'}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable", required=True, action="store_true")
-    parser.add_argument("--signed-reply", action="store_true", help="Require sandboxed CLI execution and signed reply")
+    parser.add_argument("--signed-reply", action="store_true", help="Require scoped MCP tool execution and signed reply")
     parser.add_argument("--stage", required=True, type=Path)
     parser.add_argument("--tools", required=True, type=Path)
     parser.add_argument("--node", required=True, type=Path)

@@ -65,7 +65,7 @@ jobs:
           echo "BUZZ_FIXTURE_TOOLS=$tools" >> "$GITHUB_ENV"
       - name: Exercise alternate adapters without credentials or external network
         if: github.event_name == 'pull_request'
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: |
           set -euo pipefail
           export PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
@@ -74,9 +74,16 @@ jobs:
           sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
             -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=150 \
             /usr/bin/python3 -IB "$PWD/scripts/acceptance_harnesses.py" --disposable --stage "$stage" --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)"
-          sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
-            -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=105 \
-            /usr/bin/python3 -IB "$PWD/scripts/acceptance_codex.py" --disposable --stage "$stage" --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)"
+          failed=0
+          for kind in codex pi claude; do
+            extra=()
+            if [ "$kind" != pi ]; then extra+=(--signed-reply); fi
+            sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+              -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=105 \
+              /usr/bin/python3 -IB "$PWD/scripts/acceptance_${kind}.py" --disposable --stage "$stage" \
+                --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" "${extra[@]}" || failed=1
+          done
+          exit "$failed"
       - name: Check signed profiles and two client sessions in pinned Buzz Desktop
         if: github.event_name == 'pull_request'
         timeout-minutes: 6

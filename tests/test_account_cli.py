@@ -435,20 +435,30 @@ class DedicatedCliTests(unittest.TestCase):
 
         return (patch.object(dependencies, "PACKAGES", packages), patch.object(dependencies, "stage_pins", side_effect=stage))
 
+    def test_dedicated_codex_lifecycle_preserves_harness_and_identity(self):
+        self.check_harness_lifecycle("codex", "Codex", "codex", "codex-acp")
+
+    def test_dedicated_pi_lifecycle_preserves_harness_and_identity(self):
+        self.check_harness_lifecycle("pi", "Pi", "pi", "pi-acp")
+
+    def test_dedicated_claude_lifecycle_preserves_harness_and_identity(self):
+        self.check_harness_lifecycle("claude-code", "Claude Code", "claude", "claude-agent-acp")
+
     @patch("buzz_server.runtime.check_system_tool")
-    def test_dedicated_codex_lifecycle_preserves_harness_and_identity(self, check):
+    def check_harness_lifecycle(self, kind, display, cli_name, adapter, check):
+        alternate_command = "/usr/local/bin/" + adapter
         original = read_json(self.config)
-        alternate = {**original, "harness": {"kind": "codex", "command": "/usr/local/bin/codex-acp"},
-                     "provider": {"kind": "codex-managed"}}
+        alternate = {**original, "harness": {"kind": kind, "command": alternate_command},
+                     "provider": {"kind": kind + "-managed"}}
         write_json(self.config, alternate)
         created = self.create()
-        self.assertEqual(created["configuration"]["harness"], "codex")
-        self.assertEqual(created["configuration"]["provider"], "codex-managed")
+        self.assertEqual(created["configuration"]["harness"], kind)
+        self.assertEqual(created["configuration"]["provider"], kind + "-managed")
         self.assertEqual(self.requests[-1][1]["config"]["harness"], alternate["harness"])
         self.assertEqual({entry.args[0] for entry in check.call_args_list},
-                         {"/usr/local/bin/codex", "/usr/local/bin/codex-acp"})
+                         {"/usr/local/bin/" + cli_name, alternate_command})
         with patch("sys.stdin.isatty", return_value=True):
-            self.assertIn("Codex setup closed", self.call("inference", "configure", "assistant", structured=False))
+            self.assertIn(display + " setup closed", self.call("inference", "configure", "assistant", structured=False))
         self.assertEqual(self.requests[-1][0], "inference")
         self.call("start", "assistant")
         write_json(self.config, original)
@@ -463,9 +473,12 @@ class DedicatedCliTests(unittest.TestCase):
         packages, staging = self.upgrade_fixture()
         with packages, staging:
             self.call("worker", "upgrade", "assistant")
-        self.assertEqual(self.call("worker", "rollback", "assistant")["configuration"]["harness"], "codex")
-        self.assertEqual(self.call("list")["agents"][0]["configuration"]["harness"], "codex")
+        self.assertEqual(self.call("worker", "rollback", "assistant")["configuration"]["harness"], kind)
+        self.assertEqual(self.call("list")["agents"][0]["configuration"]["harness"], kind)
         self.call("stop", "assistant")
+        with patch("sys.stdin.isatty", return_value=True):
+            self.assertIn(display + " setup closed", self.call("inference", "configure", "assistant", structured=False))
+        self.assertEqual(self.call("start", "assistant")["identity"], created["identity"])
         self.assertTrue(self.call("delete", "assistant")["data_retained"])
 
     def test_missing_adapter_refuses_before_binding(self):
