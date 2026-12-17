@@ -45,8 +45,8 @@ def receive(stream):
 class Relay(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, root):
-        super().__init__(("127.0.0.1", 0), Handler)
+    def __init__(self, root, handler=None):
+        super().__init__(("127.0.0.1", 0), handler or Handler)
         self.root = root
         self.guard = threading.Lock()
         self.counts = {"profile_attempts": 0, "profile_posts": 0, "websockets": 0, "subscriptions": 0}
@@ -112,6 +112,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(400)
 
+    def subscribed(self, request):
+        """A routing fixture can retain the subscription after EOSE."""
+
     def do_GET(self):
         if self.unavailable():
             self.send_error(503)
@@ -141,6 +144,7 @@ class Handler(BaseHTTPRequestHandler):
                 if value[0] == "REQ":
                     self.server.count("subscriptions")
                     self.wfile.write(frame(["EOSE", value[1]]))
+                    self.subscribed(value)
                 elif value[0] in {"EVENT", "AUTH"}:
                     self.wfile.write(frame(["OK", value[1]["id"], True, ""]))
             self.wfile.flush()

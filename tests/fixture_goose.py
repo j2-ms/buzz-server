@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 
-def serve(source, sink):
+def serve(source, sink, on_prompt=None):
     for line in source:
         request = json.loads(line)
         method = request.get("method")
@@ -27,6 +27,8 @@ def serve(source, sink):
         elif method == "session/new":
             result = {"sessionId": "synthetic-session", "models": {"currentModelId": "fixture-model", "availableModels": [{"modelId": "fixture-model", "name": "Synthetic"}]}}
         elif method == "session/prompt":
+            if on_prompt:
+                on_prompt(request["params"]["prompt"])
             result = {"stopReason": "end_turn"}
         else:
             result = {}
