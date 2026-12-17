@@ -1,6 +1,8 @@
 """Exercise an interrupted and a successful move with synthetic local authority."""
 import argparse
 import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -12,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from acceptance_reply import TrialRelay, exercise, identity, require, stage
 from buzz_server import account_lifecycle, move
+from buzz_server.errors import Error
 from buzz_server.storage import Store, atomic, read_json, write_json
 from test_account_cli import DedicatedCliTests
 from test_account_target import TargetFileTests
@@ -65,6 +68,11 @@ def scenario(source, operator, target, tools, relay, owner, outsider, interrupt)
         require(lifecycle.binding.id == "assistant" and not terminal)
         if operation == "install":
             return target.invoke("install", raw=target.bundle)
+        if operation == "apply" and request["identity"] is None:
+            # The real target script must reject the staged key, just as
+            # Commands translates a nonzero target exit to a fixed error.
+            target.invoke(operation, request, success=False)
+            raise Error("account_command_failed", "Synthetic target refusal.")
         return target.invoke(operation, request)
 
     with (patch.object(move, "account", return_value=operator.entry),
@@ -84,6 +92,16 @@ def scenario(source, operator, target, tools, relay, owner, outsider, interrupt)
         require(not source.registry.exists())
         for name in ("identity.key", "work/recovery-note.txt"):
             atomic(directory / name, (source.fence / "target" / name).read_bytes())
+        if interrupt:
+            definition = {"relay_url": relay.url, "owner": outsider[1], "prompt": "Synthetic",
+                          "profile": {"name": "Wrong create", "about": "", "avatar": ""}}
+            request = {"protocol": 1, "action": "create", "id": "assistant", "definition": definition}
+            with (patch.dict(os.environ, SSH_ORIGINAL_COMMAND="buzz-server-desktop-v1"),
+                  patch("sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(request).encode())))):
+                refused = operator.call("desktop", "--grant", "assistant=fixture", success=False)
+            require(refused["code"] == "account_command_failed")
+            require(not (directory / "definition.json").exists() and not (directory / "user-prompt.txt").exists())
+            print("PASS premature Desktop create refused before recovery", flush=True)
         status = call("accept", "assistant", "--account", "fixture", "--backup", str(backup), *challenge)
         require(status["provider_setup_required"] and status["desired"] == "stopped")
         doc = store.load("assistant")

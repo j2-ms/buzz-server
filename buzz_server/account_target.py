@@ -118,8 +118,16 @@ def modules():
     return Store(Path(BINDING["data"]) / "state")
 
 
+def creation_marker(identity):
+    # Bind the target-generated public identity to this operator-side create
+    # attempt. No key material or recovery credentials are stored here.
+    attempt = REQUEST["creation_id"]
+    require(isinstance(attempt, str) and len(attempt) == 32)
+    return hashlib.sha256((attempt + ":" + identity).encode("ascii")).digest()
+
+
 def apply():
-    from buzz_server.storage import atomic
+    from buzz_server.storage import atomic, read_private
     from buzz_server.identity import generate
     from buzz_server.runtime import prepare
     from buzz_server.config import validate, validate_relay_transport
@@ -133,6 +141,7 @@ def apply():
     validate(config)
     validate_relay_transport(config["relay_url"])
     with store.lock():
+        marker = root / ".creation"
         if (root / "definition.json").exists():
             doc = store.load(ident)
             require(doc["desired"] == "stopped")
@@ -144,8 +153,6 @@ def apply():
         else:
             require(REQUEST["revision"] == 1)
             directory(root)
-            # Retry after interruption preserves a key written before definition.
-            from buzz_server.storage import read_private
             from buzz_server.identity import public
             key_path = root / "identity.key"
             if key_path.exists() or key_path.is_symlink():
@@ -154,11 +161,18 @@ def apply():
             else:
                 require(REQUEST.get("identity") is None)
                 key, identity = generate()
+                # Persist the retry witness before publishing a new key. An
+                # interruption between writes leaves no published identity.
+                atomic(marker, creation_marker(identity))
                 atomic(key_path, key.encode())
             doc = {"version": 1, "id": ident, "identity": identity,
                    "config": config, "desired": "stopped", "revision": 1}
         if REQUEST.get("identity") is not None:
             require(doc["identity"] == REQUEST["identity"])
+        else:
+            # A staged restore or retained key without a matching fresh-create
+            # witness must never be adopted through an ordinary create.
+            require(read_private(marker, 32) == creation_marker(doc["identity"]))
         atomic(root / "user-prompt.txt", REQUEST["prompt"].encode("utf-8"))
         if PAYLOAD is None:
             prepare(store, doc, snapshot=False)

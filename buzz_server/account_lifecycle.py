@@ -97,9 +97,12 @@ def manifest_path(bindings, ident):
 
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
-    optional = {"harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
+    optional = {"creation_id", "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_enrollment_supported", "owner_change_pending", "enrolled_owner"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
+            or "creation_id" in value and (value.get("phase") != "creating"
+                                           or not isinstance(value["creation_id"], str)
+                                           or not re.fullmatch("[0-9a-f]{32}", value["creation_id"]))
             or not isinstance(value.get("harness", "goose"), str)
             or value.get("harness", "goose") not in config.HARNESS_NAMES
             or not config.valid_sender_policy(config.sender_policy(value))
@@ -255,8 +258,11 @@ class Lifecycle:
         return acquired_names
 
     def apply(self, doc, candidate, prompt):
-        result = self.target("apply", {"config": candidate, "prompt": prompt,
-                                       "revision": doc["revision"], "identity": doc["identity"]})
+        request = {"config": candidate, "prompt": prompt,
+                   "revision": doc["revision"], "identity": doc["identity"]}
+        if doc["identity"] is None:
+            request["creation_id"] = doc["creation_id"]
+        result = self.target("apply", request)
         if (set(result) != {"identity", "revision"} or not isinstance(result["identity"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", result["identity"])
                 or type(result["revision"]) is not int or result["revision"] != doc["revision"]
@@ -292,6 +298,7 @@ class Lifecycle:
         self.apply(doc, candidate, prompt)
         self.commands.progress("Installing the stopped system service and checking it with systemd.")
         self.supervisor.install()
+        doc.pop("creation_id", None)
         doc["phase"] = "ready"
         self.save(doc)
         return {**self.view(doc), "tools_acquired": acquired}

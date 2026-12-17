@@ -345,7 +345,9 @@ def accept(args):
         bindings = Bindings(Store(args.state_dir))
         bindings.revalidate(planned)
         doc = account_lifecycle.load(bindings, args.id)
-        require(doc["phase"] == "creating" and doc["identity"] == ticket["identity"], CONFLICT)
+        # A premature ordinary create may already have reserved the ID but
+        # failed before accepting any identity. Explicit restore may finish it.
+        require(doc["phase"] == "creating" and doc["identity"] in (None, ticket["identity"]), CONFLICT)
     else:
         bindings = pending
     commands = Commands(bindings, planned, interactive=not args.json)

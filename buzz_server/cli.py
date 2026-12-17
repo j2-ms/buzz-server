@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import secrets
 import shutil
 import sys
 
@@ -181,8 +182,12 @@ def create_dedicated(args, bindings, selected, dedicated_guided, expected_identi
         doc = account_lifecycle.load(bindings, args.id)
         if doc["phase"] != "creating":
             raise Error("already_exists", "This ID has managed or retained data. Use configure or choose another ID.")
-        if expected_identity is not None and doc["identity"] != expected_identity:
-            raise Error("identity_mismatch", "The expected public key does not match the interrupted create. Retry with the original inputs.")
+        # A restore cannot be resumed by an ordinary create (including SSH).
+        # Older incomplete records without an attempt ID need explicit proof
+        # of intent whenever the public identity is already known.
+        if doc["identity"] is not None and expected_identity != doc["identity"] and (
+                expected_identity is not None or "creation_id" not in doc):
+            raise Error("identity_mismatch", "Retry the interrupted restore with its original --expect-identity and configuration.")
     else:
         doc = {"version": 1, "id": args.id, "phase": "creating", "identity": expected_identity,
                "revision": 1, "desired": "stopped"}
@@ -190,6 +195,12 @@ def create_dedicated(args, bindings, selected, dedicated_guided, expected_identi
             doc["harness"] = kind
     if kind != doc.get("harness", "goose"):
         raise Error("harness_mismatch", "Retry with the original harness for this dedicated account.")
+    if expected_identity is not None:
+        # Explicitly adopt a staged key after an ordinary create was refused.
+        doc["identity"] = expected_identity
+        doc.pop("creation_id", None)
+    elif doc["identity"] is None and "creation_id" not in doc:
+        doc["creation_id"] = secrets.token_hex(16)
     lifecycle = account_lifecycle.Lifecycle(store, bound, interactive=not args.json)
     lifecycle.save(doc)
     return lifecycle.create(doc, args.config, prepared=dedicated_guided, structured=args.json)

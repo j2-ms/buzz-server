@@ -910,6 +910,17 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(set(self.model.files), {self.model.unit_path})
         self.acquire.assert_not_called()
 
+    def test_fresh_create_reuses_attempt_after_target_interruption(self):
+        with patch("buzz_server.account_lifecycle.Lifecycle.apply",
+                   side_effect=Error("target_report", "Synthetic interrupted apply")):
+            self.call("create", "assistant", "--account", "fixture", "--config", str(self.config), success=False)
+        manifest = manifest_path(self.bindings, "assistant")
+        attempt = read_json(manifest)["creation_id"]
+        self.assertRegex(attempt, "^[a-f0-9]{32}$")
+        self.create()
+        self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
+        self.assertNotIn("creation_id", read_json(manifest))
+
     def test_interrupted_restore_refuses_different_expected_identity(self):
         create = ("create", "assistant", "--account", "fixture", "--config", str(self.config), "--expect-identity")
         identity = "cd" * 32
@@ -922,6 +933,15 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(interrupted["identity"], identity)
         self.run.reset_mock()
         self.assertEqual(self.call(*create, "ef" * 32, success=False)["code"], "identity_mismatch")
+        self.assertEqual(self.call(*create[:-1], success=False)["code"], "identity_mismatch")
+        config = read_json(self.config)
+        definition = {key: config[key] for key in ("relay_url", "owner", "profile")}
+        definition["prompt"] = "SYNTHETIC-PRIVATE-PROMPT"
+        raw = json.dumps({"protocol": 1, "action": "create", "id": "assistant", "definition": definition}).encode()
+        with (patch.dict(os.environ, SSH_ORIGINAL_COMMAND="buzz-server-desktop-v1"),
+              patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw)))):
+            result = self.call("desktop", "--grant", "assistant=fixture", success=False)
+            self.assertEqual(result["code"], "identity_mismatch")
         self.assertEqual(read_json(manifest), interrupted)
         self.run.assert_not_called()
 

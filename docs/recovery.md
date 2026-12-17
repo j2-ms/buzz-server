@@ -101,7 +101,11 @@ procedure does not restore relay data.
 
    Supply the original **public** key. Creation refuses a missing or mismatched
    restored key and leaves the unit uninstalled. An interrupted create reserves
-   the ID. Correct the incomplete restore and retry with the same inputs.
+   the ID. Correct the incomplete restore and retry with the same inputs,
+   including `--expect-identity`. Ordinary creation accepts a pre-existing
+   key only on retry of its own interrupted key generation. If an older
+   interrupted creation predates that check, independently verify its
+   public key and use the explicit restore command above.
    Compare the reported identity, sender policy and configured profile with
    the operator backup. If restoring an approved prompt, explicitly upgrade
    the worker and activate the exact saved snapshot before first start.
