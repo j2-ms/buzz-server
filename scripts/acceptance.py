@@ -314,6 +314,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--disposable", action="store_true", required=True, help="Confirm this is an authorized disposable Linux environment")
     p.add_argument("--releases", action="store_true", help="Exercise named offline zipapp releases, stable upgrade and uninstall/reinstall")
+    p.add_argument("--tools", type=Path, help="Private directory of verified pinned buzz and buzz-acp binaries")
     args = p.parse_args()
     if os.getuid() == 0:
         p.error("run as an unprivileged user, not root")
@@ -321,6 +322,17 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="buzz-lifecycle-"))
     print(f"Disposable evidence directory: {root}", flush=True)
     run = Acceptance(root, args.releases)
+    if args.tools:
+        import hashlib
+        sys.path.insert(0, str(SOURCE))
+        from buzz_server.dependencies import PACKAGES, bin_dir
+        directory = bin_dir(run.state, create=True)
+        for name, digest in PACKAGES[0]["member_sha256"].items():
+            path = directory / name
+            shutil.copyfile(args.tools / name, path)
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise SystemExit("Pinned tool digest mismatch.")
+            path.chmod(0o700)
     result = 0
     try:
         run.lifecycle()

@@ -440,6 +440,10 @@ class DedicatedCliTests(unittest.TestCase):
         status = self.call("status", "assistant")
         self.assertEqual(status["service_state"], "inactive")
         self.assertIsNone(status["configuration"]["sender_policy"])
+        # An expired profile grant may have prevented the target apply.
+        # Repair must be possible without bypassing the pending policy.
+        self.assertFalse(self.call("owner", "clear", "assistant")["grant_installed"])
+        self.assertIsNone(self.call("status", "assistant")["configuration"]["sender_policy"])
         self.run.reset_mock()
         for command in (("start", "assistant"), ("worker", "upgrade", "assistant"), ("prompt", "clear", "assistant")):
             with self.subTest(command=command):

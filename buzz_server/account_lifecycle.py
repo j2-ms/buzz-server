@@ -391,7 +391,9 @@ class Lifecycle:
         op = args.operation
         if doc.get("owner_change_pending") and op not in {"owner", "stop", "delete", "show", "status"}:
             raise Error("enrollment_incomplete", "Retry owner enroll or run owner clear before starting or changing the worker.")
-        if doc.get("sender_policy_pending") and op not in {"configure", "stop", "delete", "show", "status"}:
+        # An expired profile grant can interrupt a policy edit. Permit grant
+        # repair while stopped, keeping the policy retry mandatory before start.
+        if doc.get("sender_policy_pending") and op not in {"configure", "owner", "stop", "delete", "show", "status"}:
             raise Error("configuration_incomplete", f"Retry the original buzz-server configure {doc['id']} --config PATH command before starting or changing the worker.")
         if op in {"worker", "prompt"}:
             return self.deployment.change(args, doc, op + " " + args.deployment_operation)

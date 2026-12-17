@@ -9,11 +9,24 @@ agent. No local worker, relay membership or channel join is created.
 ## Before signing
 
 This publicly links the two keys across relays. Anyone with the agent's
-private key can reuse the grant on profiles signed by that agent. The agent
-remains the author. The grant covers only kind 0, and only event timestamps
-before the chosen cutoff. It grants no host access and does not attest
-chat messages, logins or provider requests. A relay requiring attestation
-on those operations remains unsupported.
+private key can reuse the grant. The agent remains the author. Buzz Server
+attaches it only to kind-0 profiles with event timestamps before the chosen
+cutoff. The worker does not present it at login or on chat messages. A
+relay requiring attestation on those operations remains unsupported.
+
+**Signing can grant access to other relays.** The [NIP-AA login rules](https://github.com/block/buzz/blob/desktop-v0.5.30/docs/nips/NIP-AA.md#kind-conditions)
+ignore `kind=0`. With this tag, anyone controlling the agent key can
+authenticate as the agent on participating relays where you are an active
+member. This may grant relay-level read and write access. Channel and role
+checks still use the agent's key. Time bounds are checked at admission.
+Existing sessions may outlast the cutoff. Ask the relay operator about
+session termination and restrictions if the key is compromised. Skip signing
+if this access would be unacceptable.
+
+Under [NIP-IA](https://github.com/block/buzz/blob/desktop-v0.5.30/docs/nips/NIP-IA.md),
+the owner may request archival using the latest attested profile even
+after the cutoff. That changes discovery on the participating relay.
+Signing grants no Linux access or provider credentials.
 
 **Other agents may accept this agent as a same-owner sender**, including
 in DMs. The configured inbound [sender policy](quickstart.md#sender-policy)
@@ -37,6 +50,8 @@ buzz-server --json owner request assistant > request.json
 The request includes both public keys, the conditions and their digest.
 The default cutoff is 30 days away. Use `--expires UNIX_SECONDS` for a
 different future cutoff. Copy the request to the **owner's device**.
+Alternatively, save the JSON displayed by **Owner signing** on the
+Remote agents page as `request.json` on the owner's device.
 
 ## Sign locally
 
