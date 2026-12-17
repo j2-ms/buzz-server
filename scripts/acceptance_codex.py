@@ -85,7 +85,8 @@ def next_item(model, body):
         sample = json.dumps(output).lower()
         model.diagnostics = [token for token in ("permission denied", "denied", "not permitted", "not found",
                              "private key", "connection refused", "authentication", "invalid", "timeout",
-                             "error", "failed", "rejected", "accepted", "sent") if token in sample]
+                             "error", "failed", "rejected", "accepted", "sent", "mcp", "cancelled",
+                             "approval", "transport", "completed", "unconfirmed", "tool call", "closed") if token in sample]
         return completion()
 
 
@@ -180,6 +181,9 @@ def prepare(root, tools, packages, node, relay, agent, owner, model):
     settings = f"""model = "gpt-5.5"
 model_provider = "fixture"
 check_for_update_on_startup = false
+# The disposable operator approves only the scoped tool on this loopback relay.
+[mcp_servers.buzz_thread.tools.reply]
+approval_mode = "approve"
 [model_providers.fixture]
 name = "Disposable"
 base_url = "http://127.0.0.1:{model.server_port}/v1"
@@ -252,7 +256,7 @@ def trial(root, args):
                     bridge.wait(timeout=5)
             monitor.join(timeout=2)
             print(f"Codex requests={model.requests}, rejected={model.rejected.is_set()}, "
-                  f"tool={model.tool}, result={','.join(model.diagnostics) or 'none'}, "
+                  f"searched={model.searched}, tool={model.tool}, result={','.join(model.diagnostics) or 'none'}, "
                   f"observations={','.join(sorted(flags)) or 'none'}", flush=True)
 
 

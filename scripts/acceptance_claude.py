@@ -3,7 +3,8 @@
 
 Run only in the unprivileged PrivateNetwork=yes acceptance_harnesses unit.
 The gateway issues its own temporary credential. No Anthropic login, external
-model, permission override or preloaded user settings. With --signed-reply
+model or shared user settings. With --signed-reply only the single synthetic
+reply command gets a disposable per-account rule and
 the trial requires a real Buzz CLI tool call and signed threaded readback.
 """
 import argparse
@@ -63,7 +64,9 @@ def block(model, body):
                                  "bash", "shell", "environment", "tool", "auth", "validation", "input",
                                  "directory", "path", "sandbox", "operation", "read-only", "filesystem",
                                  "access", "file", "argument", "cli", "buzz", "buzz_private_key",
-                                 "credential", "key", "relay", "network", "timed out", "event_id")
+                                 "credential", "key", "relay", "network", "timed out", "event_id",
+                                 "erofs", "system", "available", "command", "execute", "edit",
+                                 "plan mode", "mode", "write", "protected", "support", "only allowed")
                                  if token in output]
             model.tool_failed = result[0].get("is_error", False) is not False
             return text
@@ -189,6 +192,12 @@ def trial(root, args):
     with (serving(TrialRelay(root, agent[1], owner[1], outsider[1])) as relay,
           serving(Gateway(args.signed_reply)) as model):
         cmd, env, work = prepare(root, tools, args, relay, agent, owner, model)
+        event = mention(tools, relay, owner, agent[1], "Disposable Claude trial " + model.nonce)
+        if model.signed:
+            model.command = fixed_reply(tools, relay, event["id"])
+            # A fresh account grants only this one exact synthetic command.
+            settings = {"permissions": {"allow": ["Bash(" + model.command + ")"]}}
+            atomic(Path(env["CLAUDE_CONFIG_DIR"]) / "settings.json", json.dumps(settings).encode())
         bridge = subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         finished = threading.Event()
@@ -197,9 +206,6 @@ def trial(root, args):
         monitor.start()
         try:
             require(relay.ready.wait(15) and bridge.poll() is None)
-            event = mention(tools, relay, owner, agent[1], "Disposable Claude trial " + model.nonce)
-            if model.signed:
-                model.command = fixed_reply(tools, relay, event["id"])
             relay.deliver(event)
             print("PASS delivered verified signed owner mention to Claude bridge", flush=True)
             require(finished.wait(50) and "end_turn" in flags and bridge.poll() is None)
