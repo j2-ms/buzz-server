@@ -13,7 +13,7 @@ from .errors import Error
 from . import dependencies
 from .identity import public
 from .observations import Observations
-from .profile import publish_profile
+from .profile import publish_profile, verify_owner_tag
 from .storage import atomic, private_dir, read_private, write_json
 
 
@@ -135,6 +135,8 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
     # Enforce on every launch too. Draft definitions with an insecure relay
     # remain readable by stop/delete so they can still be taken out of service.
     validate_relay_transport(c["relay_url"])
+    if "owner_auth" in doc:
+        verify_owner_tag(doc["owner_auth"], doc["identity"], c["owner"], int(time.time()))
     key = read_private(directory / "identity.key", 64).decode("ascii")
     if public(key) != doc["identity"]:
         raise Error("identity_mismatch", "Identity file does not match the managed public identity; restore the correct key before starting.")
@@ -262,7 +264,7 @@ def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False):
         try:
             command, env, work = prepare(store, doc, tools=tools, managed_prompt=managed_prompt)
         except Error as error:
-            if error.code in {"identity_mismatch", "invalid_config", "obsolete_provider", "prerequisite_missing"}:
+            if error.code in {"identity_mismatch", "invalid_config", "invalid_attestation", "obsolete_provider", "prerequisite_missing"}:
                 refusal = "local_setup_refused"
             raise
         if stopping:
@@ -277,7 +279,8 @@ def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False):
                 return 0
             signal.setitimer(signal.ITIMER_REAL, 20)
             config = doc["config"]
-            result = publish_profile(config["relay_url"], config["profile"], env["BUZZ_PRIVATE_KEY"], doc["identity"])
+            result = publish_profile(config["relay_url"], config["profile"], env["BUZZ_PRIVATE_KEY"], doc["identity"],
+                                     owner_tag=doc.get("owner_auth"), principal=config.get("owner"))
         finally:
             publishing = False
             signal.setitimer(signal.ITIMER_REAL, 0)

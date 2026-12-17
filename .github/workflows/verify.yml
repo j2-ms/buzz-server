@@ -33,7 +33,11 @@ jobs:
       - name: Run offline unit tests
         run: |
           test "$(id -u)" != 0
-          /usr/bin/python3 -B -m unittest discover -s tests -v
+          (ulimit -v 524288; ulimit -t 120; timeout 180s /usr/bin/python3 -B -m unittest discover -s tests -v)
+      - name: Test Desktop with a disposable loopback SSH server
+        run: |
+          ulimit -t 60
+          timeout 90s /usr/bin/python3 -B scripts/acceptance_ssh.py --disposable
       - name: Check systemd credential delivery on the disposable runner
         env:
           BUZZ_SERVER_TEST_SYSTEM_CREDENTIALS: "1"

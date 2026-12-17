@@ -1,0 +1,75 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+
+// Load the exact self-contained Buzz module without a bundler or package.json.
+const source = readFileSync(new URL("../desktop/plugin.js", import.meta.url));
+const { apply, exchange } = await import("data:text/javascript;base64," + source.toString("base64"));
+
+test("registers a Desktop page with a fixed OpenSSH program", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../desktop/manifest.json", import.meta.url)));
+  assert.deepEqual(manifest.host.processes, [{id: "ssh", program: "ssh"}]);
+  let page;
+  apply({ react: {}, pages: { register(value) { page = value; } } });
+  assert.equal(page.title, "Remote agents");
+  assert.equal(typeof page.component, "function");
+});
+
+function host(code, message, check = () => {}) {
+  return { async spawn(id, options) {
+    assert.equal(id, "ssh");
+    const { args, onStdout, onStderr } = options;
+    assert.ok(args.includes("-oStrictHostKeyChecking=yes"));
+    assert.ok(args.includes("-oBatchMode=yes"));
+    assert.ok(args.includes("-oForwardAgent=no"));
+    assert.deepEqual(args.slice(-3), ["--", "fixture", "buzz-server-desktop-v1"]);
+    let finish;
+    return { exited: new Promise(resolve => { finish = resolve; }), async kill() {},
+      async end(payload) {
+        check(payload, args);
+        (code ? onStderr : onStdout)(message);
+        finish(code);
+      }
+    };
+  }};
+}
+
+test("separates host trust, access, incompatible version and connectivity", async () => {
+  for (const [code, message, expected] of [
+    [255, "Host key verification failed.", /identity/],
+    [255, "Permission denied (publickey).", /access denied/],
+    [255, "Connection timed out", /connection failed/],
+    [127, "command not found", /missing or incompatible/],
+    [0, '{"schema_version":2}', /incompatible/],
+    [1, '{"operation":"desktop","schema_version":1,"ok":false,"error":{"code":"desktop_denied"}}', /access denied/],
+  ]) await assert.rejects(exchange(host(code, message), "fixture", "probe"), expected);
+  for (const alias of ["-oBadOption", "host;id", "host user", "user@host", "fixture\n"])
+    await assert.rejects(exchange(null, alias, "probe"), /alias/);
+});
+
+test("definition is sent only on stdin", async () => {
+  const remote = host(0, '{"schema_version":1,"operation":"desktop","ok":true,"data":{"id":"agent"}}',
+    (input, args) => {
+      assert.equal(JSON.parse(input).definition.prompt, "private fixture");
+      assert.ok(!args.join(" ").includes("private fixture"));
+    });
+  assert.equal((await exchange(remote, "fixture", "create", { definition: { prompt: "private fixture" } })).id, "agent");
+});
+
+if (process.env.BUZZ_SSH_FIXTURE_CONFIG) test("disposable loopback sshd and actual CLI", async () => {
+  const remote = { async spawn(id, options) {
+    const child = spawn("/usr/bin/ssh", ["-F", process.env.BUZZ_SSH_FIXTURE_CONFIG, ...options.args]);
+    child.stdout.on("data", value => options.onStdout(value.toString()));
+    child.stderr.on("data", value => options.onStderr(value.toString()));
+    child.stdin.on("error", () => {});
+    return { exited: new Promise(resolve => child.once("close", resolve)),
+      async end(payload) { child.stdin.end(payload); }, async kill() { child.kill(); } };
+  }};
+  await assert.rejects(exchange(remote, "mismatch", "probe"), /identity/);
+  await assert.rejects(exchange(remote, "denied", "probe"), /access denied/);
+  await assert.rejects(exchange(remote, "missing", "probe"), /missing or incompatible/);
+  const success = await exchange(remote, "fixture", "probe");
+  assert.equal(success.buzz_response_verified, false);
+  assert.deepEqual(success.grants, { assistant: "fixture" });
+});

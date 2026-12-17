@@ -1,0 +1,72 @@
+"""Offline NIP-OA signing on a trusted owner device, never the agent host."""
+import argparse
+import datetime
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import warnings
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from buzz_server.enrollment import NOTICE, signing_request
+from buzz_server.errors import Error
+from buzz_server.identity import public, schnorr_sign
+from buzz_server.profile import verify_owner_tag
+
+
+def checked_request(raw):
+    response = json.loads(raw)
+    if (response.get("operation") != "owner" or response.get("schema_version") != 1
+            or response.get("ok") is not True):
+        raise ValueError()
+    data = response["data"]
+    limit = re.fullmatch(r"kind=0&created_at<([1-9][0-9]{0,9})", data["conditions"])
+    if not limit or not all(re.fullmatch("[0-9a-f]{64}", data[field]) for field in ("identity", "owner")):
+        raise ValueError()
+    expires = int(limit[1])
+    request = signing_request(data["identity"], data["owner"], expires)
+    if request["digest"] != data["digest"]:
+        raise ValueError()
+    return request, expires
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("request", type=Path, help="Saved --json owner request output")
+    parser.add_argument("output", help="New private tag file in a trusted directory")
+    args = parser.parse_args()
+    if os.getuid() == 0 or not all(stream.isatty() for stream in (sys.stdin, sys.stderr, sys.stdout)):
+        raise SystemExit("Use an unprivileged local terminal on your trusted owner device.")
+    with args.request.open("rb") as source:
+        request, expires = checked_request(source.read(4097))
+    print(NOTICE)
+    print("Other clients may trust older profiles even after the cutoff. The agent controls event timestamps.")
+    print("Agent:", request["identity"])
+    print("Owner:", request["owner"])
+    print("Grant:", request["conditions"])
+    print("Exclusive cutoff:", datetime.datetime.fromtimestamp(expires, datetime.UTC).isoformat())
+    if input("Compare both keys independently. Sign this grant? Type yes to sign: ") != "yes":
+        raise SystemExit("Cancelled.")
+    # Forbid getpass's echoing fallback.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        key = getpass.getpass("Local owner secret (64 hex characters): ")
+    if public(key) != request["owner"]:
+        raise ValueError()
+    signature = schnorr_sign(key, bytes.fromhex(request["digest"])).hex()
+    tag = ["auth", request["owner"], request["conditions"], signature]
+    verify_owner_tag(tag, request["identity"], request["owner"], int(datetime.datetime.now().timestamp()))
+    fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as destination:
+        json.dump(tag, destination)
+    print("Saved the signed tag. Transfer only this output file.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Error, ValueError, TypeError, KeyError, AttributeError, OSError, EOFError,
+            RecursionError, KeyboardInterrupt, getpass.GetPassWarning):
+        sys.exit("Signing failed. Check the request, key, terminal and unused output path.")
