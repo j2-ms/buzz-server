@@ -93,6 +93,48 @@ class TargetFileTests(unittest.TestCase):
         atomic(agent / "identity.key", ("0" * 63 + "1").encode())
         self.assertEqual(self.apply(identity=identity)["identity"], identity)
 
+    def test_profile_edit_is_revision_checked_public_only_and_preserves_private_state(self):
+        from buzz_server.identity import schnorr_sign
+        from buzz_server.profile import owner_digest
+        self.invoke("install", raw=self.bundle)
+        key = "0" * 63 + "1"
+        owner = public(key)
+        identity = self.apply(owner=owner)["identity"]
+        ref = {"identity": identity, "revision": 2}
+        conditions = "kind=0&created_at<4294967295"
+        tag = ["auth", owner, conditions, schnorr_sign(key, owner_digest(identity, conditions)).hex()]
+        self.invoke("enroll", {**ref, "owner": owner, "owner_auth": tag})
+        agent = self.data / "state/agents/assistant"
+        definition = agent / "definition.json"
+        prompt = agent / "user-prompt.txt"
+        original = json.loads(definition.read_text())
+        original["config"]["sender_policy"] = {"mode": "allowlist", "allowlist": ["ef" * 32]}
+        atomic(definition, json.dumps(original).encode())
+        private = {path: (path.stat().st_ino, path.read_bytes()) for path in (agent / "identity.key", prompt)}
+        self.assertEqual(self.invoke("profile-show", ref), {"profile": original["config"]["profile"]})
+        profile = {"name": "New name", "avatar": "https://example.test/image.png", "about": "New description"}
+        change = {"identity": identity, "revision": 3, "profile": profile}
+        self.invoke("profile-show", {**ref, "revision": 3}, success=False)
+        self.invoke("profile-show", {**ref, "revision": 4, "pending": True}, success=False)
+        self.assertEqual(self.invoke("profile-show", {**ref, "revision": 3, "pending": True}),
+                         {"profile": original["config"]["profile"]})
+        self.invoke("desired", {"identity": identity, "desired": "running"})
+        self.invoke("profile-set", change, success=False)
+        self.invoke("desired", {"identity": identity, "desired": "stopped"})
+        for bad in ({"identity": "ef" * 32}, {"revision": 2}, {"revision": 4},
+                    {"profile": {**profile, "owner": owner}}, {"profile": {**profile, "name": ""}}):
+            self.invoke("profile-set", {**change, **bad}, success=False)
+        self.assertEqual(json.loads(definition.read_text()), original)
+        self.assertEqual(self.invoke("profile-set", change), {"applied": True})
+        self.assertEqual(self.invoke("profile-set", change), {"applied": True})
+        self.invoke("profile-show", ref, success=False)
+        self.assertEqual(self.invoke("profile-show", {**ref, "revision": 3}), {"profile": profile})
+        original["config"]["profile"] = profile
+        original["revision"] += 1
+        self.assertEqual(json.loads(definition.read_text()), original)
+        for path, expected in private.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), expected)
+
     def test_real_target_install_configure_delete_retains_identity_and_state(self):
         self.invoke("install", raw=self.bundle)
         self.assertEqual((self.data / "worker.pyz").stat().st_mode & 0o777, 0o600)

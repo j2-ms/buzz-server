@@ -105,12 +105,32 @@ def desktop_transcript():
         second = send("list")["agents"][0]
         fixture.assertEqual(second["identity"], ref["identity"])
         fixture.assertTrue(second["runtime_started"])
+        profile = send("profile-show", **ref)["profile"]
+        fixture.assertEqual(profile, definition["profile"])
+        new_profile = {**profile, "name": "Renamed", "about": "Updated by the second client"}
+        renamed = send("profile-set", **ref, profile=new_profile)
+        ref["revision"] = renamed["revision"]
+        fixture.assertTrue(renamed["runtime_started"])
+        fixture.assertEqual(fixture.call("profile", "show", "assistant")["profile"], new_profile)
+        send("list")
         updated = {**definition, "profile": {**definition["profile"], "name": "Second"}}
         del updated["sender_policy"]
         edited = send("configure", **ref, definition=updated)
         ref["revision"] = edited["revision"]
         fixture.assertEqual(fixture.call("show", "assistant")["revision"], ref["revision"])
         fixture.assertEqual(edited["identity"], created["identity"])
+        send("list")
+        packages, staging = fixture.upgrade_fixture()
+        with packages, staging:
+            send("worker-upgrade", **ref)
+        send("list")
+        selection = {"prompt_revision": None, "previous_prompt_revision": None}
+        active = send("prompt-activate", **ref, **selection, prompt="SYNTHETIC-PRIVATE-SNAPSHOT")
+        fixture.assertTrue(active["runtime_started"])
+        selection["prompt_revision"] = active["deployment"]["prompt_revision"]
+        send("list")
+        cleared = send("prompt-clear", **ref, **selection)
+        fixture.assertEqual(cleared["configuration"]["prompt_source"], "agent_configuration")
         send("list")
         send("stop", **ref)
         send("list")
@@ -195,11 +215,32 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await open();
   expect(screen.getByText(key)).toBeVisible();
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+  await click("Edit profile");
+  await screen.findByText(/Loaded the configured public profile/);
+  expect(screen.getByLabelText("Display name")).toHaveValue("First");
+  expect(screen.queryByLabelText("System prompt")).toBeNull();
+  enter("Display name", "Renamed");
+  enter("Description", "Updated by the second client");
+  await click("Save profile");
+  await screen.findByText(/Host confirmed profile-set/);
+  expect(screen.getByText(key)).toBeVisible();
   await click("Configure");
   fill("Second");
   await click("Replace configuration");
   await screen.findByText(/Host confirmed configure/);
   expect(screen.getByText(key)).toBeVisible();
+  await user.click(screen.getByText("Provider and worker"));
+  await click("Upgrade worker");
+  await click("Confirm");
+  await screen.findByText(/Host confirmed worker-upgrade/);
+  await user.click(screen.getByText("Prompt revisions"));
+  enter("New prompt snapshot", "SYNTHETIC-PRIVATE-SNAPSHOT");
+  await click("Approve and activate");
+  await screen.findByText(/Host confirmed prompt-activate/);
+  expect(screen.getByLabelText("New prompt snapshot")).toHaveValue("");
+  await click("Use configured prompt");
+  await click("Confirm");
+  await screen.findByText(/Host confirmed prompt-clear/);
   await click("Stop");
   await screen.findByText(/Host confirmed stop/);
   await click("Remove");

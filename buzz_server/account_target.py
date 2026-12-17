@@ -184,6 +184,26 @@ def operation():
             return {"applied": True}
         doc = store.load(BINDING["id"])
         require(doc["identity"] == REQUEST["identity"])
+        if OPERATION == "profile-show":
+            # Only a reserved profile edit may be one revision ahead when
+            # the previous request failed before writing the definition.
+            require(type(REQUEST["revision"]) is int and
+                    (REQUEST["revision"] == doc["revision"] or
+                     REQUEST.get("pending") is True and REQUEST["revision"] == doc["revision"] + 1))
+            # Store.load already validates the stored schema. Export only
+            # these public fields even if a future worker adds new ones.
+            return {"profile": {k: doc["config"]["profile"][k] for k in ("name", "about", "avatar")}}
+        if OPERATION == "profile-set":
+            from buzz_server.config import validate
+            require(doc["desired"] == "stopped" and type(REQUEST["revision"]) is int)
+            # A lost acknowledgment may leave this exact edit already saved.
+            require(REQUEST["revision"] == doc["revision"] + 1 or
+                    (REQUEST["revision"] == doc["revision"] and REQUEST["profile"] == doc["config"]["profile"]))
+            doc["config"]["profile"] = REQUEST["profile"]
+            validate(doc["config"])
+            doc["revision"] = REQUEST["revision"]
+            store.save(doc)
+            return {"applied": True}
         if OPERATION == "principal":
             return {"owner": doc["config"]["owner"]}
         if OPERATION == "enroll":
@@ -223,6 +243,7 @@ def main():
     try:
         result = operation()
         if OPERATION != "inference":
-            print(json.dumps(result, sort_keys=True))
+            # Keep even maximum-length Unicode profiles within the bounded pipe.
+            print(json.dumps(result, sort_keys=True, ensure_ascii=False))
     except Exception:
         sys.exit(1)

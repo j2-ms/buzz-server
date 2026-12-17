@@ -19,6 +19,14 @@ def invalid():
     raise Error("desktop_request", "Invalid Desktop request. Check the plugin and CLI versions.")
 
 
+def check_prompt(prompt):
+    try:
+        if not config.text(prompt, 65536) or len(prompt.encode()) > 65536:
+            invalid()
+    except UnicodeError:
+        invalid()
+
+
 def parse(raw):
     if len(raw) > 131072:
         invalid()
@@ -31,6 +39,7 @@ def parse(raw):
     op = request.get("action")
     if not isinstance(op, str) or op not in {
             "probe", "list", "create", "configure", "start", "stop", "delete",
+            "profile-show", "profile-set", "prompt-activate", "prompt-rollback", "prompt-clear",
             "owner-request", "owner-enroll", "owner-clear", "worker-upgrade", "worker-rollback"}:
         invalid()
     fields = {"protocol", "action"}
@@ -42,6 +51,14 @@ def parse(raw):
                 invalid()
     if op in {"create", "configure"}:
         fields.add("definition")
+    if op == "profile-set":
+        fields.add("profile")
+        config.validate_profile(request.get("profile"))
+    if op.startswith("prompt-"):
+        fields.update(("prompt_revision", "previous_prompt_revision"))
+        if op == "prompt-activate":
+            fields.add("prompt")
+            check_prompt(request.get("prompt"))
     if op == "owner-enroll":
         fields.add("tag")
         if not isinstance(request.get("tag"), list) or len(json.dumps(request["tag"])) > 1024:
@@ -58,8 +75,7 @@ def definition(data, *, previous="goose"):
         invalid()
     candidate = dict(data)
     prompt = candidate.pop("prompt")
-    if not config.text(prompt, 65536) or len(prompt.encode()) > 65536:
-        invalid()
+    check_prompt(prompt)
     kind = candidate.pop("harness", previous)
     if not isinstance(kind, str) or kind not in config.HARNESS_NAMES:
         invalid()
@@ -119,14 +135,32 @@ def serve(args):
                 raise Error("account_incomplete", "Finish the interrupted lifecycle from the operator terminal.")
             lifecycle = account_lifecycle.Lifecycle(store, bound)
             if op == "list":
-                agents.append(lifecycle.view(doc))
+                try:
+                    agents.append(lifecycle.view(doc))
+                except Error as error:
+                    if error.code != "deployment_incomplete":
+                        raise
+                    unavailable[name] = error.code
                 continue
             if request["identity"] != doc["identity"] or request["revision"] != doc["revision"]:
                 raise Error("desktop_stale", "Agent identity or configuration changed. Refresh before continuing.")
+            if doc.get("profile_change_pending") and op.startswith("profile-"):
+                raise Error("configuration_incomplete", "Recover the interrupted profile edit from the operator terminal.")
             action, _, subcommand = op.partition("-")
             command = SimpleNamespace(id=name, operation=action, json=True, config=None,
                                       deployment_operation=subcommand, owner_operation=subcommand,
+                                      profile_operation=subcommand, profile=request.get("profile"),
                                       expires=None, owner_tag=request.get("tag"))
+            if action == "prompt":
+                # Prompt switches don't change the configuration revision. A
+                # rollback must still refer to the exact pair seen on refresh.
+                deployment = lifecycle.deployment.report(False)
+                if any(request[key] != deployment[key] for key in ("prompt_revision", "previous_prompt_revision")):
+                    raise Error("desktop_stale", "Prompt selection changed. Refresh before continuing.")
+                if subcommand == "activate":
+                    with lifecycle.deployment.prompt_source(request["prompt"].encode()) as source:
+                        command.file = source
+                        return lifecycle.execute(command, doc)
             if op == "configure":
                 command.prepared = definition(request["definition"], previous=doc.get("harness", "goose"))
             return lifecycle.execute(command, doc)
