@@ -10,8 +10,8 @@ from .errors import Error
 
 # Dedicated workers use preinstalled adapters by their original basename.
 # The pinned Buzz bridge uses that name to choose the prompt transport.
-ADAPTERS = {"codex": "/usr/local/bin/codex-acp"}
-HARNESS_NAMES = {"goose": "Goose", "codex": "Codex"}
+ADAPTERS = {"codex": "/usr/local/bin/codex-acp", "pi": "/usr/local/bin/pi-acp"}
+HARNESS_NAMES = {"goose": "Goose", "codex": "Codex", "pi": "Pi"}
 
 
 def require_goose(c):

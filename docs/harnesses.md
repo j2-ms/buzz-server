@@ -39,6 +39,21 @@ and rollback affect that payload. They leave the external runtime unchanged.
   generates a Codex network access override for the workspace sandbox.
   Plan for outbound network access and limit it at the host if required.
 
+### Pi
+
+- Provide [Pi](https://github.com/earendil-works/pi/tree/main/packages/coding-agent)
+  at `/usr/local/bin/pi` and [pi-acp](https://github.com/svkozak/pi-acp) at
+  `/usr/local/bin/pi-acp`. Candidate versions are Pi 1.10.0 and pi-acp 0.0.36
+  with Node 22.19 or later. Use `--harness pi`, or set the JSON harness kind
+  to `pi`, command to `/usr/local/bin/pi-acp` and provider kind to `pi-managed`.
+- Setup opens Pi with sessions, tools and extensions disabled. Run `/login`
+  to authorize a built-in provider, then exit Pi. The worker uses the same
+  private `HOME/.pi/agent` directory. Its adapter launches Pi in RPC mode,
+  with the version check disabled. Pi tools may run without approval.
+- This adapter uses ACP v1. The [Buzz bridge](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-acp/src/pool.rs)
+  includes standing instructions with a turn for legacy adapters. Do not
+  assume a separate system role or rely on prompt text to enforce access.
+
 ## Create and operate
 
 With the prerequisites in place, run from the operator login.

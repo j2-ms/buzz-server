@@ -44,7 +44,8 @@ def help_check(path, flags):
         raise Error("unsupported_runtime", "Cannot verify runtime help. Check the installed buzz-acp and buzz executables locally.")
 
 
-LOGIN = {"codex": ("/usr/local/bin/codex", "login", "--device-auth")}
+LOGIN = {"codex": ("/usr/local/bin/codex", "login", "--device-auth"),
+         "pi": ("/usr/local/bin/pi", "--no-session", "--no-tools", "--no-extensions")}
 
 
 def check_system_tool(name):
@@ -95,6 +96,10 @@ def harness_context(store, doc, *, tools=None):
         if kind == "codex":
             env["CODEX_PATH"] = LOGIN[kind][0]
             env["CODEX_HOME"] = str(private_dir(home / ".codex"))
+        elif kind == "pi":
+            env["PI_ACP_PI_COMMAND"] = LOGIN[kind][0]
+            env["PI_SKIP_VERSION_CHECK"] = "1"
+            env["PI_CODING_AGENT_DIR"] = str(private_dir(private_dir(home / ".pi") / "agent"))
     return env, work
 
 

@@ -69,6 +69,14 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(env["CODEX_PATH"], "/usr/local/bin/codex")
         self.assertEqual(env["CODEX_HOME"], str(self.agent / "home/.codex"))
 
+    def test_pi_invocation(self):
+        self.c["harness"] = {"kind": "pi", "command": "/usr/local/bin/pi-acp"}
+        self.c["provider"] = {"kind": "pi-managed"}
+        env = self.launch(["/usr/local/bin/pi", "--no-session", "--no-tools", "--no-extensions"])
+        self.assertEqual(env["PI_ACP_PI_COMMAND"], "/usr/local/bin/pi")
+        self.assertEqual(env["PI_CODING_AGENT_DIR"], str(self.agent / "home/.pi/agent"))
+        self.assertEqual(env["PI_SKIP_VERSION_CHECK"], "1")
+
     def test_inconsistent_or_custom_command_refused(self):
         for harness in ({"kind": "codex", "command": "/tmp/codex-acp"},
                         {"kind": "codex", "command": "/usr/local/bin/codex-acp", "args": ["extra"]},
