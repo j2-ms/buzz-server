@@ -465,6 +465,7 @@ def guided_create(ident, directory, root, dedicated=None, kind="goose"):
     else:
         command = config.ADAPTERS[kind]
         print(f"Using {config.HARNESS_NAMES[kind]} with the host-installed {command}. See docs/harnesses.md for permissions and qualification.")
+        print("Buzz ACP automatically approves tool requests offering allow_once, even with dont-ask. Only proceed if you trust these tools to run unattended with this account's access.")
     c = {"relay_url": relay, "owner": owner, "profile": {"name": name, "about": about, "avatar": avatar},
          "prompt_file": str(directory / "user-prompt.txt"), "provider": {"kind": kind + "-managed"},
          "harness": {"kind": kind, "command": command}}

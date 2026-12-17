@@ -19,6 +19,24 @@ can copy the pinned Buzz pair into a temporary private tool directory after
 checking both member digests. See the [verification workflow](../.github/workflows/verify.yml)
 for the bounded commands with a delegated cgroup on disposable runners.
 
+### Signed reply and Mobile readback
+
+Run `scripts/acceptance_reply.py --disposable --tools DIR --events FILE`
+as an unprivileged user on an isolated Ubuntu runner with the pinned Buzz
+pair in DIR. This exercises the real CLI and bridge, a temporary loopback
+relay and a deterministic ACP child. It checks the signed agent profile,
+denial before the harness, successful owner mention and signed reply with
+the expected channel and parent. The new private FILE carries six signed
+synthetic events for the next step. No model or shared relay is used.
+
+On the same disposable runner, run
+`timeout 900s bash scripts/acceptance_mobile.sh --disposable FILE`.
+Provisioning fetches the pinned Flutter SDK, Buzz Mobile source and locked
+dependencies. The widget trial rechecks the events with Mobile's verifier
+and loads the reply through the app's in-memory test relay. It covers
+thread rendering and attribution. It does not test device networking,
+push notifications, a physical phone or provider behavior.
+
 ## Dedicated-account offline checks
 
 `test_account_cli.py` drives the operator CLI through guided/scripted creation,

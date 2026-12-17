@@ -168,6 +168,7 @@ export function apply(ctx) {
         h("option", { value: "allowlist" }, "Also allow listed keys"),
         h("option", { value: "anyone" }, "Anyone in joined channels"))),
       input("keys", "Additional public keys, separated by spaces (allowlist only)", false),
+      h("p", null, "Buzz ACP automatically approves tool requests offering allow_once, even with dont-ask. Trust the tools and account access before running unattended."),
       h("p", null, "Provider credentials stay on the host. The principal key sets sender policy. Public owner signing is optional after creation."),
       h("div", { style: row }, h("button", { type: "submit", style: field, disabled: busy },
         agent.identity ? "Replace configuration" : "Create stopped agent"), button("Cancel", () => setEdit(null))));
