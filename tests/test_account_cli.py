@@ -17,7 +17,7 @@ import zipfile
 from buzz_server import cli, dependencies, release
 from buzz_server.account_commands import Commands
 from buzz_server.account_supervisor import AccountSystemd
-from buzz_server.account_lifecycle import manifest_path
+from buzz_server.account_lifecycle import Lifecycle, manifest_path
 from buzz_server.errors import Error
 from buzz_server.storage import atomic, read_json, write_json
 import test_accounts
@@ -1073,6 +1073,61 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(set(self.model.files), {self.model.unit_path})
         self.acquire.assert_not_called()
 
+    def test_fresh_create_reuses_attempt_after_target_interruption(self):
+        with patch("buzz_server.account_lifecycle.Lifecycle.apply",
+                   side_effect=Error("target_report", "Synthetic interrupted apply")):
+            self.call("create", "assistant", "--account", "fixture", "--config", str(self.config), success=False)
+        manifest = manifest_path(self.bindings, "assistant")
+        attempt = read_json(manifest)["creation_id"]
+        self.assertRegex(attempt, "^[a-f0-9]{32}$")
+        self.create()
+        self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
+        self.assertNotIn("creation_id", read_json(manifest))
+
+    def test_wrong_expected_identity_preserves_interrupted_fresh_attempt(self):
+        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config))
+        target = Lifecycle.target
+
+        def lose_reply(lifecycle, operation, *args, **kwargs):
+            result = target(lifecycle, operation, *args, **kwargs)
+            if operation == "apply":
+                raise Error("target_report", "Synthetic lost reply after key generation")
+            return result
+
+        with patch.object(Lifecycle, "target", lose_reply):
+            self.assertEqual(self.call(*create, success=False)["code"], "target_report")
+        manifest = manifest_path(self.bindings, "assistant")
+        before = manifest.read_bytes()
+        attempt = read_json(manifest)["creation_id"]
+        self.assertIsNone(read_json(manifest)["identity"])
+        original = self.target_doc["identity"]
+        wrong = self.call(*create, "--expect-identity", "ef" * 32, success=False)
+        self.assertEqual(wrong["code"], "target_report")
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual(self.create()["identity"], original)
+        self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
+        self.assertNotIn("creation_id", read_json(manifest))
+
+    def test_restore_proves_disabled_before_commit_and_before_retry(self):
+        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config),
+                  "--expect-identity", "cd" * 32)
+        install = AccountSystemd.install
+
+        def enabled_at_commit(supervisor):
+            install(supervisor)
+            self.model.enabled = True
+
+        with patch.object(AccountSystemd, "install", enabled_at_commit):
+            self.assertEqual(self.call(*create, success=False)["code"], "stop_unverified")
+        self.assertEqual(read_json(manifest_path(self.bindings, "assistant"))["phase"], "creating")
+        self.requests.clear()
+        for active, enabled in ((True, False), (False, True)):
+            self.model.active, self.model.enabled = active, enabled
+            self.assertEqual(self.call(*create, success=False)["code"], "stop_unverified")
+            self.assertFalse(self.requests)
+        self.model.active = self.model.enabled = False
+        self.assertEqual(self.call(*create)["service_state"], "inactive")
+
     def test_interrupted_restore_refuses_different_expected_identity(self):
         create = ("create", "assistant", "--account", "fixture", "--config", str(self.config), "--expect-identity")
         identity = "cd" * 32
@@ -1085,6 +1140,15 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(interrupted["identity"], identity)
         self.run.reset_mock()
         self.assertEqual(self.call(*create, "ef" * 32, success=False)["code"], "identity_mismatch")
+        self.assertEqual(self.call(*create[:-1], success=False)["code"], "identity_mismatch")
+        config = read_json(self.config)
+        definition = {key: config[key] for key in ("relay_url", "owner", "profile")}
+        definition["prompt"] = "SYNTHETIC-PRIVATE-PROMPT"
+        raw = json.dumps({"protocol": 1, "action": "create", "id": "assistant", "definition": definition}).encode()
+        with (patch.dict(os.environ, SSH_ORIGINAL_COMMAND="buzz-server-desktop-v1"),
+              patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw)))):
+            result = self.call("desktop", "--grant", "assistant=fixture", success=False)
+            self.assertEqual(result["code"], "identity_mismatch")
         self.assertEqual(read_json(manifest), interrupted)
         self.run.assert_not_called()
 

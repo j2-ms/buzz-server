@@ -10,7 +10,7 @@ import unittest
 
 from buzz_server import worker_payload
 from buzz_server.identity import public
-from buzz_server.storage import atomic
+from buzz_server.storage import Store, atomic
 
 
 class TargetFileTests(unittest.TestCase):
@@ -44,8 +44,9 @@ class TargetFileTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         return json.loads(result.stdout) if success else None
 
-    def apply(self, revision=1, identity=None, *, success=True, owner="ab" * 32):
-        return self.invoke("apply", {"identity": identity, "revision": revision, "prompt": "Synthetic private prompt",
+    def apply(self, revision=1, identity=None, *, success=True, owner="ab" * 32, creation="ab" * 16):
+        attempt = {"creation_id": creation} if identity is None else {}
+        return self.invoke("apply", {**attempt, "identity": identity, "revision": revision, "prompt": "Synthetic private prompt",
             "config": {"relay_url": "wss://relay.example.test", "owner": owner,
                        "profile": {"name": "Fixture", "about": "", "avatar": ""},
                        "prompt_file": "/unused/operator/prompt", "harness": {"kind": "goose", "command": "/unused/operator/goose"},
@@ -77,6 +78,41 @@ class TargetFileTests(unittest.TestCase):
         self.invoke("enroll", request, success=False)
         self.invoke("enroll", {**request, "revision": 4})
         self.assertNotIn("owner_auth", json.loads((agent / "definition.json").read_text()))
+
+    def test_ordinary_create_cannot_adopt_staged_move_identity(self):
+        self.invoke("install", raw=self.bundle)
+        agent = Store(self.data / "state").directory("assistant")
+        key = "0" * 63 + "1"
+        atomic(agent / "identity.key", key.encode())
+        atomic(agent / "work/recovery-note.txt", b"synthetic")
+        for _ in range(2):
+            self.apply(success=False)
+            self.assertEqual((agent / "identity.key").read_text(), key)
+            self.assertEqual((agent / "work/recovery-note.txt").read_bytes(), b"synthetic")
+            self.assertFalse((agent / "definition.json").exists())
+            self.assertFalse((agent / "user-prompt.txt").exists())
+            self.assertFalse((agent / ".creation").exists())
+        self.assertEqual(self.apply(identity=public(key))["identity"], public(key))
+        self.apply(success=False)  # A staged definition alone is insufficient too.
+
+    def test_generated_key_retry_requires_original_attempt_and_public_identity(self):
+        self.invoke("install", raw=self.bundle)
+        agent = self.data / "state/agents/assistant"
+        tool = self.data / "state/tools/bin/goose"
+        tool.chmod(0o600)  # Interrupt prepare after key creation, before definition.
+        self.apply(success=False)
+        key = (agent / "identity.key").read_text()
+        self.assertFalse((agent / "definition.json").exists())
+        tool.chmod(0o700)
+        self.apply(creation="cd" * 16, success=False)
+        atomic(agent / "identity.key", b"0" * 63 + b"1")
+        self.apply(success=False)
+        atomic(agent / "identity.key", key.encode())
+        self.assertEqual(self.apply()["identity"], public(key))
+        # A response lost after the definition write is also retryable.
+        self.assertEqual(self.apply()["identity"], public(key))
+        self.apply(creation="cd" * 16, success=False)
+        self.assertEqual((agent / "identity.key").read_text(), key)
 
     def test_restore_public_key_guard_refuses_missing_and_wrong_identity(self):
         self.invoke("install", raw=self.bundle)

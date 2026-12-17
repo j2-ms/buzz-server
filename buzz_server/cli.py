@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import secrets
 import shutil
 import sys
 
@@ -42,6 +43,8 @@ def parser():
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
+    from . import move
+    move.add_commands(commands, Parser)
     desktop = commands.add_parser("desktop", help="Serve one restricted SSH request on stdin with --json")
     desktop.add_argument("--grant", action="append", required=True, metavar="ID=ACCOUNT",
                          help="Allow management of this dedicated binding (repeatable)")
@@ -185,8 +188,12 @@ def create_dedicated(args, bindings, selected, dedicated_guided, expected_identi
         doc = account_lifecycle.load(bindings, args.id)
         if doc["phase"] != "creating":
             raise Error("already_exists", "This ID has managed or retained data. Use configure or choose another ID.")
-        if expected_identity is not None and doc["identity"] != expected_identity:
-            raise Error("identity_mismatch", "The expected public key does not match the interrupted create. Retry with the original inputs.")
+        # A restore cannot be resumed by an ordinary create (including SSH).
+        # Older incomplete records without an attempt ID need explicit proof
+        # of intent whenever the public identity is already known.
+        if doc["identity"] is not None and expected_identity != doc["identity"] and (
+                expected_identity is not None or "creation_id" not in doc):
+            raise Error("identity_mismatch", "Retry the interrupted restore with its original --expect-identity and configuration.")
     else:
         doc = {"version": 1, "id": args.id, "phase": "creating", "identity": expected_identity,
                "revision": 1, "desired": "stopped"}
@@ -195,7 +202,15 @@ def create_dedicated(args, bindings, selected, dedicated_guided, expected_identi
     if kind != doc.get("harness", "goose"):
         raise Error("harness_mismatch", "Retry with the original harness for this dedicated account.")
     lifecycle = account_lifecycle.Lifecycle(store, bound, interactive=not args.json)
-    lifecycle.save(doc)
+    if expected_identity is not None and (doc["identity"] is None or "creation_id" in doc):
+        # Keep an interrupted fresh attempt intact on disk. Only apply() may
+        # commit its conversion to a restore after verifying the target key.
+        doc["identity"] = expected_identity
+        doc.pop("creation_id", None)
+    else:
+        if doc["identity"] is None and "creation_id" not in doc:
+            doc["creation_id"] = secrets.token_hex(16)
+        lifecycle.save(doc)
     return lifecycle.create(doc, args.config, prepared=dedicated_guided, structured=args.json)
 
 
@@ -204,6 +219,9 @@ def execute(args):
         return {"version": __version__}
     if os.getuid() == 0:
         raise Error("root_denied", "Run Buzz Server as an unprivileged service user. For a dedicated account, use the documented, explicitly authorized host-admin procedure.")
+    if args.operation == "move":
+        from . import move
+        return move.execute(args)
     if args.operation == "desktop":
         from .desktop import serve
         return serve(args)
@@ -628,7 +646,7 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if operation != "doctor" or not args.account:
+        if operation != "move" and (operation != "doctor" or not args.account):
             release.before_command(prefix, operation, structured,
                                    sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(),
                                    args.state_dir, args.unit_dir, argv)

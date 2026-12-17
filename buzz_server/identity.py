@@ -15,9 +15,14 @@ def operator_public_key(value):
     """Normalize the two public-key formats accepted by guided creation."""
     if re.fullmatch(r"[0-9a-f]{64}", value):
         return value
+    return decode_key(value, "npub")
+
+
+def decode_key(value, prefix):
+    """Decode a fixed-size Bech32 npub or nsec without reporting the input."""
     alphabet = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
     if (len(value) != 63 or not value.isascii() or value != value.lower() and value != value.upper()
-            or not value.lower().startswith("npub1")):
+            or not value.lower().startswith(prefix + "1")):
         return None
     try:
         words = [alphabet.index(char) for char in value.lower()[5:]]
@@ -25,7 +30,7 @@ def operator_public_key(value):
         return None
     # Bech32 checksum over the expanded HRP and all data/check symbols.
     remainder = 1
-    hrp = [ord(char) for char in "npub"]
+    hrp = [ord(char) for char in prefix]
     for word in [char >> 5 for char in hrp] + [0] + [char & 31 for char in hrp] + words:
         top = remainder >> 25
         remainder = ((remainder & 0x1FFFFFF) << 5) ^ word
