@@ -141,7 +141,16 @@ def observe_gate(stream, outsider, denied):
                 denied.set()
 
 
-def exercise(root, tools, relay, agent, owner, outsider, *, restored=None):
+def exercise(*args, **kwargs):
+    turns = worker(*args, **kwargs)
+    try:
+        next(turns)
+        return next(turns)
+    finally:
+        turns.close()
+
+
+def worker(root, tools, relay, agent, owner, outsider, *, restored=None):
     if restored is None:
         store = Store(root / "state")
         directory = store.directory("trial")
@@ -159,9 +168,11 @@ def exercise(root, tools, relay, agent, owner, outsider, *, restored=None):
         require(doc["desired"] == "running" and definition["relay_url"] == relay.url)
     cmd, env, work = runtime.prepare(store, doc, tools=tools)
     home = Path(env["HOME"])
-    conditions = f"kind=0&created_at<{int(time.time()) + 600}"
-    proof = identity.schnorr_sign(owner[0], profile.owner_digest(agent[1], conditions))
-    tag = ["auth", owner[1], conditions, proof.hex()]
+    tag = doc.get("owner_auth")
+    if tag is None:
+        conditions = f"kind=0&created_at<{int(time.time()) + 600}"
+        proof = identity.schnorr_sign(owner[0], profile.owner_digest(agent[1], conditions))
+        tag = ["auth", owner[1], conditions, proof.hex()]
     result = profile.publish_profile(relay.url, definition["profile"], *agent, owner_tag=tag, principal=owner[1])
     require(result["accepted"])
     metadata, = relay.readback(owner, {"kinds": [0], "authors": [agent[1]]})
@@ -177,6 +188,7 @@ def exercise(root, tools, relay, agent, owner, outsider, *, restored=None):
         threading.Thread(target=observe_gate, args=(bridge.stderr, outsider[1], denied), daemon=True).start()
         require(relay.ready.wait(15) and bridge.poll() is None)
         print("PASS real bridge subscribed to fixture channel", flush=True)
+        yield bridge
         rejected = mention(tools, relay, outsider, agent[1], "Denied fixture control")
         relay.deliver(rejected)
         require(denied.wait(10) and not (home / "turns").exists() and bridge.poll() is None)
@@ -199,7 +211,7 @@ def exercise(root, tools, relay, agent, owner, outsider, *, restored=None):
         for event in events:
             verify(event)
         print("PASS signed owner mention and agent reply in same channel and thread", flush=True)
-        return events
+        yield events
     finally:
         if bridge.poll() is None:
             bridge.terminate()

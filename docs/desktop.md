@@ -90,12 +90,29 @@ operator's own terminal. Connection Test and inventory work without sudo.
   Mobile needs no SSH connection.
 - Use a second restricted key with the same grant. Test and refresh on the
   second Desktop. Compare the public identity and revision with
-  `buzz-server show assistant`. Configure replaces the complete profile,
+  `buzz-server show assistant`. Use **Edit profile** to read and change
+  the display name, description or avatar without supplying a prompt.
+  Compare with `buzz-server profile show assistant` at the operator terminal.
+  The CLI equivalent is `buzz-server profile set assistant --file PROFILE.json`.
+  Use an operator-private JSON file containing only `name`, `about` and
+  `avatar`. If a profile edit is interrupted, retry with the same values in
+  the operator terminal or use **Configure** to replace the whole configuration.
+  Check the result and start the worker explicitly if needed.
+  These operations use dedicated-account authorization. The public fields
+  represent the configured profile. The worker publishes it on startup.
+  **Configure** replaces the complete profile,
   principal, relay and configured prompt. The form starts empty because
   private prompts are never sent back. Keep the previous policy or explicitly
   select another. An approved operator prompt snapshot still takes precedence.
   A running worker restarts. Verify the profile in Buzz and send a fresh
   mention. Concurrent edits from stale revisions are refused.
+- Under **Provider and worker**, upgrade the worker before managing
+  **Prompt revisions**. Approve a new snapshot to override the configured
+  prompt. Restore the previous snapshot or choose **Use configured prompt**
+  to stop overriding it. Neither source is sent back to Desktop. An edit
+  from another client invalidates the selection. Refresh and review the
+  current state before trying again. Keep a trusted copy of the prompt
+  outside Desktop, especially for recovery after a lost connection.
 - Stop and confirm the inactive service from the CLI. Verify no new replies.
   Restart from the CLI, refresh from Desktop and check a new reply. To
   retire the fixture choose **Remove**, then **Confirm**. The system unit
@@ -116,3 +133,14 @@ loopback sshd to exercise host verification, key rejection, missing CLI and
 the non-mutating probe. `tests/test_account_cli.py` uses a synthetic system
 manager and verifies CLI and Desktop lifecycle calls share state. Neither
 proves a Mobile reply or native Desktop deployment.
+
+The disposable [two-client test](../scripts/acceptance_owner.py) mounts the
+plugin in the pinned Desktop test environment. A private test transport
+passes each request to the CLI against a synthetic dedicated manager.
+The fixture runs the pinned bridge with that identity and configuration.
+It delivers the owner mention after the first page closes and passes the
+signed events directly to the [Mobile widget test](../tests/mobile_readback.dart).
+The second page stops the bridge, observes a CLI restart, edits the public
+profile and exercises configuration, prompt and removal controls.
+The service manager, provider, ACP child and relay are synthetic.
+SSH and private systemd lifecycles run as separate checks.
