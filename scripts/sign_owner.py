@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 import warnings
@@ -121,6 +122,22 @@ def sign(request, expires):
 EXISTS = "The output file already exists. Choose a new private output path."
 
 
+def check_output(path):
+    # O_EXCL in save_grant remains authoritative after these early checks.
+    if os.path.lexists(path):
+        raise SystemExit(EXISTS)
+    try:
+        mode = Path(path).parent.stat().st_mode
+    except PermissionError:
+        raise SystemExit("Permission denied accessing the output directory. Choose a private directory you control.") from None
+    except (FileNotFoundError, NotADirectoryError):
+        raise SystemExit("The output directory does not exist. Choose an existing private directory.") from None
+    except OSError:
+        raise SystemExit("Cannot inspect the output directory. Check the destination filesystem.") from None
+    if not stat.S_ISDIR(mode):
+        raise SystemExit("The output parent is not a directory. Check the destination path.")
+
+
 def save_grant(path, tag):
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -151,11 +168,7 @@ def main():
     if not all(stream.isatty() for stream in (sys.stdin, sys.stderr, sys.stdout)):
         raise SystemExit("The signer needs an interactive local terminal with no redirection.")
     request, expires = read_request(args.request)
-    # O_EXCL in save_grant remains authoritative after these early checks.
-    if os.path.lexists(args.output):
-        raise SystemExit(EXISTS)
-    if not Path(args.output).parent.is_dir():
-        raise SystemExit("Choose an existing accessible output directory.")
+    check_output(args.output)
     print(NOTICE)
     print("Other clients may trust older profiles even after the cutoff. The agent controls event timestamps.")
     print("Agent:", request["identity"])

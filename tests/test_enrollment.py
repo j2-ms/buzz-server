@@ -12,7 +12,7 @@ from buzz_server.enrollment import read_tag, signing_request
 from buzz_server.errors import Error
 from buzz_server.identity import ORDER, public, schnorr_sign, schnorr_verify
 from buzz_server.profile import owner_digest, publish_profile, verify_owner_tag
-from scripts.sign_owner import checked_request, main, owner_secret, read_request, save_grant, sign
+from scripts.sign_owner import check_output, checked_request, main, owner_secret, read_request, save_grant, sign
 
 
 OWNER = "0" * 63 + "1"
@@ -170,6 +170,24 @@ class EnrollmentTests(unittest.TestCase):
             with patch("os.getuid", return_value=1000), self.assertRaisesRegex(SystemExit, "interactive"):
                 main()
             secret.assert_not_called()
+
+    def test_output_preflight_reports_directory_errors_before_secret_prompt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp) / "parent"
+            dest = parent / "grant"
+            with self.assertRaisesRegex(SystemExit, "directory does not exist"):
+                check_output(dest)
+            parent.write_bytes(b"file")
+            with self.assertRaisesRegex(SystemExit, "not a directory"):
+                check_output(dest)
+            with (patch("sys.argv", ["sign_owner.py", "request", str(dest)]),
+                  patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True),
+                  patch("sys.stderr.isatty", return_value=True), patch("scripts.sign_owner.read_request", return_value=({}, 1)),
+                  patch.object(Path, "stat", side_effect=PermissionError(OWNER_NSEC)),
+                  patch("getpass.getpass") as secret, self.assertRaisesRegex(SystemExit, "Permission denied accessing") as failure):
+                main()
+            secret.assert_not_called()
+            self.assertNotIn(OWNER_NSEC, str(failure.exception))
 
     def test_grant_output_errors_do_not_overwrite_or_disclose_data(self):
         with tempfile.TemporaryDirectory() as temp:
