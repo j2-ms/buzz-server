@@ -71,8 +71,11 @@ def block(model, body):
         model.received = True
         if not model.signed:
             return text
-        require(TOOL in tools and re.fullmatch("[0-9a-f]{64}", model.parent))
-        require(any(model.parent in json.dumps(msg["content"]) for msg in body["messages"] if msg["role"] == "user"))
+        parent_present = any(model.parent in json.dumps(msg["content"]) for msg in body["messages"]
+                             if msg["role"] == "user")
+        print(f"Claude reply advertised={TOOL in tools}, search={'ToolSearch' in tools}, "
+              f"parent present={parent_present}", flush=True)
+        require(TOOL in tools and re.fullmatch("[0-9a-f]{64}", model.parent) and parent_present)
         model.tool_sent = True
         return {"type": "tool_use", "id": CALL, "name": TOOL,
                 "input": {"parent": model.parent, "content": REPLY}}
@@ -179,6 +182,8 @@ def prepare(root, tools, args, relay, agent, owner, model):
     env.update(PATH=f"{tools}:{args.node.parent}:{bins}:/usr/bin:/bin", RUST_LOG="buzz_acp=info,pool::prompt=info",
                ANTHROPIC_BASE_URL=f"http://127.0.0.1:{model.server_port}", ANTHROPIC_AUTH_TOKEN=model.credential)
     if model.signed:
+        # The synthetic gateway implements tool use but not deferred tool search.
+        env["ENABLE_TOOL_SEARCH"] = "false"
         # Exercise native user-scope setup with synthetic login settings.
         setup = {k: v for k, v in env.items() if k != "BUZZ_PRIVATE_KEY"}
         subprocess.run([cli, "mcp", "add", "--scope", "user", "buzz_thread", "--", "/usr/bin/python3", "-I",
