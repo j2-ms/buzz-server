@@ -61,16 +61,22 @@ with the one independently recorded when the agent was created. Never
 approve an unexpected key or a broader scope.
 
 An optional offline signer is in this repository for trusted Linux owner
-devices with Python 3.12+ and OpenSSL. Use a trusted checkout on the
-owner's device, outside the agent host. In a private local terminal, run
+devices with Python 3.12+ and OpenSSL. Use a trusted checkout or extracted
+source archive on the owner's device, outside the agent host. For an
+`nsec1…` key use v0.8.1 or later. Updating the server CLI does not replace
+the signing script on your device. You can reuse an unexpired request if
+both public keys and the scope still match.
+
+From the source directory in a private local terminal, run
 
 ```sh
 /usr/bin/python3 -IB scripts/sign_owner.py request.json grant.json
 ```
 
 Review the keys and UTC cutoff. The signer recomputes the digest locally
-and asks for confirmation before reading the owner's 64-hex secret without
-echo. It checks that the secret matches the owner. Keep the secret off
+and asks for confirmation before reading the owner's `nsec1…` key or
+64-character hexadecimal secret without echo. It checks the Bech32 checksum
+for an nsec and verifies that the key matches the owner. Keep the secret off
 the agent host and out of prompts to agents, shell arguments and logs.
 Use another signer if the key must remain in a hardware or application
 keystore. Transfer **only** the resulting signed tag file to the operator
