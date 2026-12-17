@@ -1,0 +1,192 @@
+#!/usr/bin/python3
+"""One text-only Codex turn, inside the isolated acceptance_harnesses runner.
+
+A signed owner mention traverses buzz-acp -> codex-acp -> Codex app-server
+-> loopback Responses API. No credentials, tools, login or provider traffic.
+Text alone does not post to Buzz. Signed reply readback is a separate trial.
+"""
+import argparse
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import acceptance_harnesses
+from acceptance_reply import TrialRelay, mention, require, stage
+from buzz_server import identity, runtime
+from buzz_server.storage import Store, atomic
+
+
+class Responses(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        model = self.server
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            require(0 < length <= 8 * 1024 * 1024)
+            body = json.loads(self.rfile.read(length))
+            require(self.path == "/v1/responses" and not self.headers.get("Authorization"))
+            require(body.get("stream") is True and body.get("model") == "gpt-5.5")
+            require(any(model.token in json.dumps(item) for item in body["input"] if item.get("role") == "user"))
+        except (LookupError, ValueError, TypeError, AttributeError):
+            model.rejected.set()
+            self.send_error(400)
+            return
+        model.requests += 1
+        # Match the pinned Codex Responses fixture. No function calls.
+        # https://github.com/openai/codex/blob/rust-v0.160.1/codex-rs/core/tests/common/responses.rs
+        events = [
+            {"type": "response.created", "response": {"id": "resp_fixture"}},
+            {"type": "response.output_item.done",
+             "item": {"type": "message", "role": "assistant", "id": "msg_fixture",
+                      "content": [{"type": "output_text", "text": "Disposable text response."}]}},
+            {"type": "response.completed", "response": {"id": "resp_fixture",
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}},
+        ]
+        data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class Model(ThreadingHTTPServer):
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), Responses)
+        self.token = secrets.token_hex(16)
+        self.requests = 0
+        self.rejected = threading.Event()
+
+    def handle_error(self, *_):
+        self.rejected.set()
+
+
+@contextmanager
+def serving(server):
+    with server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def prepare(root, tools, packages, node, relay, agent, owner, model):
+    bins = packages / "node_modules/.bin"
+    store = Store(root / "state")
+    directory = store.directory("trial")
+    atomic(directory / "identity.key", agent[0].encode())
+    atomic(directory / "user-prompt.txt", b"Disposable text-only trial. Do not use tools.")
+    definition = {"relay_url": relay.url, "owner": owner[1], "prompt_file": str(directory / "user-prompt.txt"),
+                  "profile": {"name": "Fixture agent", "avatar": "", "about": ""},
+                  "provider": {"kind": "codex-managed"},
+                  "harness": {"kind": "codex", "command": runtime.ADAPTERS["codex"]}}
+    # Redirect the fixed entry points to the exact packages checked by
+    # acceptance_harnesses.verify. No host tools or settings are selected.
+    with (patch.dict(runtime.ADAPTERS, {"codex": str(bins / "codex-acp")}),
+          patch.dict(runtime.LOGIN, {"codex": (str(bins / "codex"),)}),
+          patch.object(runtime, "check_system_tool")):
+        cmd, env, work = runtime.prepare(store, {"id": "trial", "identity": agent[1], "config": definition}, tools=tools)
+    env["PATH"] = f"{tools}:{node.parent}:{bins}:/usr/bin:/bin"
+    env["RUST_LOG"] = "buzz_acp=info,pool::prompt=info"
+    settings = f"""model = "gpt-5.5"
+model_provider = "fixture"
+check_for_update_on_startup = false
+[model_providers.fixture]
+name = "Disposable"
+base_url = "http://127.0.0.1:{model.server_port}/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+request_max_retries = 0
+stream_max_retries = 0
+"""
+    atomic(Path(env["CODEX_HOME"]) / "config.toml", settings.encode())
+    return cmd, env, work
+
+
+def watch(stream, finished, flags):
+    # Keep only fixed outcomes. Do not expose any subprocess data on failure.
+    categories = (b"session_prompt error", b"authentication required", b"session/new",
+                  b"agent failed to spawn", b"invalid params", b"connection refused", b"no such file")
+    with stream:
+        while line := stream.readline(8192):
+            for label in categories:
+                if label in line.lower():
+                    flags.add(label.decode())
+            if b"turn complete for " in line and b": end_turn" in line:
+                flags.add("end_turn")
+                finished.set()
+    finished.set()
+
+
+def trial(root, args):
+    tools = root / "tools"
+    stage(args.tools, tools)
+    (tools / "goose").unlink()
+    agent, owner, outsider = identity.generate(), identity.generate(), identity.generate()
+    with serving(TrialRelay(root, agent[1], owner[1], outsider[1])) as relay, serving(Model()) as model:
+        cmd, env, work = prepare(root, tools, args.stage.resolve(), args.node, relay, agent, owner, model)
+        print("PASS verified tools, isolated Codex home and loopback model", flush=True)
+        bridge = subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        finished = threading.Event()
+        flags = set()
+        monitor = threading.Thread(target=watch, args=(bridge.stderr, finished, flags), daemon=True)
+        monitor.start()
+        try:
+            require(relay.ready.wait(15) and bridge.poll() is None)
+            event = mention(tools, relay, owner, agent[1], "Disposable text-only trial " + model.token)
+            relay.deliver(event)
+            print("PASS verified and delivered a signed owner mention", flush=True)
+            require(finished.wait(40) and "end_turn" in flags and bridge.poll() is None)
+            require(model.requests == 1 and not model.rejected.is_set())
+            print("PASS pinned Codex received one synthetic turn and returned end_turn via buzz-acp", flush=True)
+        finally:
+            if bridge.poll() is None:
+                bridge.terminate()
+                try:
+                    bridge.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    bridge.kill()
+                    bridge.wait(timeout=5)
+            monitor.join(timeout=2)
+            print(f"Codex requests={model.requests}, rejected={model.rejected.is_set()}, "
+                  f"observations={','.join(sorted(flags)) or 'none'}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--disposable", required=True, action="store_true")
+    parser.add_argument("--stage", required=True, type=Path)
+    parser.add_argument("--tools", required=True, type=Path)
+    parser.add_argument("--node", required=True, type=Path)
+    args = parser.parse_args()
+    if os.getuid() == 0 or {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise SystemExit("Run as the disposable unprivileged user with PrivateNetwork=yes.")
+    os.umask(0o077)
+    require(args.stage.stat().st_uid == os.getuid() and not args.stage.stat().st_mode & 0o077)
+    acceptance_harnesses.verify(args.stage)
+    with tempfile.TemporaryDirectory(prefix="buzz-codex-") as scratch:
+        trial(Path(scratch), args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        sys.exit(f"FAIL isolated Codex turn ({type(error).__name__}).")
