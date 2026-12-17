@@ -401,3 +401,25 @@ after deletion. For separate end-to-end evidence follow the
 proof, elapsed downtime, signed reply readback and a failed cutover followed
 by verified destination retirement and source recovery. Offline checks
 cannot verify Desktop startup, sudo, a real system manager or signed replies.
+
+### End-to-end move fixture
+
+On a disposable unprivileged Linux runner with verified Buzz binaries in
+DIR, run `timeout 120s /usr/bin/python3 -IB scripts/acceptance_move.py --disposable --tools DIR`.
+The fixture exercises both a cancellation after source shutdown and a
+successful cutover. It uses real registry and target file operations and
+a dedicated restore with the expected identity. A release request before
+deletion must fail. After verified removal in the synthetic manager, only
+the matching receipt restores the original registry. The success path checks
+the profile, prompt, principal, missing Goose secret and selected work file.
+It runs the real Buzz bridge, signs a synthetic owner grant, rejects an
+unrelated member and verifies a signed threaded reply from the original key.
+
+The [Ubuntu fixture run](https://github.com/j2-ms/buzz-server/actions/runs/50115141714/job/154522179033)
+measured 0.3 seconds through cancelled setup and rollback and 1.0 second
+through signed readback. These are fixture timings. The later adapter check
+in that run failed independently. The fixture simulates physical source
+exclusion, account and systemd authority, operator transfer and fresh
+authorization. An actual move must include those in its downtime. No
+physical exclusion, vendor sign-in or migration of modern keyring-backed
+identities was demonstrated by this test.
