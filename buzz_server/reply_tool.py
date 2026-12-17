@@ -98,7 +98,8 @@ def send(store, ident, binary, args):
     run([str(binary), "--relay", c["relay_url"], "messages", "send",
         "--channel", channel, "--reply-to", parent, "--content", "-"],
         input=content.encode(), env={"HOME": str(directory / "home"), "PATH": "/usr/bin:/bin",
-                                     "LANG": "C.UTF-8", "BUZZ_PRIVATE_KEY": key}, timeout=20, check=True,
+                                     "LANG": "C.UTF-8", "BUZZ_PRIVATE_KEY": key, **profile.full_auth_env(doc)},
+        timeout=20, check=True,
         stdout=DEVNULL, stderr=DEVNULL)
 
 

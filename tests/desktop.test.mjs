@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 
 // Load the exact self-contained Buzz module without a bundler or package.json.
 const source = readFileSync(new URL("../desktop/plugin.js", import.meta.url));
-const { apply, exchange } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { apply, exchange, signFull } = await import("data:text/javascript;base64," + source.toString("base64"));
 
 test("registers a Desktop page with a fixed OpenSSH program", () => {
   const manifest = JSON.parse(readFileSync(new URL("../desktop/manifest.json", import.meta.url)));
@@ -46,6 +46,33 @@ test("separates host trust, access, incompatible version and connectivity", asyn
   ]) await assert.rejects(exchange(host(code, message), "fixture", "probe"), expected);
   for (const alias of ["-oBadOption", "host;id", "host user", "user@host", "fixture\n"])
     await assert.rejects(exchange(null, alias, "probe"), /alias/);
+});
+
+test("native signing validates the displayed binding and refuses canceled or unexpected proofs", async () => {
+  const agent = { identity: "ab".repeat(32) };
+  const owner = "cd".repeat(32);
+  const request = { identity: agent.identity, owner, conditions: "" };
+  const proof = ["auth", owner, "", "ef".repeat(64)];
+  const controller = new AbortController();
+  const sign = (host, data = request) => signFull(host, agent, data, controller.signal);
+  let calls = 0;
+  const signer = { async prepareRemoteAgentAuthorization(key, signal) {
+    calls++;
+    assert.equal(key, agent.identity);
+    assert.equal(signal, controller.signal);
+    return proof;
+  } };
+  for (const bad of [{ identity: owner }, { owner: agent.identity }, { owner: "invalid" }, { conditions: "kind=0" }])
+    await assert.rejects(sign(signer, { ...request, ...bad }), /Unexpected/);
+  assert.equal(calls, 0);
+  await assert.rejects(sign({}), /Profile-only/);
+  assert.deepEqual(await sign(signer), proof);
+  for (const tag of [null, ["auth", agent.identity, "", proof[3]], ["auth", owner, "kind=0", proof[3]],
+                     ["auth", owner, "", "bad"], [...proof, "extra"]])
+    await assert.rejects(sign({ async prepareRemoteAgentAuthorization() { return tag; } }), /No grant was sent/);
+  await assert.rejects(sign({ async prepareRemoteAgentAuthorization() { throw Error("SYNTHETIC-PRIVATE"); } }),
+    err => !err.message.includes("SYNTHETIC-PRIVATE") && err.message.includes("canceled"));
+  await assert.rejects(sign({ async prepareRemoteAgentAuthorization() { controller.abort(); return proof; } }), /canceled/);
 });
 
 test("definition is sent only on stdin", async () => {

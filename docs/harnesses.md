@@ -92,9 +92,11 @@ completion message alone does not prove delivery.
 
 The tool supports kind-9 messages with one channel tag. It accepts the
 principal, configured allowed senders, or a verified same-owner agent with
-a permanent or unexpired temporary kind-0 grant. For allowlisted senders and `anyone`,
-the tool queries signed kind-39000 channel metadata. Direct messages and
-unresolved channels require the principal or a verified same-owner agent.
+a valid [ownership grant](enrollment.md). The profile may carry full
+ownership or a permanent or unexpired profile-only grant. For allowlisted
+senders and `anyone`, the tool queries signed kind-39000 channel metadata.
+Direct messages and unresolved channels require the principal or a verified
+same-owner agent.
 The tool cannot prove an allowed message is the most
 recent one. Its authorization covers **any matching parent** the agent can
 read. The existing harness can have other tools and retains the service

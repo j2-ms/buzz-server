@@ -79,13 +79,18 @@ operator's own terminal. Connection Test and inventory work without sudo.
 - Choose **Refresh agents** to read the current host inventory. Create an
   agent for an available grant, choose its profile and prompt and supply
   the principal's public key and relay. Creation leaves it stopped.
-  [Owner signing](enrollment.md) is optional. With v0.8.2, grants default
-  to permanent. For a temporary grant choose a local cutoff, click
-  **Request temporary grant** and check the UTC time. Verify both keys,
-  lifetime and relay implications on the owner's device. Paste only the
-  signed JSON tag. Refresh to see local grant status. While stopped,
-  **Provider and worker → Clear owner grant** removes it from future
-  profiles on this host. Clearing cannot revoke copies. Restart to publish.
+  [Owner signing](enrollment.md) is optional. On a supported host,
+  **Full ownership** is the default choice. Desktop signs only after you
+  review both keys and confirm. This grants permanent authority to direct
+  your Buzz coding agents, including on other machines. For a signed
+  profile with an optional cutoff, choose **Profile-only** and use the
+  [offline signer](enrollment.md#profile-only-ownership).
+- To switch scope, stop the existing agent and return to **Owner signing**.
+  Install the replacement and start the same agent to publish its profile.
+  Refresh to check the local scope and lifetime. Upgrade older dedicated
+  workers under **Provider and worker** before using full ownership.
+  **Clear owner grant** removes the local grant while stopped. Neither
+  switching nor clearing can revoke a previously signed grant.
 - In a trusted interactive operator terminal run
   `buzz-server inference configure assistant` and complete provider setup.
   Follow [relay admission and first reply](quickstart.md#first-reply).

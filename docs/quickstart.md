@@ -18,11 +18,11 @@ without owner attestation (NIP-OA). Ask the relay operator if you don't know the
 admission policy. An open relay can accept the key directly. On a managed relay,
 ask the operator whether they can explicitly admit the generated key under the
 existing policy. Read the [relay access implications](enrollment.md#before-signing)
-before signing any grant. The worker only attaches it to profiles, so
-it cannot satisfy a relay requiring a grant for admission or every message.
-Do not change relay policy just to run the
-quickstart. Use `wss://`; plain `ws://` is only allowed for literal loopback
-addresses.
+before signing either grant. The worker uses a profile-only grant just for
+the public profile. With full ownership it also supplies the grant to the
+Buzz bridge. Profile publication and other requests may still require
+separate admission. Do not change relay policy just to run the quickstart.
+Use `wss://` or, for literal loopback addresses only, `ws://`.
 
 On a machine where you already use Buzz as the intended operator, run
 `buzz users get` with that identity against the same relay. Copy `pubkey` from
@@ -60,8 +60,10 @@ sudo when requested. The dedicated agent receives neither the management CLI
 nor a sudo grant. To supply an explicit Goose path for the same-account route
 or automate creation, see the [configuration-file method](#configuration-file-method).
 
-The operator public key selects a sender policy. To make ownership visible
-in Buzz, optionally [sign a profile grant](enrollment.md) before first start.
+The operator public key selects a sender policy. To show **Managed by**
+in Buzz, optionally [sign an ownership grant](enrollment.md) before first
+start. Full ownership also authorizes the agent to direct your Buzz coding
+agents. Choose profile-only if you just want the signed profile.
 
 ### Configure Goose
 
@@ -124,9 +126,9 @@ buzz-admin add-member --pubkey "$AGENT_PUBKEY" --role member
 ```
 
 This command admits the key without joining default channels. Invite claims
-and some other administrator add paths may auto-join channels. Signing a
-profile grant (NIP-OA) does not join channels or register a relay member.
-It may allow virtual membership on NIP-AA relays.
+and some other administrator add paths may auto-join channels. Signing
+either ownership grant does not join channels or register a relay member.
+Both can allow virtual membership on NIP-AA relays.
 
 Start from the Linux operator login. You can do this before choosing a channel:
 

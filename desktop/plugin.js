@@ -31,6 +31,8 @@ function decode(code, stdout, stderr, action) {
     if (error === "desktop_stale") throw Error("Another client changed the agent. Refresh first.");
     if (error === "prerequisite_missing")
       throw Error("Ask the host operator to check the selected harness and ACP adapter in docs/harnesses.md.");
+    if (error === "stop_required") throw Error("Stop and refresh the agent before changing ownership.");
+    if (error === "owner_scope") throw Error("Grant scope mismatch. Request a new signature for the selected option.");
     if (error === "invalid_attestation") throw Error("Check both keys, the signature and the requested lifetime. Temporary grants must still be current.");
     if (error === "worker_upgrade_required") throw Error("Upgrade this agent’s worker before using this feature.");
     if (error === "desktop_request") throw Error("Check the form and plugin version.");
@@ -82,6 +84,36 @@ export async function exchange(host, alias, action, fields = {}) {
   }
 }
 
+function checkRequest(agent, result, full) {
+  if (!result || result.identity !== agent.identity || !/^[0-9a-f]{64}$/.test(agent.identity) ||
+      typeof result.owner !== "string" || !/^[0-9a-f]{64}$/.test(result.owner) || result.owner === agent.identity ||
+      typeof result.conditions !== "string" ||
+      (full ? result.conditions !== "" : !/^kind=0(&created_at<[1-9][0-9]{0,9})?$/.test(result.conditions)))
+    throw Error("Unexpected agent key, owner or scope. Refresh and check both public keys.");
+}
+
+// A page may request only the native, fixed NIP-OA signature for the displayed key.
+// Never sign a host-supplied digest or pass a mismatched proof back to the host.
+export async function signFull(host, agent, result, signal) {
+  checkRequest(agent, result, true);
+  if (typeof host.prepareRemoteAgentAuthorization !== "function")
+    throw Error("This Desktop cannot sign full grants. Update Desktop or use Profile-only.");
+  let tag;
+  try {
+    signal.throwIfAborted();
+    tag = await host.prepareRemoteAgentAuthorization(agent.identity, signal);
+    signal.throwIfAborted();
+  } catch {
+    throw Error("Desktop signing was canceled or failed. Check your signed-in identity. No grant was sent.");
+  }
+  if (!Array.isArray(tag) || tag.length !== 4 || tag[0] !== "auth" || tag[2] !== "" ||
+      typeof tag[3] !== "string" || !/^[0-9a-f]{128}$/.test(tag[3]))
+    throw Error("Desktop returned an invalid full ownership proof. No grant was sent.");
+  if (tag[1] !== result.owner)
+    throw Error("The signed-in identity differs from this agent’s owner. No grant was sent.");
+  return tag;
+}
+
 export function apply(ctx) {
   const { createElement: h, useState } = ctx.react;
   const row = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 };
@@ -102,6 +134,10 @@ export function apply(ctx) {
     const [profile, setProfile] = useState(null);
     const [confirmation, confirm] = useState(null);
     const [grant, setGrant] = useState(null);
+    const signing = ctx.react.useRef(null);
+    ctx.react.useEffect(() => () => signing.current?.abort(), []);
+    const canSign = agent => agent.configuration.full_ownership_supported === true &&
+      typeof ctx.host.prepareRemoteAgentAuthorization === "function";
     const button = (name, click, disabled = false) => h("button", {
       type: "button", style: { ...field, cursor: "pointer" }, disabled: busy || disabled, onClick: click,
     }, name);
@@ -127,8 +163,22 @@ export function apply(ctx) {
       setNotice("Connected to Buzz Server " + info.version + ". Agent and provider readiness remain unverified.");
     });
     function ref({ id, identity, revision }) { return { id, identity, revision }; }
-    function act(action, agent, fields = {}) {
+    function act(action, agent, fields = {}, consent = null) {
       return run(async () => {
+        if (action === "owner-enroll" && consent) {
+          const controller = new AbortController();
+          signing.current = controller;
+          setGrant(null);
+          try {
+            const current = await send("owner-request", { ...ref(agent), full: true });
+            checkRequest(agent, current, true);
+            if (current.owner !== consent.owner) throw Error("The owner changed. Refresh and check both keys.");
+            const tag = await signFull(ctx.host, agent, current, controller.signal);
+            fields = { full: true, tag };
+          } finally {
+            signing.current = null;
+          }
+        }
         if (action.startsWith("prompt-")) {
           const { prompt_revision, previous_prompt_revision } = agent.deployment;
           fields = { ...fields, prompt_revision, previous_prompt_revision };
@@ -140,11 +190,14 @@ export function apply(ctx) {
           return;
         }
         if (action === "owner-request") {
-          setGrant({ agent, result }); setNotice("Check the request on the signing device."); return;
+          checkRequest(agent, result, fields.full === true);
+          setGrant({ agent, result }); setNotice("Verify the agent and owner public keys before signing."); return;
         }
         setEdit(null); setProfile(null); confirm(null); setGrant(null);
         await refresh();
         setNotice(action === "create" ? "Created and stopped. Complete provider setup in an operator terminal." :
+          action === "owner-enroll" ? "Ownership installed. Start the agent to publish its profile." :
+          action === "owner-clear" ? "Grant cleared locally. Start the agent to publish. Copies remain usable." :
           action === "delete" ? "Removed from management. Private state and history were retained." :
           "Host confirmed " + action + " for " + agent.id + ".");
       });
@@ -226,8 +279,8 @@ export function apply(ctx) {
       if (!grant) return null;
       const cutoff = grant.expires && new Date(grant.expires * 1000).toISOString();
       return h("p", null, {
-        permanent: "Permanent owner grant installed locally.",
-        temporary: "Temporary owner grant until " + cutoff,
+        permanent: grant.scope === "full" ? "Full ownership · permanent" : "Profile-only ownership · permanent",
+        temporary: "Profile-only ownership until " + cutoff,
         expired: "Owner grant expired at " + cutoff + ". New profiles omit it.",
         legacy: "Earlier temporary grant. Cutoff unknown. Sign again for permanent ownership.",
         upgrade_required: "Upgrade the worker before the existing grant expires to avoid startup failure.",
@@ -236,9 +289,30 @@ export function apply(ctx) {
       }[grant.state]);
     }
     function ownership({ agent, result }) {
+      if (result.conditions === "") {
+        return h("form", { style: card, key: agent.identity + result.owner, onSubmit: event => {
+          event.preventDefault();
+          if (new FormData(event.currentTarget).get("trust") === "yes")
+            act("owner-enroll", agent, {}, result);
+        } },
+        h("strong", null, "Full ownership · all event kinds · no expiry"),
+        h("code", { style: { overflowWrap: "anywhere" } }, "Agent on " + alias + " · " + agent.identity),
+        h("code", { style: { overflowWrap: "anywhere" } }, "Owner · " + result.owner),
+        h("p", null, "This publicly links the keys. Anyone controlling the agent key can use this grant indefinitely to direct your Buzz coding agents to run commands and may gain read and write access on your NIP-AA relays. Clearing or switching cannot revoke copies."),
+        h("label", null, h("input", { name: "trust", type: "checkbox", value: "yes", required: true, disabled: busy }),
+          " I checked both keys and trust this host and agent with full ownership."),
+        h("div", { style: row },
+          h("button", { type: "submit", style: field, disabled: busy }, "Sign and install full ownership"),
+          button("Profile-only", () => act("owner-request", agent)),
+          button("Cancel", () => setGrant(null))));
+      }
       const permanent = result.conditions === "kind=0";
       const deadline = Number(result.conditions.split("<")[1]);
       return h("div", { style: card },
+      h("strong", null, "Profile-only ownership"),
+      canSign(agent) ? button("Full ownership", () => act("owner-request", agent, { full: true })) :
+        h("p", null, "Full ownership requires a compatible Desktop, CLI and worker. Upgrade them to sign in Desktop."),
+      h("p", null, "Sign the request on your own device. Switching to profile-only cannot revoke an earlier full grant."),
       target.owner_lifetime && h("form", { style: row, onSubmit: event => {
         event.preventDefault();
         const expires = Math.floor(Date.parse(new FormData(event.currentTarget).get("cutoff")) / 1000);
@@ -275,6 +349,7 @@ export function apply(ctx) {
       h("div", null, Object.entries(agent.diagnostics).map(([k,v]) => k + " " + v.outcome +
         (v.stale ? " (historical)" : "")).join(" · ")),
       grantStatus(agent.configuration.owner_grant),
+      agent.desired !== "stopped" && h("small", null, "Stop this agent to change ownership. Start it again to publish the new profile."),
       agent.configuration.profile_change_pending && h("p", { role: "alert" },
         "Interrupted profile change. Retry the same profile at the operator terminal with buzz-server profile set " +
         agent.id + " --file PROFILE.json or use Configure to replace the complete configuration. Start again when ready."),
@@ -282,7 +357,7 @@ export function apply(ctx) {
         button("Stop", () => act("stop", agent)),
         button("Edit profile", () => act("profile-show", agent), !!agent.configuration.profile_change_pending),
         button("Configure", () => { setProfile(null); setEdit(agent); }),
-        button("Owner signing", () => act("owner-request", agent), agent.desired !== "stopped"),
+        button("Owner signing", () => act("owner-request", agent, canSign(agent) ? { full: true } : {}), agent.desired !== "stopped"),
         button("Remove", () => confirm({ agent, action: "delete" }))),
       profile?.agent === agent && profileEditor(agent),
       promptControls(agent),

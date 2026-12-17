@@ -38,6 +38,19 @@ class ThreadReplyTests(unittest.TestCase):
     def send(self, **changes):
         reply_tool.send(self.store, "bot", self.binary, {"parent": self.event["id"], "content": "Synthetic", **changes})
 
+    def test_only_full_grants_reach_the_reply_cli(self):
+        for scope in ("", "kind=0"):
+            sig = identity.schnorr_sign(self.owner[0], profile.owner_digest(self.agent[1], scope)).hex()
+            tag = ["auth", self.owner[1], scope, sig]
+            self.store.save({**self.doc, "owner_auth": tag})
+            self.send()
+            args, options = self.run_cli.call_args
+            self.assertNotIn(sig, str(args))
+            if scope == "":
+                self.assertEqual(json.loads(options["env"]["BUZZ_AUTH_TAG"]), tag)
+            else:
+                self.assertNotIn("BUZZ_AUTH_TAG", options["env"])
+
     def test_fixed_command_and_private_input(self):
         data = "--relay wss://other.example.test\n$(echo test)"
         self.send(content=data)
@@ -92,6 +105,25 @@ class ThreadReplyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.send(parent=message["id"])
         self.run_cli.assert_not_called()
+
+    def test_full_grant_peer_requires_the_configured_owner(self):
+        from buzz_server.errors import Error
+        peer = identity.generate()
+        event = self.message(peer)
+        for signer in (identity.generate(), self.owner):
+            with self.subTest(same_owner=signer == self.owner):
+                signature = identity.schnorr_sign(signer[0], profile.owner_digest(peer[1], "")).hex()
+                tag = ["auth", signer[1], "", signature]
+                metadata = profile.signed_event(*peer, 0, '{"is_agent":true}', [tag], 1742000001)
+                self.post.side_effect = [[event], [metadata]]
+                if signer == self.owner:
+                    self.send(parent=event["id"])
+                    self.run_cli.assert_called_once()
+                else:
+                    with self.assertRaises(Error) as failure:
+                        self.send(parent=event["id"])
+                    self.assertEqual(failure.exception.code, "invalid_attestation")
+                    self.run_cli.assert_not_called()
 
     def test_same_owner_grant_must_still_be_current(self):
         from buzz_server.errors import Error
