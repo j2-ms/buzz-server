@@ -5,6 +5,7 @@ of block/buzz-app v1.0.19 (8cdfc8845a26a85c3102eb344cb87846cfd70957).
 Install its frozen dependencies with scripts disabled before running this test.
 """
 import argparse
+from hashlib import sha256
 import io
 import json
 import os
@@ -20,7 +21,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from buzz_server.identity import generate, schnorr_sign
-from buzz_server.profile import owner_digest, publish_profile, signed_event
+from buzz_server.profile import publish_profile, signed_event
 from buzz_server.storage import Store, atomic, read_json, write_json
 sys.path.insert(0, str(ROOT / "scripts"))
 from acceptance_reply import TrialRelay, mention, require, stage, worker
@@ -30,7 +31,10 @@ from test_cli import CliTests, FakeSystemd
 
 
 def proof(agent, owner, conditions):
-    signature = schnorr_sign(owner[0], owner_digest(agent, conditions)).hex()
+    # Construct the native Desktop preimage independently of the server verifier.
+    # buzz-app v1.0.19 src-tauri/src/identity.rs signs the trailing colon for full ownership.
+    digest = sha256(f"nostr:agent-auth:{agent}:{conditions}".encode("ascii")).digest()
+    signature = schnorr_sign(owner[0], digest).hex()
     return ["auth", owner[1], conditions, signature]
 
 

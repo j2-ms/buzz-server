@@ -106,6 +106,25 @@ class ThreadReplyTests(unittest.TestCase):
                     self.send(parent=message["id"])
         self.run_cli.assert_not_called()
 
+    def test_full_grant_peer_requires_the_configured_owner(self):
+        from buzz_server.errors import Error
+        peer = identity.generate()
+        event = self.message(peer)
+        for signer in (identity.generate(), self.owner):
+            with self.subTest(same_owner=signer == self.owner):
+                signature = identity.schnorr_sign(signer[0], profile.owner_digest(peer[1], "")).hex()
+                tag = ["auth", signer[1], "", signature]
+                metadata = profile.signed_event(*peer, 0, '{"is_agent":true}', [tag], 1742000001)
+                self.post.side_effect = [[event], [metadata]]
+                if signer == self.owner:
+                    self.send(parent=event["id"])
+                    self.run_cli.assert_called_once()
+                else:
+                    with self.assertRaises(Error) as failure:
+                        self.send(parent=event["id"])
+                    self.assertEqual(failure.exception.code, "invalid_attestation")
+                    self.run_cli.assert_not_called()
+
     def test_same_owner_grant_must_still_be_current(self):
         from buzz_server.errors import Error
         other = identity.generate()
