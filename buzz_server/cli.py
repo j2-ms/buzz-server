@@ -140,7 +140,7 @@ def view(store, supervisor, doc):
             "service_account": {"uid": os.getuid(), "name": pwd.getpwuid(os.getuid()).pw_name},
             "configuration": {"harness": "goose", "provider": "goose-managed" if config.current(doc["config"]) else "obsolete", "model": None,
                               "profile_configured": True, "prompt_configured": True, "prompt_source": "agent_configuration",
-                              "sender_policy": config.sender_summary(doc["config"])},
+                              **enrollment.summary(doc), "sender_policy": config.sender_summary(doc["config"])},
             "unit": supervisor.name(doc["id"])}
 
 
@@ -563,6 +563,8 @@ def render(operation, data):
         kind = data["configuration"]["harness"]
         if kind != "goose":
             lines.append(f"Harness: {config.HARNESS_NAMES[kind]} (host-installed).")
+        if grant := data["configuration"].get("owner_grant"):
+            lines.append(enrollment.describe(grant))
         policy = data["configuration"]["sender_policy"]
         if policy is None:
             lines.append(f"Sender policy unconfirmed. Retry buzz-server configure {data['id']} --config PATH.")

@@ -37,7 +37,7 @@ class EnrollmentTests(unittest.TestCase):
 
     def test_reject_wrong_binding_invalid_signature_expired_and_other_scopes(self):
         agent, owner = public(AGENT), public(OWNER)
-        for conditions in ("", "kind=0", "kind=1&created_at<200", "kind=0&created_at<0200",
+        for conditions in ("", "kind=0&", "kind=1&created_at<200", "kind=0&created_at<0200",
                            "kind=0&created_at<4294967296", "kind=0&created_at<200&", "kind=0&created_at<100"):
             tag = ["auth", owner, conditions, schnorr_sign(OWNER, owner_digest(agent, conditions)).hex()]
             with self.subTest(conditions=conditions), self.assertRaises(Error):
@@ -54,7 +54,9 @@ class EnrollmentTests(unittest.TestCase):
 
     def test_local_signer_reconstructs_digest_and_rejects_untrusted_scope(self):
         request = signing_request(public(AGENT), public(OWNER), None)
-        for warning in ("NIP-AA", "read and write", "outlast", "NIP-IA"):
+        self.assertEqual(request["conditions"], "kind=0")
+        self.assertIn("outlast", signing_request(public(AGENT), public(OWNER), 4294967295)["notice"])
+        for warning in ("NIP-AA", "read and write", "indefinitely", "NIP-IA"):
             self.assertIn(warning, request["notice"])
         response = {"schema_version": 1, "operation": "owner", "ok": True, "data": request}
         self.assertEqual(checked_request(json.dumps(request)), checked_request(json.dumps(response)))
@@ -142,7 +144,7 @@ class EnrollmentTests(unittest.TestCase):
                 self.assertNotIn(OWNER_NSEC, str(failure.exception))
 
     def test_secret_and_signature_errors_are_separate(self):
-        request, expires = checked_request(json.dumps(signing_request(public(AGENT), public(OWNER), None)))
+        request, expires = checked_request(json.dumps(signing_request(public(AGENT), public(OWNER), 4294967295)))
         with self.assertRaisesRegex(SystemExit, "checksum"):
             owner_secret(OWNER_NSEC[:-1] + "q")
         with self.assertRaisesRegex(SystemExit, "npub is public"):
@@ -207,14 +209,34 @@ class EnrollmentTests(unittest.TestCase):
                 save_grant(Path(temp) / "partial", [])
             self.assertNotIn(OWNER_NSEC, str(failure.exception))
 
+    def test_permanent_grant_requires_its_own_signature(self):
+        from buzz_server.enrollment import summary
+        agent, owner = public(AGENT), public(OWNER)
+        conditions = "kind=0"
+        tag = ["auth", owner, conditions, schnorr_sign(OWNER, owner_digest(agent, conditions)).hex()]
+        self.assertIsNone(verify_owner_tag(tag, agent, owner, 4294967296))
+        doc = {"owner_auth": tag, "identity": agent, "config": {"owner": owner}}
+        self.assertEqual(summary(doc)["owner_grant"], {"state": "permanent"})
+        with self.assertRaises(Error):
+            verify_owner_tag(tag, public("03" * 32), owner, 100)
+        tag[2] = "kind=0&created_at<101"
+        self.assertEqual(summary(doc)["owner_grant"]["state"], "invalid")
+        tag[3] = schnorr_sign(OWNER, owner_digest(agent, tag[2])).hex()
+        self.assertEqual(summary(doc)["owner_grant"], {"state": "expired", "expires": 101})
+        tag[2] = conditions
+        with self.assertRaises(Error):
+            verify_owner_tag(tag, agent, owner, 100)
+
     def test_event_time_after_wait_must_be_inside_grant(self):
         agent, owner = public(AGENT), public(OWNER)
         conditions = "kind=0&created_at<101"
         tag = ["auth", owner, conditions, schnorr_sign(OWNER, owner_digest(agent, conditions)).hex()]
         current = {"kind": 0, "pubkey": agent, "created_at": 100}
         profile = {"name": "Fixture", "about": "", "avatar": ""}
-        with (patch("buzz_server.profile.post", return_value=[current]) as post,
+        with (patch("buzz_server.profile.post", side_effect=[[current], {"accepted": True}]) as post,
               patch("buzz_server.profile.time.time", side_effect=[100, 100, 101]),
-              patch("buzz_server.profile.time.sleep"), self.assertRaises(Error)):
+              patch("buzz_server.profile.time.sleep")):
             publish_profile("wss://relay.example.test", profile, AGENT, agent, owner_tag=tag, principal=owner)
-        post.assert_called_once()
+        event = post.call_args.args[2]
+        self.assertEqual(event["created_at"], 101)
+        self.assertEqual(event["tags"], [])

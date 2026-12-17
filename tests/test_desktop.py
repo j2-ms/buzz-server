@@ -25,6 +25,16 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(result["code"], expected)
         return result
 
+    def test_owner_request_lifetime(self):
+        self.assertEqual(self.request("owner-request")["conditions"], "kind=0")
+        self.assertEqual(self.request("owner-request", expires=4294967295)["conditions"],
+                         "kind=0&created_at<4294967295")
+        for bad in [True, None, "4294967295", 12.5]:
+            self.request("owner-request", expires=bad, expected="desktop_request")
+        for bad in [1, 4294967296]:
+            self.request("owner-request", expires=bad, expected="invalid_attestation")
+        self.request("owner-clear", expires=4294967295, expected="desktop_request")
+
     def test_profile_only_edit_preserves_policy_and_rejects_stale_and_private_fields(self):
         configured = self.request("profile-show")
         self.assertEqual(set(configured), {"profile", *self.ref})

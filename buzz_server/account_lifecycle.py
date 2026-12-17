@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from . import config, dependencies, observations, worker_payload
+from . import config, dependencies, enrollment, observations, worker_payload
 from .accounts import Bindings
 from .account_commands import Commands
 from .account_deployment import Deployment, SUFFIX as DEPLOYMENT_SUFFIX
@@ -98,7 +98,8 @@ def manifest_path(bindings, ident):
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
     optional = {"creation_id", "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
-                "initial_enrollment_supported", "owner_change_pending", "enrolled_owner", "profile_change_pending"}
+                "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
+                "enrolled_owner", "owner_expires", "profile_change_pending"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
             or "creation_id" in value and (value.get("phase") != "creating"
                                            or not isinstance(value["creation_id"], str)
@@ -108,6 +109,10 @@ def load(bindings, ident):
             or not config.valid_sender_policy(config.sender_policy(value))
             or value.get("initial_sender_policy_supported", True) is not True
             or value.get("initial_enrollment_supported", True) is not True
+            or value.get("initial_owner_lifetime_supported", True) is not True
+            or "owner_expires" in value and ("enrolled_owner" not in value or
+                    value["owner_expires"] is not None and (type(value["owner_expires"]) is not int
+                                                            or not 0 < value["owner_expires"] <= 4294967295))
             or value.get("owner_change_pending", True) is not True
             or "profile_change_pending" in value and (not isinstance(value["profile_change_pending"], str)
                                                       or not re.fullmatch("[0-9a-f]{64}", value["profile_change_pending"]))
@@ -309,6 +314,7 @@ class Lifecycle:
         acquired = self.install_payload(structured=structured)
         doc["initial_sender_policy_supported"] = True
         doc["initial_enrollment_supported"] = True
+        doc["initial_owner_lifetime_supported"] = True
         self.apply(doc, candidate, prompt)
         self.commands.progress("Installing the stopped system service and checking it with systemd.")
         self.supervisor.install()
@@ -375,6 +381,7 @@ class Lifecycle:
                 "service_account": {"uid": self.binding.uid, "name": self.binding.account},
                 "configuration": {"harness": kind, "provider": kind + "-managed", "model": None,
                                   "profile_configured": True, "prompt_configured": True, "prompt_source": prompt_source,
+                                  **enrollment.summary(doc, current_worker=self.deployment.supports_owner_lifetime(doc)),
                                   **({"profile_change_pending": True} if doc.get("profile_change_pending") else {}),
                                   "sender_policy": (None if doc.get("sender_policy_pending")
                                                     else config.sender_summary(doc))},
@@ -451,8 +458,7 @@ class Lifecycle:
             raise Error("configuration_incomplete", "Retry profile set from the operator terminal with the same profile or supply a complete configuration.")
         if doc.get("owner_change_pending") and op not in {"owner", "stop", "delete", "show", "status"}:
             raise Error("enrollment_incomplete", "Retry owner enroll or run owner clear before starting or changing the worker.")
-        # An expired profile grant can interrupt a policy edit. Permit grant
-        # repair while stopped, keeping the policy retry mandatory before start.
+        # Permit grant repair while stopped, keeping the policy retry mandatory before start.
         if doc.get("sender_policy_pending") and op not in {"configure", "owner", "stop", "delete", "show", "status"}:
             raise Error("configuration_incomplete", f"Retry the original buzz-server configure {doc['id']} --config PATH command before starting or changing the worker.")
         if op in {"worker", "prompt"}:
@@ -464,8 +470,7 @@ class Lifecycle:
         if op == "profile":
             return self.profile(args, doc)
         if op == "owner":
-            from .enrollment import manage
-            return manage(args, doc, self.supervisor, self.save, self)
+            return enrollment.manage(args, doc, self.supervisor, self.save, self)
         if op in {"show", "status"}:
             return self.view(doc)
         if op == "diagnostics":

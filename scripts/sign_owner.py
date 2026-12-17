@@ -13,7 +13,7 @@ import time
 import warnings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from buzz_server.enrollment import NOTICE, signing_request
+from buzz_server.enrollment import signing_request
 from buzz_server.errors import Error
 from buzz_server.identity import ORDER, decode_key, public, schnorr_sign
 from buzz_server.profile import verify_owner_tag
@@ -46,10 +46,10 @@ def checked_request(raw):
         raise InvalidRequest("The owner and agent must have different public keys.")
     conditions = data["conditions"]
     limit = isinstance(conditions, str) and re.fullmatch(r"kind=0&created_at<([1-9][0-9]{0,9})", conditions)
-    if not limit:
-        raise InvalidRequest("Unsupported grant scope. Request a time-limited kind-0 profile grant.")
-    expires = int(limit[1])
-    if expires > 4294967295:
+    if conditions != "kind=0" and not limit:
+        raise InvalidRequest("Unsupported grant scope. Request only a kind-0 profile grant.")
+    expires = int(limit[1]) if limit else None
+    if expires is not None and expires > 4294967295:
         raise InvalidRequest("The requested cutoff is out of range. Choose an earlier cutoff.")
     try:
         request = signing_request(data["identity"], data["owner"], expires)
@@ -110,7 +110,7 @@ def sign(request, expires):
         raise SystemExit("OpenSSL failed. Check /usr/bin/openssl and its secp256k1 support.") from None
     tag = ["auth", request["owner"], request["conditions"], signature]
     now = int(time.time())
-    if now >= expires:
+    if expires is not None and now >= expires:
         raise SystemExit("The request expired during signing. Generate a fresh request.")
     try:
         verify_owner_tag(tag, request["identity"], request["owner"], now)
@@ -169,13 +169,17 @@ def main():
         raise SystemExit("The signer needs an interactive local terminal with no redirection.")
     request, expires = read_request(args.request)
     check_output(args.output)
-    print(NOTICE)
-    print("Other clients may trust older profiles even after the cutoff. The agent controls event timestamps.")
+    # checked_request reconstructed the notice locally from the signed scope.
+    print(request["notice"])
+    if expires is not None:
+        print("Other clients may trust older profiles even after the cutoff. The agent controls event timestamps.")
     print("Agent:", request["identity"])
     print("Owner:", request["owner"])
     print("Grant:", request["conditions"])
-    print("Exclusive cutoff:", datetime.datetime.fromtimestamp(expires, datetime.UTC).isoformat())
-    if input("Compare both keys independently. Sign this grant? Type yes to sign: ") != "yes":
+    if expires is not None:
+        print("Exclusive cutoff:", datetime.datetime.fromtimestamp(expires, datetime.UTC).isoformat())
+    question = "Sign this permanent grant with no expiry?" if expires is None else "Sign this temporary grant?"
+    if input(f"Compare both keys independently. {question} Type yes to sign: ") != "yes":
         raise SystemExit("Cancelled.")
     save_grant(args.output, sign(request, expires))
     print("Saved the signed tag. Transfer only this output file.")

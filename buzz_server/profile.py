@@ -20,17 +20,25 @@ def owner_digest(agent, conditions):
     return sha256(f"nostr:agent-auth:{agent}:{conditions}".encode()).digest()
 
 
-def verify_owner_tag(tag, agent, principal, created_at):
-    """NIP-OA subset: exactly one kind-0 grant with an exclusive end."""
+def verified_owner_cutoff(tag, agent, principal):
+    """Return the exclusive cutoff or None for a verified permanent profile grant."""
     if (isinstance(tag, list) and len(tag) == 4 and all(isinstance(item, str) for item in tag)
             and tag[0] == "auth" and tag[1] == principal != agent
             and re.fullmatch("[0-9a-f]{64}", principal) and re.fullmatch("[0-9a-f]{64}", agent)
             and re.fullmatch("[0-9a-f]{128}", tag[3])):
         limit = re.fullmatch(r"kind=0&created_at<([1-9][0-9]{0,9})", tag[2])
-        if (limit and created_at < int(limit[1]) <= 4294967295
-                and schnorr_verify(bytes.fromhex(principal), owner_digest(agent, tag[2]), bytes.fromhex(tag[3]))):
-            return
-    raise Error("invalid_attestation", "Missing, invalid, mismatched or expired profile grant. Request a new owner signature or clear enrollment while stopped.")
+        if (tag[2] == "kind=0" or (limit and int(limit[1]) <= 4294967295)) and schnorr_verify(
+                bytes.fromhex(principal), owner_digest(agent, tag[2]), bytes.fromhex(tag[3])):
+            return int(limit[1]) if limit else None
+    raise Error("invalid_attestation", "Invalid owner signature, keys or profile scope. Request a new signature or clear enrollment while stopped.")
+
+
+def verify_owner_tag(tag, agent, principal, created_at):
+    """Enrollment and sender authorization always require a current grant."""
+    cutoff = verified_owner_cutoff(tag, agent, principal)
+    if cutoff is not None and created_at >= cutoff:
+        raise Error("invalid_attestation", "The owner grant expired. Request a new signature.")
+    return cutoff
 
 
 def json_bytes(value):
@@ -114,9 +122,11 @@ def publish_profile(relay_url, profile, key, pubkey, *, owner_tag=None, principa
                 raise ValueError("Profile clock did not advance")
     tags = []
     if owner_tag is not None:
-        # Verify again with the exact event timestamp after any replaceable-event wait.
-        verify_owner_tag(owner_tag, pubkey, principal, created_at)
-        tags.append(owner_tag)
+        # Expiry alone omits the grant. Malformed or mismatched proof still
+        # fails closed, even if it claims to have expired.
+        cutoff = verified_owner_cutoff(owner_tag, pubkey, principal)
+        if cutoff is None or created_at < cutoff:
+            tags.append(owner_tag)
     event = signed_event(key, pubkey, 0, json_bytes(content).decode("utf-8"), tags, created_at)
     result = post(relay, "/events", event, key, pubkey)
     if isinstance(result, dict) and "event_id" in result and result["event_id"] != event["id"]:

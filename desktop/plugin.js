@@ -31,6 +31,7 @@ function decode(code, stdout, stderr, action) {
     if (error === "desktop_stale") throw Error("Another client changed the agent. Refresh first.");
     if (error === "prerequisite_missing")
       throw Error("Ask the host operator to check the selected harness and ACP adapter in docs/harnesses.md.");
+    if (error === "invalid_attestation") throw Error("Check both keys, the signature and the requested lifetime. Temporary grants must still be current.");
     if (error === "worker_upgrade_required") throw Error("Upgrade this agent’s worker before using this feature.");
     if (error === "desktop_request") throw Error("Check the form and plugin version.");
     const label = /^[a-z_]{1,48}$/.test(error) ? error : "unknown";
@@ -221,18 +222,49 @@ export function apply(ctx) {
       h("div", { style: row }, h("button", { type: "submit", style: field, disabled: busy },
         agent.identity ? "Replace configuration" : "Create stopped agent"), button("Cancel", () => setEdit(null))));
     }
+    function grantStatus(grant) {
+      if (!grant) return null;
+      const cutoff = grant.expires && new Date(grant.expires * 1000).toISOString();
+      return h("p", null, {
+        permanent: "Permanent owner grant installed locally.",
+        temporary: "Temporary owner grant until " + cutoff,
+        expired: "Owner grant expired at " + cutoff + ". New profiles omit it.",
+        legacy: "Earlier temporary grant. Cutoff unknown. Sign again for permanent ownership.",
+        upgrade_required: "Upgrade the worker before the existing grant expires to avoid startup failure.",
+        pending: "Interrupted enrollment. Retry installation or clear the grant while stopped.",
+        invalid: "Invalid owner grant. Replace or clear it while stopped.",
+      }[grant.state]);
+    }
     function ownership({ agent, result }) {
-      return h("form", { style: card, onSubmit: event => {
+      const permanent = result.conditions === "kind=0";
+      const deadline = Number(result.conditions.split("<")[1]);
+      return h("div", { style: card },
+      target.owner_lifetime && h("form", { style: row, onSubmit: event => {
+        event.preventDefault();
+        const expires = Math.floor(Date.parse(new FormData(event.currentTarget).get("cutoff")) / 1000);
+        if (!(expires > Date.now() / 1000 && expires <= 4294967295)) {
+          setNotice("Choose a future cutoff before February 7, 2106 at 06:28:16 UTC."); return;
+        }
+        act("owner-request", agent, { expires });
+      } },
+      label("Temporary grant cutoff (local time)", h("input", { name: "cutoff", type: "datetime-local", style: field, required: true })),
+      h("button", { type: "submit", style: field, disabled: busy }, "Request temporary grant"),
+      !permanent && button("Request permanent grant", () => act("owner-request", agent))),
+      h("form", { key: result.conditions, onSubmit: event => {
         event.preventDefault();
         let tag;
         try { tag = JSON.parse(new FormData(event.currentTarget).get("tag")); }
         catch { setNotice("Enter the signed auth tag as JSON."); return; }
+        if (!Array.isArray(tag) || tag.length !== 4 || tag[0] !== "auth" ||
+            tag[1] !== result.owner || tag[2] !== result.conditions) {
+          setNotice("The tag must match the owner and lifetime of the displayed request."); return;
+        }
         act("owner-enroll", agent, { tag });
-      } }, h("strong", null, "Optional owner enrollment"), h("p", null, result.notice),
+      } }, h("strong", null, permanent ? "Permanent grant · no expiry" : "Temporary grant until " + new Date(deadline * 1000).toISOString()), h("p", null, result.notice),
       h("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, JSON.stringify(result, null, 2)),
       label("Signed auth tag only. Never enter a private key.", h("textarea", { name: "tag", style: field, required: true })),
       h("div", { style: row }, h("button", { type: "submit", style: field, disabled: busy }, "Install grant"),
-        button("Cancel", () => setGrant(null))));
+        button("Cancel", () => setGrant(null)))));
     }
     const agentCard = agent => h("section", { key: agent.id, style: card },
       h("div", { style: row }, h("strong", null, agent.id), agent.service_state, " · " + agent.service_account.name,
@@ -242,6 +274,7 @@ export function apply(ctx) {
         + " · prompt from " + agent.configuration.prompt_source.replaceAll("_", " ")),
       h("div", null, Object.entries(agent.diagnostics).map(([k,v]) => k + " " + v.outcome +
         (v.stale ? " (historical)" : "")).join(" · ")),
+      grantStatus(agent.configuration.owner_grant),
       agent.configuration.profile_change_pending && h("p", { role: "alert" },
         "Interrupted profile change. Retry the same profile at the operator terminal with buzz-server profile set " +
         agent.id + " --file PROFILE.json or use Configure to replace the complete configuration. Start again when ready."),
@@ -264,6 +297,7 @@ export function apply(ctx) {
           button("Roll back worker", () => confirm({ agent, action: "worker-rollback" }), !agent.deployment.worker_rollback_available),
           button("Clear owner grant", () => confirm({ agent, action: "owner-clear" }), agent.desired !== "stopped"))),
       confirmation?.agent === agent && h("div", { style: row },
+        confirmation.action === "owner-clear" ? "Remove the local grant? The next start publishes a profile without it. Copies remain usable." :
         confirmation.action === "delete" ? "Stop and remove this agent? Its private state and account will be retained." :
           "Apply " + confirmation.action + " to " + agent.id + "?",
         button("Confirm", () => act(confirmation.action, agent)), button("Cancel", () => confirm(null))),

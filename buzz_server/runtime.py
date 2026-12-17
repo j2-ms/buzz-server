@@ -13,7 +13,7 @@ from .errors import Error
 from . import dependencies
 from .identity import public
 from .observations import Observations
-from .profile import publish_profile, verify_owner_tag
+from .profile import publish_profile, verified_owner_cutoff
 from .storage import atomic, private_dir, read_private, write_json
 
 
@@ -189,7 +189,7 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
     # remain readable by stop/delete so they can still be taken out of service.
     validate_relay_transport(c["relay_url"])
     if "owner_auth" in doc:
-        verify_owner_tag(doc["owner_auth"], doc["identity"], c["owner"], int(time.time()))
+        verified_owner_cutoff(doc["owner_auth"], doc["identity"], c["owner"])
     key = read_private(directory / "identity.key", 64).decode("ascii")
     if public(key) != doc["identity"]:
         raise Error("identity_mismatch", "Identity file does not match the managed public identity; restore the correct key before starting.")

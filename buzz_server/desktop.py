@@ -59,6 +59,10 @@ def parse(raw):
         if op == "prompt-activate":
             fields.add("prompt")
             check_prompt(request.get("prompt"))
+    if op == "owner-request" and "expires" in request:
+        fields.add("expires")
+        if type(request["expires"]) is not int:
+            invalid()
     if op == "owner-enroll":
         fields.add("tag")
         if not isinstance(request.get("tag"), list) or len(json.dumps(request["tag"])) > 1024:
@@ -104,7 +108,7 @@ def serve(args):
     if op == "probe":
         # No store creation, manager operation, provider access or sudo.
         return {"protocol": 1, "version": __version__, "grants": grants,
-                "harnesses": list(config.HARNESS_NAMES), "buzz_response_verified": False}
+                "owner_lifetime": True, "harnesses": list(config.HARNESS_NAMES), "buzz_response_verified": False}
     ident = request.get("id")
     if op != "list" and (not isinstance(ident, str) or ident not in grants):
         denied()
@@ -150,7 +154,7 @@ def serve(args):
             command = SimpleNamespace(id=name, operation=action, json=True, config=None,
                                       deployment_operation=subcommand, owner_operation=subcommand,
                                       profile_operation=subcommand, profile=request.get("profile"),
-                                      expires=None, owner_tag=request.get("tag"))
+                                      expires=request.get("expires"), owner_tag=request.get("tag"))
             if action == "prompt":
                 # Prompt switches don't change the configuration revision. A
                 # rollback must still refer to the exact pair seen on refresh.
