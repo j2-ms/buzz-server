@@ -40,6 +40,21 @@ def signed(events, kind):
     return event
 
 
+def shared_channel(query, channel):
+    # Follow the pinned ACP gate. Unknown channels receive DM restrictions.
+    events = query({"kinds": [39000], "#d": [channel]})
+    if not events:
+        return False
+    tags = signed(events, 39000)["tags"]
+    check([t[1] for t in tags if t and t[0] == "d"] == [channel])
+    check(["archived", "true"] not in tags)
+    # The first type is authoritative. Later t tags are only labels.
+    declared = next((t[1] for t in tags if t and t[0] == "t"), None)
+    if declared is None:
+        return not any(t and t[0] == "hidden" for t in tags)
+    return declared in ("stream", "private", "public")
+
+
 def channel_for(parent, doc, key):
     c = doc["config"]
     relay = urlsplit(c["relay_url"])
@@ -50,14 +65,18 @@ def channel_for(parent, doc, key):
     event = signed(query({"ids": [parent], "kinds": [9]}), 9)
     author = event["pubkey"]
     check(event["id"] == parent and author != doc["identity"])
-    policy = config.sender_policy(c)
-    if policy["mode"] != "anyone" and author != c["owner"] and author not in policy["allowlist"]:
-        metadata = signed(query({"authors": [author], "kinds": [0]}), 0)
-        check(metadata["pubkey"] == author and json.loads(metadata["content"]).get("is_agent") is True)
-        tag, = [t for t in metadata["tags"] if t and t[0] == "auth"]
-        profile.verify_owner_tag(tag, author, c["owner"], max(metadata["created_at"], int(time.time())))
     channel, = [t[1] for t in event["tags"] if t and t[0] == "h"]
     check(str(UUID(channel)) == channel)
+    if author == c["owner"]:
+        return channel
+    policy = config.sender_policy(c)
+    if policy["mode"] == "anyone" or author in policy["allowlist"]:
+        if shared_channel(query, channel):
+            return channel
+    metadata = signed(query({"authors": [author], "kinds": [0]}), 0)
+    check(metadata["pubkey"] == author and json.loads(metadata["content"]).get("is_agent") is True)
+    tag, = [t for t in metadata["tags"] if t and t[0] == "auth"]
+    profile.verify_owner_tag(tag, author, c["owner"], max(metadata["created_at"], int(time.time())))
     return channel
 
 
