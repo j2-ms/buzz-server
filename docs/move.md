@@ -105,6 +105,17 @@ The tool renames and syncs the registry under
 before writing any backup. Check the success response and missing original
 registry. Keep the original volume offline. Never transfer the entire directory.
 
+If fencing fails before success, do not transfer any files. If you can
+confirm that nothing left the offline source and no destination received
+the key, inspect the original registry. If the rename completed, move
+`.buzz-server-move/managed-agents.json` back to its original location
+inside `agents` while offline. Never overwrite an existing registry.
+Preserve the original owner and permissions and sync the volume before
+reattaching it. Keep partial backups private and out of use. If transfer
+or registry state is uncertain, keep the source offline until you can
+prove exclusive ownership. After a transfer, use the retirement and
+rollback procedure below.
+
 1. Transfer only its `operator` subdirectory to the destination operator.
    Keep the prompt, configuration and ticket private.
 2. Through the separate dedicated-account backup channel, deliver only the

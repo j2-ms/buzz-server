@@ -17,7 +17,7 @@ import zipfile
 from buzz_server import cli, dependencies, release
 from buzz_server.account_commands import Commands
 from buzz_server.account_supervisor import AccountSystemd
-from buzz_server.account_lifecycle import manifest_path
+from buzz_server.account_lifecycle import Lifecycle, manifest_path
 from buzz_server.errors import Error
 from buzz_server.storage import atomic, read_json, write_json
 import test_accounts
@@ -1081,6 +1081,30 @@ class DedicatedCliTests(unittest.TestCase):
         attempt = read_json(manifest)["creation_id"]
         self.assertRegex(attempt, "^[a-f0-9]{32}$")
         self.create()
+        self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
+        self.assertNotIn("creation_id", read_json(manifest))
+
+    def test_wrong_expected_identity_preserves_interrupted_fresh_attempt(self):
+        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config))
+        target = Lifecycle.target
+
+        def lose_reply(lifecycle, operation, *args, **kwargs):
+            result = target(lifecycle, operation, *args, **kwargs)
+            if operation == "apply":
+                raise Error("target_report", "Synthetic lost reply after key generation")
+            return result
+
+        with patch.object(Lifecycle, "target", lose_reply):
+            self.assertEqual(self.call(*create, success=False)["code"], "target_report")
+        manifest = manifest_path(self.bindings, "assistant")
+        before = manifest.read_bytes()
+        attempt = read_json(manifest)["creation_id"]
+        self.assertIsNone(read_json(manifest)["identity"])
+        original = self.target_doc["identity"]
+        wrong = self.call(*create, "--expect-identity", "ef" * 32, success=False)
+        self.assertEqual(wrong["code"], "target_report")
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual(self.create()["identity"], original)
         self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
         self.assertNotIn("creation_id", read_json(manifest))
 

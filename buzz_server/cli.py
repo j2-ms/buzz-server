@@ -201,14 +201,16 @@ def create_dedicated(args, bindings, selected, dedicated_guided, expected_identi
             doc["harness"] = kind
     if kind != doc.get("harness", "goose"):
         raise Error("harness_mismatch", "Retry with the original harness for this dedicated account.")
-    if expected_identity is not None:
-        # Explicitly adopt a staged key after an ordinary create was refused.
+    lifecycle = account_lifecycle.Lifecycle(store, bound, interactive=not args.json)
+    if expected_identity is not None and (doc["identity"] is None or "creation_id" in doc):
+        # Keep an interrupted fresh attempt intact on disk. Only apply() may
+        # commit its conversion to a restore after verifying the target key.
         doc["identity"] = expected_identity
         doc.pop("creation_id", None)
-    elif doc["identity"] is None and "creation_id" not in doc:
-        doc["creation_id"] = secrets.token_hex(16)
-    lifecycle = account_lifecycle.Lifecycle(store, bound, interactive=not args.json)
-    lifecycle.save(doc)
+    else:
+        if doc["identity"] is None and "creation_id" not in doc:
+            doc["creation_id"] = secrets.token_hex(16)
+        lifecycle.save(doc)
     return lifecycle.create(doc, args.config, prepared=dedicated_guided, structured=args.json)
 
 
