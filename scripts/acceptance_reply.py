@@ -141,16 +141,22 @@ def observe_gate(stream, outsider, denied):
                 denied.set()
 
 
-def exercise(root, tools, relay, agent, owner, outsider):
-    store = Store(root / "state")
-    directory = store.directory("trial")
-    atomic(directory / "identity.key", agent[0].encode())
-    atomic(directory / "user-prompt.txt", b"Synthetic loopback acceptance")
-    definition = {"relay_url": relay.url, "owner": owner[1], "prompt_file": str(directory / "user-prompt.txt"),
-                  "profile": {"name": "Fixture agent", "avatar": "", "about": ""},
-                  "provider": {"kind": "goose-managed"},
-                  "harness": {"kind": "goose", "command": str(tools / "goose")}}
-    doc = {"id": "trial", "identity": agent[1], "config": definition}
+def exercise(root, tools, relay, agent, owner, outsider, *, restored=None):
+    if restored is None:
+        store = Store(root / "state")
+        directory = store.directory("trial")
+        atomic(directory / "identity.key", agent[0].encode())
+        atomic(directory / "user-prompt.txt", b"Synthetic loopback acceptance")
+        definition = {"relay_url": relay.url, "owner": owner[1], "prompt_file": str(directory / "user-prompt.txt"),
+                      "profile": {"name": "Fixture agent", "avatar": "", "about": ""},
+                      "provider": {"kind": "goose-managed"},
+                      "harness": {"kind": "goose", "command": str(tools / "goose")}}
+        doc = {"id": "trial", "identity": agent[1], "config": definition}
+    else:
+        store, doc = restored
+        definition = doc["config"]
+        require(doc["identity"] == agent[1] and definition["owner"] == owner[1])
+        require(doc["desired"] == "running" and definition["relay_url"] == relay.url)
     cmd, env, work = runtime.prepare(store, doc, tools=tools)
     home = Path(env["HOME"])
     conditions = f"kind=0&created_at<{int(time.time()) + 600}"
