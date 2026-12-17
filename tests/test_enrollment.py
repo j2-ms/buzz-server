@@ -1,3 +1,5 @@
+import errno
+import getpass
 import io
 import json
 from pathlib import Path
@@ -10,7 +12,7 @@ from buzz_server.enrollment import read_tag, signing_request
 from buzz_server.errors import Error
 from buzz_server.identity import ORDER, public, schnorr_sign, schnorr_verify
 from buzz_server.profile import owner_digest, publish_profile, verify_owner_tag
-from scripts.sign_owner import checked_request, main, owner_secret
+from scripts.sign_owner import checked_request, main, owner_secret, read_request, save_grant, sign
 
 
 OWNER = "0" * 63 + "1"
@@ -102,7 +104,7 @@ class EnrollmentTests(unittest.TestCase):
                 source.write_text(json.dumps(signing_request(agent, owner, None)))
                 main()
                 secret.reset_mock()
-                with self.assertRaises(FileExistsError):
+                with self.assertRaisesRegex(SystemExit, "already exists"):
                     main()
                 secret.assert_not_called()
             tag = json.loads(dest.read_bytes())
@@ -111,6 +113,81 @@ class EnrollmentTests(unittest.TestCase):
                 self.assertNotIn(secret, str(output.call_args_list))
                 self.assertNotIn(secret, dest.read_text())
             self.assertNotIn(tag[3], str(output.call_args_list))
+
+    def test_request_diagnostics_are_specific_and_never_echo_untrusted_data(self):
+        request = signing_request(public(AGENT), public(OWNER), None)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "input"
+            with self.assertRaisesRegex(SystemExit, "not found"):
+                read_request(path)
+            with (patch.object(Path, "open", side_effect=IsADirectoryError()),
+                  self.assertRaisesRegex(SystemExit, "directory")):
+                read_request(path.parent)
+            with (patch.object(Path, "open", side_effect=PermissionError(OWNER_NSEC)),
+                  self.assertRaisesRegex(SystemExit, "Permission denied reading") as failure):
+                read_request(path)
+            self.assertNotIn(OWNER_NSEC, str(failure.exception))
+            for raw, message in [
+                ("x" * 4097, "exceeds"), (OWNER_NSEC, "valid JSON"), ("[]", "request object"),
+                ('{"operation":"owner","ok":true,"schema_version":1,"data":null}', "fields"),
+                (json.dumps({**request, "identity": None}), "identity"),
+                (json.dumps({**request, "owner": OWNER_NSEC}), "owner"),
+                (json.dumps({**request, "conditions": []}), "scope"),
+                (json.dumps({**request, "conditions": "kind=0&created_at<1"}), "expired"),
+                (json.dumps({**request, "digest": OWNER_NSEC}), "digest"),
+            ]:
+                path.write_text(raw)
+                with self.assertRaisesRegex(SystemExit, message) as failure:
+                    read_request(path)
+                self.assertNotIn(OWNER_NSEC, str(failure.exception))
+
+    def test_secret_and_signature_errors_are_separate(self):
+        request, expires = checked_request(json.dumps(signing_request(public(AGENT), public(OWNER), None)))
+        with self.assertRaisesRegex(SystemExit, "checksum"):
+            owner_secret(OWNER_NSEC[:-1] + "q")
+        with self.assertRaisesRegex(SystemExit, "npub is public"):
+            owner_secret("npub1" + "q" * 58)
+        for exception, message in [(getpass.GetPassWarning(), "Cannot hide"), (EOFError(), "Could not read")]:
+            with (patch("getpass.getpass", side_effect=exception), self.assertRaisesRegex(SystemExit, message)):
+                sign(request, expires)
+        with patch("getpass.getpass", return_value=OWNER_NSEC):
+            with (patch("scripts.sign_owner.public", side_effect=Error("identity_unavailable", OWNER_NSEC)),
+                  self.assertRaisesRegex(SystemExit, "OpenSSL") as failure):
+                sign(request, expires)
+            self.assertNotIn(OWNER_NSEC, str(failure.exception))
+            with patch("time.time", return_value=expires), self.assertRaisesRegex(SystemExit, "expired during"):
+                sign(request, expires)
+            with (patch("scripts.sign_owner.verify_owner_tag", side_effect=Error("invalid_attestation", OWNER_NSEC)),
+                  self.assertRaisesRegex(SystemExit, "failed verification") as failure):
+                sign(request, expires)
+            self.assertNotIn(OWNER_NSEC, str(failure.exception))
+
+    def test_signer_reports_root_and_redirected_terminal_before_requesting_any_secret(self):
+        with (patch("sys.argv", ["sign_owner.py", "request", "grant"]),
+              patch("getpass.getpass") as secret, patch("sys.stdin.isatty", return_value=False)):
+            with patch("os.getuid", return_value=0), self.assertRaisesRegex(SystemExit, "unprivileged"):
+                main()
+            with patch("os.getuid", return_value=1000), self.assertRaisesRegex(SystemExit, "interactive"):
+                main()
+            secret.assert_not_called()
+
+    def test_grant_output_errors_do_not_overwrite_or_disclose_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            dest = Path(temp) / "grant"
+            dest.write_bytes(b"original")
+            with self.assertRaisesRegex(SystemExit, "already exists"):
+                save_grant(dest, [])
+            self.assertEqual(dest.read_bytes(), b"original")
+            for exception, message in [(PermissionError(), "Permission denied creating"),
+                                       (FileNotFoundError(), "directory does not exist"),
+                                       (OSError(errno.ENOSPC, OWNER_NSEC), "No space")]:
+                with (patch("os.open", side_effect=exception), self.assertRaisesRegex(SystemExit, message) as failure):
+                    save_grant(dest, [])
+                self.assertNotIn(OWNER_NSEC, str(failure.exception))
+            with (patch("json.dump", side_effect=OSError(OWNER_NSEC)),
+                  self.assertRaisesRegex(SystemExit, "partial file") as failure):
+                save_grant(Path(temp) / "partial", [])
+            self.assertNotIn(OWNER_NSEC, str(failure.exception))
 
     def test_event_time_after_wait_must_be_inside_grant(self):
         agent, owner = public(AGENT), public(OWNER)
