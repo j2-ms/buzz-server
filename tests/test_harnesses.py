@@ -42,7 +42,15 @@ class HarnessTests(unittest.TestCase):
         tag = ["auth", owner, conditions, schnorr_sign(owner_key, owner_digest(agent, conditions)).hex()]
         doc = {"id": "fixture", "config": self.c, "identity": agent, "owner_auth": tag}
         with patch.object(runtime, "check_system_tool"), patch.object(runtime, "help_check"):
-            runtime.prepare(self.store, doc, tools=self.tools)
+            for scope in ("", "kind=0", conditions):
+                tag[2] = scope
+                tag[3] = schnorr_sign(owner_key, owner_digest(agent, scope)).hex()
+                cmd, env, _ = runtime.prepare(self.store, doc, tools=self.tools)
+                self.assertNotIn(tag[3], str(cmd))
+                if scope == "":
+                    self.assertEqual(json.loads(env["BUZZ_AUTH_TAG"]), tag)
+                else:
+                    self.assertNotIn("BUZZ_AUTH_TAG", env)
             tag[3] = "00" * 64
             with self.assertRaises(Error) as error:
                 runtime.prepare(self.store, doc, tools=self.tools)

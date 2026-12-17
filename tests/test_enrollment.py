@@ -37,7 +37,7 @@ class EnrollmentTests(unittest.TestCase):
 
     def test_reject_wrong_binding_invalid_signature_expired_and_other_scopes(self):
         agent, owner = public(AGENT), public(OWNER)
-        for conditions in ("", "kind=0&", "kind=1&created_at<200", "kind=0&created_at<0200",
+        for conditions in ("kind=0&", "created_at<200", "kind=1&created_at<200", "kind=0&created_at<0200",
                            "kind=0&created_at<4294967296", "kind=0&created_at<200&", "kind=0&created_at<100"):
             tag = ["auth", owner, conditions, schnorr_sign(OWNER, owner_digest(agent, conditions)).hex()]
             with self.subTest(conditions=conditions), self.assertRaises(Error):
@@ -209,6 +209,23 @@ class EnrollmentTests(unittest.TestCase):
                 save_grant(Path(temp) / "partial", [])
             self.assertNotIn(OWNER_NSEC, str(failure.exception))
 
+    def test_full_ownership_is_bound_to_both_keys_and_empty_conditions(self):
+        from buzz_server.enrollment import summary
+        agent, owner = public(AGENT), public(OWNER)
+        tag = ["auth", owner, "", schnorr_sign(OWNER, owner_digest(agent, "")).hex()]
+        self.assertIsNone(verify_owner_tag(tag, agent, owner, 100))
+        doc = {"identity": agent, "config": {"owner": owner}, "owner_auth": tag}
+        self.assertEqual(summary(doc)["owner_grant"], {"state": "permanent", "scope": "full"})
+        for key, principal, conditions in [(public("03" * 32), owner, ""), (agent, public("03" * 32), ""),
+                                           (agent, owner, "kind=0")]:
+            with self.assertRaises(Error):
+                verify_owner_tag(["auth", principal, conditions, tag[3]], key, principal, 100)
+        # A remote request cannot turn the offline signer into a full signer.
+        request = signing_request(agent, owner, None)
+        request.update(conditions="", digest=owner_digest(agent, "").hex())
+        with self.assertRaisesRegex(ValueError, "scope"):
+            checked_request(json.dumps(request))
+
     def test_permanent_grant_requires_its_own_signature(self):
         from buzz_server.enrollment import summary
         agent, owner = public(AGENT), public(OWNER)
@@ -216,13 +233,13 @@ class EnrollmentTests(unittest.TestCase):
         tag = ["auth", owner, conditions, schnorr_sign(OWNER, owner_digest(agent, conditions)).hex()]
         self.assertIsNone(verify_owner_tag(tag, agent, owner, 4294967296))
         doc = {"owner_auth": tag, "identity": agent, "config": {"owner": owner}}
-        self.assertEqual(summary(doc)["owner_grant"], {"state": "permanent"})
+        self.assertEqual(summary(doc)["owner_grant"], {"state": "permanent", "scope": "profile"})
         with self.assertRaises(Error):
             verify_owner_tag(tag, public("03" * 32), owner, 100)
         tag[2] = "kind=0&created_at<101"
         self.assertEqual(summary(doc)["owner_grant"]["state"], "invalid")
         tag[3] = schnorr_sign(OWNER, owner_digest(agent, tag[2])).hex()
-        self.assertEqual(summary(doc)["owner_grant"], {"state": "expired", "expires": 101})
+        self.assertEqual(summary(doc)["owner_grant"], {"state": "expired", "expires": 101, "scope": "profile"})
         tag[2] = conditions
         with self.assertRaises(Error):
             verify_owner_tag(tag, agent, owner, 100)

@@ -64,8 +64,11 @@ development and future scope.
 ## Desktop and signed ownership
 
 Use the optional [Desktop plugin](docs/desktop.md) to manage dedicated agents
-through a restricted SSH key. Read the [owner enrollment guide](docs/enrollment.md)
-before signing a public grant. See the [platform and runtime decisions](docs/qualification.md)
+through a restricted SSH key. Desktop can sign for **full ownership**,
+which lets the agent direct your Buzz coding agents. For a narrower
+**profile-only** grant, use the offline signer. Read the
+[owner enrollment guide](docs/enrollment.md) before signing either grant.
+See the [platform and runtime decisions](docs/qualification.md)
 for current managed support.
 
 ## License and upstream tools

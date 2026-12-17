@@ -59,6 +59,10 @@ def parse(raw):
         if op == "prompt-activate":
             fields.add("prompt")
             check_prompt(request.get("prompt"))
+    if op in {"owner-request", "owner-enroll"} and "full" in request:
+        fields.add("full")
+        if request["full"] is not True or "expires" in request:
+            invalid()
     if op == "owner-request" and "expires" in request:
         fields.add("expires")
         if type(request["expires"]) is not int:
@@ -154,7 +158,8 @@ def serve(args):
             command = SimpleNamespace(id=name, operation=action, json=True, config=None,
                                       deployment_operation=subcommand, owner_operation=subcommand,
                                       profile_operation=subcommand, profile=request.get("profile"),
-                                      expires=request.get("expires"), owner_tag=request.get("tag"))
+                                      full=request.get("full", False), expires=request.get("expires"),
+                                      owner_tag=request.get("tag"))
             if action == "prompt":
                 # Prompt switches don't change the configuration revision. A
                 # rollback must still refer to the exact pair seen on refresh.

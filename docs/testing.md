@@ -11,6 +11,10 @@ Ubuntu runner. Run the standalone Node transport tests with
 The [owner display trial](enrollment.md) additionally uses the upstream
 Desktop test environment. Its two-client test compares plugin requests with
 a synthetic operator CLI transcript across two independent React mounts.
+It supplies a synthetic proof through the native signer interface, verifies
+explicit consent, switches profile-only to full and back on one identity,
+and tests the signed reply with the full grant installed. The real Desktop
+key store and a production relay are outside this trial.
 The CLI, pinned upstream profile verifier, and OpenSSH transport are exercised
 separately. This does not establish an end-to-end Mobile conversation.
 

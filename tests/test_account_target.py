@@ -63,7 +63,7 @@ class TargetFileTests(unittest.TestCase):
         state = agent / "home/.config/synthetic-private-state"
         atomic(state, b"synthetic")
         self.assertEqual(self.invoke("principal", {"identity": identity}), {"owner": owner})
-        conditions = "kind=0"
+        conditions = ""
         tag = ["auth", owner, conditions, schnorr_sign(key, owner_digest(identity, conditions)).hex()]
         request = {"identity": identity, "owner": owner, "revision": 2}
         self.invoke("enroll", {**request, "owner_auth": tag[:-1]}, success=False)

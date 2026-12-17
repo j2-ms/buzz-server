@@ -20,13 +20,18 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from buzz_server.identity import generate, schnorr_sign
-from buzz_server.profile import publish_profile, signed_event
+from buzz_server.profile import owner_digest, publish_profile, signed_event
 from buzz_server.storage import Store, atomic, read_json, write_json
 sys.path.insert(0, str(ROOT / "scripts"))
 from acceptance_reply import TrialRelay, mention, require, stage, worker
 from fixture_relay import Relay
 from test_account_cli import DedicatedCliTests
 from test_cli import CliTests, FakeSystemd
+
+
+def proof(agent, owner, conditions):
+    signature = schnorr_sign(owner[0], owner_digest(agent, conditions)).hex()
+    return ["auth", owner[1], conditions, signature]
 
 
 def profiles(root):
@@ -72,6 +77,10 @@ def profiles(root):
             fixture.call("configure", ident, "--config", str(fixture.config_path))
             publish(ident + " after reconfiguration", True)
             if ident == "existing":
+                write_json(tag, proof(created["identity"], (owner_key, principal), ""))
+                with patch.object(FakeSystemd, "stopped", return_value=True, create=True):
+                    fixture.call("owner", "enroll", ident, "--full", "--file", str(tag))
+                publish("full ownership", True)
                 cutoff = int(time.time()) + 600
                 temporary = fixture.call("owner", "request", ident, "--expires", str(cutoff))
                 signature = schnorr_sign(owner_key, bytes.fromhex(temporary["digest"])).hex()
@@ -89,7 +98,7 @@ def profiles(root):
         relay.server_close()
 
 
-def desktop_sessions(app_process, root, tools, relay, agent, owner, outsider, output):
+def desktop_sessions(app_process, root, tools, relay, agent, owner, outsider, output, grants):
     """Service requests from two page mounts against one synthetic authority."""
     fixture = DedicatedCliTests()
     turns = None
@@ -130,16 +139,21 @@ def desktop_sessions(app_process, root, tools, relay, agent, owner, outsider, ou
         send("list")
         ref = {k: created[k] for k in ("id", "identity", "revision")}
         require(ref["identity"] == agent[1])
+        full = send("owner-request", **ref, full=True)
+        require(full == {"identity": agent[1], "owner": owner[1], "conditions": ""})
         request = send("owner-request", **ref)
         require(request["conditions"] == "kind=0")
         temporary = send("owner-request", **ref, expires=2051222400)
         require(temporary["conditions"] == "kind=0&created_at<2051222400")
         require(send("owner-request", **ref) == request)
-        tag = ["auth", owner[1], request["conditions"], schnorr_sign(owner[0], bytes.fromhex(request["digest"])).hex()]
-        write_json(root / "grant", tag)
-        fixture.call("owner", "enroll", "assistant", "--file", str(root / "grant"))
-        ref["revision"] = fixture.call("status", "assistant")["revision"]
-        send("list")
+        limited = grants["limited"]
+        ref["revision"] = send("owner-enroll", **ref, tag=limited)["revision"]
+        require(send("list")["agents"][0]["configuration"]["owner_grant"]["scope"] == "profile")
+        for _ in range(2):  # opening the form, then rechecking just before signing
+            require(send("owner-request", **ref, full=True) == full)
+        tag = grants["full"]
+        ref["revision"] = send("owner-enroll", **ref, tag=tag, full=True)["revision"]
+        require(send("list")["agents"][0]["configuration"]["owner_grant"]["scope"] == "full")
         send("start", **ref)
         store = Store(root / "service")
         directory = store.directory("assistant")
@@ -169,6 +183,11 @@ def desktop_sessions(app_process, root, tools, relay, agent, owner, outsider, ou
         require(relay.readback(owner, {"kinds": [9], "authors": [agent[1]]}) == [events[-1]])
         print("PASS second Desktop stopped the bridge and no second reply was published", flush=True)
         send("list")
+        require(send("owner-request", **ref, full=True) == full)
+        require(send("owner-request", **ref) == request)
+        ref["revision"] = send("owner-enroll", **ref, tag=limited)["revision"]
+        require(send("list")["agents"][0]["configuration"]["owner_grant"]["scope"] == "profile")
+        print("PASS Desktop installed profile-only, full, then profile-only on the same identity", flush=True)
         fixture.call("start", "assistant")
         send("list")
         profile = send("profile-show", **ref)["profile"]
@@ -230,7 +249,7 @@ DESKTOP_TEST = """
 import * as React from "react";
 import * as ipc from "node:fs";
 it("two independent Desktop pages manage the same host agent", async () => {
-  const { root, relay, owner } = BUZZ_SERVER_FIXTURE;
+  const { root, relay, owner, agentKey, limited, full } = BUZZ_SERVER_FIXTURE;
   let sequence = 0;
   async function exchangeFixture(payload) {
     const n = ++sequence;
@@ -241,7 +260,12 @@ it("two independent Desktop pages manage the same host agent", async () => {
     while (!ipc.existsSync(response)) await new Promise(resolve => setTimeout(resolve, 10));
     return JSON.parse(ipc.readFileSync(response, "utf8"));
   }
-  const host = { async spawn(id, options) {
+  const sign = vi.fn(async (target, signal) => {
+    expect(target).toBe(agentKey);
+    expect(signal.aborted).toBe(false);
+    return full;
+  });
+  const host = { prepareRemoteAgentAuthorization: sign, async spawn(id, options) {
     expect(id).toBe("ssh");
     expect(options.args).not.toContain("SYNTHETIC-PRIVATE");
     let finish;
@@ -286,16 +310,33 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await click("Create stopped agent");
   await screen.findByText(/Created and stopped/);
   const key = screen.getByText(/^[0-9a-f]{64}$/).textContent;
-  await click("Owner signing");
+  expect(key).toBe(agentKey);
+  async function selectProfile() {
+    await click("Owner signing");
+    await screen.findByText(/Full ownership · all event kinds/);
+    await click("Profile-only");
+  }
+  async function installProfile() {
+    enter(/Signed auth tag only/, JSON.stringify(limited));
+    await click("Install grant");
+    await screen.findByText(/Profile-only ownership · permanent/, {}, { timeout: 20000 });
+  }
+  await selectProfile();
   await screen.findByText(/Permanent grant · no expiry/, {}, { timeout: 20000 });
   enter(/Temporary grant cutoff/, "2035-01-01T00:00");
   await click("Request temporary grant");
   await screen.findByText(/Temporary grant until 2035-01-01/, {}, { timeout: 20000 });
   await click("Request permanent grant");
   await screen.findByText(/Permanent grant · no expiry/, {}, { timeout: 20000 });
-  await click("Refresh agents");
-  await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
-  expect(screen.getByText(/Permanent owner grant installed locally/)).toBeVisible();
+  await installProfile();
+  expect(sign).not.toHaveBeenCalled();
+  await click("Owner signing");
+  await click("Sign and install full ownership");
+  expect(sign).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("checkbox", { name: /I checked both keys/ }));
+  await click("Sign and install full ownership");
+  await screen.findByText(/Full ownership · permanent/, {}, { timeout: 20000 });
+  expect(sign).toHaveBeenCalledTimes(1);
   await click("Start");
   await screen.findByText(/Host confirmed start/, {}, { timeout: 20000 });
   first.unmount();
@@ -305,6 +346,10 @@ it("two independent Desktop pages manage the same host agent", async () => {
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Stop");
   await screen.findByText(/Host confirmed stop/, {}, { timeout: 10000 });
+  await selectProfile();
+  await screen.findByText(/Permanent grant · no expiry/);
+  await installProfile();
+  expect(sign).toHaveBeenCalledTimes(1);
   await click("Refresh agents");
   await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
@@ -370,7 +415,8 @@ def main():
         agent, owner, outsider = generate(), generate(), generate()
         relay = TrialRelay(root, agent[1], owner[1], outsider[1])
         Thread(target=relay.serve_forever, daemon=True).start()
-        fixture = {"root": scratch, "relay": relay.url, "owner": owner[1]}
+        fixture = {"root": scratch, "relay": relay.url, "owner": owner[1], "agentKey": agent[1],
+                   "limited": proof(agent[1], owner, "kind=0"), "full": proof(agent[1], owner, "")}
         with tempfile.NamedTemporaryFile("w", prefix="BuzzServer", suffix=".test.tsx", dir=channels) as test:
             test.write(setup + DIALOG_TEST.replace("BUZZ_SERVER_CASES", json.dumps(cases)))
             test.write((ROOT / "desktop/plugin.js").read_text())
@@ -380,7 +426,7 @@ def main():
             command = [app / "node_modules/.bin/vitest", "run", str(Path(test.name).relative_to(app))]
             with subprocess.Popen(command, cwd=app, env=env) as process:
                 try:
-                    desktop_sessions(process, root, tools, relay, agent, owner, outsider, args.events)
+                    desktop_sessions(process, root, tools, relay, agent, owner, outsider, args.events, fixture)
                     require(process.wait(timeout=30) == 0)
                 finally:
                     if process.poll() is None:

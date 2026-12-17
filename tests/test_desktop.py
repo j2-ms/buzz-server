@@ -25,6 +25,30 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(result["code"], expected)
         return result
 
+    def test_full_ownership_checks_consent_scope_and_revision(self):
+        from buzz_server.identity import public, schnorr_sign
+        from buzz_server.profile import owner_digest
+        from buzz_server.storage import read_json, write_json
+        key = "02" * 32
+        write_json(self.cli.config, {**read_json(self.cli.config), "owner": public(key)})
+        request = self.request("owner-request", full=True)
+        self.assertEqual(request, {"identity": self.ref["identity"], "owner": public(key), "conditions": ""})
+        for bad in [False, 1, None, "true"]:
+            self.request("owner-request", full=bad, expected="desktop_request")
+        self.request("owner-request", full=True, expires=4294967295, expected="desktop_request")
+        self.request("owner-clear", full=True, expected="desktop_request")
+        tag = ["auth", public(key), "", schnorr_sign(key, owner_digest(self.ref["identity"], "")).hex()]
+        self.request("owner-enroll", tag=tag, expected="owner_scope")
+        self.request("owner-enroll", tag=tag[:3] + ["00" * 64], full=True, expected="invalid_attestation")
+        installed = self.request("owner-enroll", full=True, tag=tag)
+        self.request("owner-enroll", full=True, tag=tag, expected="desktop_stale")
+        self.ref["revision"] = installed["revision"]
+        self.assertEqual(self.request("start")["configuration"]["owner_grant"]["scope"], "full")
+        self.request("owner-request", full=True, expected="stop_required")
+        self.request("stop")
+        self.request("owner-clear")
+        self.assertNotIn("owner_grant", self.cli.call("status", "assistant")["configuration"])
+
     def test_owner_request_lifetime(self):
         self.assertEqual(self.request("owner-request")["conditions"], "kind=0")
         self.assertEqual(self.request("owner-request", expires=4294967295)["conditions"],

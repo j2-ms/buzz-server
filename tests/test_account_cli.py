@@ -592,6 +592,49 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(reset["configuration"]["sender_policy"]["mode"], "owner-only")
         self.assertNotIn("sender_policy", self.requests[-1][1]["config"])
 
+    def test_full_grant_requires_worker_upgrade_and_explicit_replacement(self):
+        from buzz_server.identity import public, schnorr_sign
+        from buzz_server.profile import owner_digest
+        key = "02" * 32
+        write_json(self.config, {**read_json(self.config), "owner": public(key)})
+        created = self.create()
+        path = manifest_path(self.bindings, "assistant")
+        legacy = read_json(path)
+        del legacy["initial_full_ownership_supported"]
+        write_json(path, legacy)
+        proof = self.prompt.parent / "tag"
+
+        def make(scope):
+            sig = schnorr_sign(key, owner_digest(created["identity"], scope)).hex()
+            write_json(proof, ["auth", public(key), scope, sig])
+            return sig
+
+        cmd = ("owner", "enroll", "assistant", "--file", str(proof))
+        make("kind=0")
+        self.call(*cmd)
+        sig = make("")
+        self.assertEqual(self.call(*cmd, "--full", success=False)["code"], "worker_upgrade_required")
+        packages, staging = self.upgrade_fixture()
+        with packages, staging:
+            self.call("worker", "upgrade", "assistant")
+        self.assertEqual(self.call(*cmd, success=False)["code"], "owner_scope")
+        self.assertNotIn("owner_change_pending", read_json(path))
+        self.assertTrue(self.call(*cmd, "--full")["full"])
+        status = self.call("status", "assistant")
+        self.assertNotIn(sig, str(status) + path.read_text())
+        self.assertEqual(status["configuration"]["owner_grant"], {"state": "permanent", "scope": "full"})
+        self.assertEqual(self.call("worker", "rollback", "assistant", success=False)["code"], "owner_enrolled")
+        self.call("start", "assistant")
+        make("kind=0")
+        self.assertEqual(self.call(*cmd, success=False)["code"], "stop_required")
+        self.call("stop", "assistant")
+        self.assertEqual(self.call(*cmd, "--full", success=False)["code"], "owner_scope")
+        self.assertEqual(self.call(*cmd)["identity"], created["identity"])
+        self.assertNotIn("owner_full", read_json(path))
+        result = self.call("worker", "rollback", "assistant")
+        self.assertFalse(result["configuration"]["full_ownership_supported"])
+        self.assertEqual(result["configuration"]["owner_grant"]["scope"], "profile")
+
     def test_replace_temporary_grant_on_upgraded_worker(self):
         from buzz_server.identity import public, schnorr_sign
         key = "0" * 63 + "1"
@@ -612,7 +655,7 @@ class DedicatedCliTests(unittest.TestCase):
             self.assertNotIn(sig, manifest.read_text() + str(self.call("status", "assistant")))
 
         install("--expires", "4294967295")
-        self.assertEqual(grant(), {"state": "temporary", "expires": 4294967295})
+        self.assertEqual(grant(), {"state": "temporary", "scope": "profile", "expires": 4294967295})
         # v0.8.1 kept the cutoff only with the service account's signature.
         prior = read_json(manifest)
         del prior["initial_owner_lifetime_supported"], prior["owner_expires"]
@@ -624,7 +667,7 @@ class DedicatedCliTests(unittest.TestCase):
             self.call("worker", "upgrade", "assistant")
         self.assertEqual(grant(), {"state": "legacy"})
         install()
-        self.assertEqual(grant(), {"state": "permanent"})
+        self.assertEqual(grant(), {"state": "permanent", "scope": "profile"})
         self.assertEqual(self.call("worker", "rollback", "assistant", success=False)["code"], "owner_enrolled")
         self.call("owner", "clear", "assistant")
         self.assertIsNone(grant())

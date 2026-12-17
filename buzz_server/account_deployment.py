@@ -32,8 +32,10 @@ def valid_worker(value):
         return False
     if set(value) == {"legacy"}:
         return value["legacy"] in ("exec", "notify")
-    if (set(value) - {"sender_policy_supported", "enrollment_supported", "owner_lifetime_supported"} != {"slot", "version", "sha256", "tools"}
+    if (set(value) - {"sender_policy_supported", "enrollment_supported", "owner_lifetime_supported",
+                      "full_ownership_supported"} != {"slot", "version", "sha256", "tools"}
             or value.get("enrollment_supported", True) is not True
+            or value.get("full_ownership_supported", True) is not True
             or value.get("owner_lifetime_supported", True) is not True
             or value.get("sender_policy_supported", True) is not True or not valid_slot(value["slot"])
             or not isinstance(value["version"], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value["version"])
@@ -66,7 +68,7 @@ def same_slot(left, right):
 
 def worker_metadata(payload):
     return {"version": __version__, "sha256": hashlib.sha256(payload).hexdigest(), "sender_policy_supported": True,
-            "enrollment_supported": True, "owner_lifetime_supported": True,
+            "enrollment_supported": True, "owner_lifetime_supported": True, "full_ownership_supported": True,
             "tools": {p["name"]: {"version": p["version"], "sha256": p["sha256"]} for p in dependencies.PACKAGES}}
 
 
@@ -152,6 +154,15 @@ class Deployment:
         if worker is None or "legacy" in worker:
             return doc.get("initial_owner_lifetime_supported", False)
         return worker.get("owner_lifetime_supported", False)
+
+    def supports_full_ownership(self, doc, worker=None):
+        if not self.supports_owner_lifetime(doc, worker):
+            return False
+        if worker is None and self.record:
+            worker = self.record["active"]["worker"]
+        if worker is None or "legacy" in worker:
+            return doc.get("initial_full_ownership_supported", False)
+        return worker.get("full_ownership_supported", False)
 
     def validate(self, supervisor):
         if supervisor.payload is not None:
@@ -263,7 +274,9 @@ class Deployment:
                 raise Error("rollback_unavailable", f"No previous {field} revision is available.")
             if field == "worker" and "legacy" in candidate and active["prompt"] is not None:
                 raise Error("prompt_active", f"Run buzz-server prompt clear {doc['id']} before rolling back to the original worker.")
-            if field == "worker" and "enrolled_owner" in doc and not self.supports_owner_lifetime(doc, candidate):
+            if field == "worker" and "enrolled_owner" in doc and (
+                    not self.supports_owner_lifetime(doc, candidate)
+                    or doc.get("owner_full") and not self.supports_full_ownership(doc, candidate)):
                 raise Error("owner_enrolled", "This previous worker cannot preserve the installed owner grant.")
             if (field == "worker" and "sender_policy" in doc
                     and not self.supports_sender_policy(doc, candidate)):

@@ -99,7 +99,8 @@ def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
     optional = {"creation_id", "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
-                "enrolled_owner", "owner_expires", "profile_change_pending"}
+                "enrolled_owner", "owner_expires", "profile_change_pending", "owner_full",
+                "initial_full_ownership_supported"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
             or "creation_id" in value and (value.get("phase") != "creating"
                                            or not isinstance(value["creation_id"], str)
@@ -110,6 +111,8 @@ def load(bindings, ident):
             or value.get("initial_sender_policy_supported", True) is not True
             or value.get("initial_enrollment_supported", True) is not True
             or value.get("initial_owner_lifetime_supported", True) is not True
+            or value.get("initial_full_ownership_supported", True) is not True
+            or "owner_full" in value and (value["owner_full"] is not True or value.get("owner_expires", 0) is not None)
             or "owner_expires" in value and ("enrolled_owner" not in value or
                     value["owner_expires"] is not None and (type(value["owner_expires"]) is not int
                                                             or not 0 < value["owner_expires"] <= 4294967295))
@@ -315,6 +318,7 @@ class Lifecycle:
         doc["initial_sender_policy_supported"] = True
         doc["initial_enrollment_supported"] = True
         doc["initial_owner_lifetime_supported"] = True
+        doc["initial_full_ownership_supported"] = True
         self.apply(doc, candidate, prompt)
         self.commands.progress("Installing the stopped system service and checking it with systemd.")
         self.supervisor.install()
@@ -381,6 +385,7 @@ class Lifecycle:
                 "service_account": {"uid": self.binding.uid, "name": self.binding.account},
                 "configuration": {"harness": kind, "provider": kind + "-managed", "model": None,
                                   "profile_configured": True, "prompt_configured": True, "prompt_source": prompt_source,
+                                  "full_ownership_supported": self.deployment.supports_full_ownership(doc),
                                   **enrollment.summary(doc, current_worker=self.deployment.supports_owner_lifetime(doc)),
                                   **({"profile_change_pending": True} if doc.get("profile_change_pending") else {}),
                                   "sender_policy": (None if doc.get("sender_policy_pending")

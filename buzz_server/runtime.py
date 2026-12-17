@@ -13,7 +13,7 @@ from .errors import Error
 from . import dependencies
 from .identity import public
 from .observations import Observations
-from .profile import publish_profile, verified_owner_cutoff
+from .profile import full_auth_env, publish_profile
 from .storage import atomic, private_dir, read_private, write_json
 
 
@@ -188,8 +188,7 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
     # Enforce on every launch too. Draft definitions with an insecure relay
     # remain readable by stop/delete so they can still be taken out of service.
     validate_relay_transport(c["relay_url"])
-    if "owner_auth" in doc:
-        verified_owner_cutoff(doc["owner_auth"], doc["identity"], c["owner"])
+    authorization = full_auth_env(doc)
     key = read_private(directory / "identity.key", 64).decode("ascii")
     if public(key) != doc["identity"]:
         raise Error("identity_mismatch", "Identity file does not match the managed public identity; restore the correct key before starting.")
@@ -231,6 +230,7 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
     if snapshot and tools is None:
         atomic(acp_config, b"")
     env["BUZZ_PRIVATE_KEY"] = key
+    env.update(authorization)
     if kind == "codex":
         # Supply the thread tool via the adapter's session configuration. No
         # signing key or persistent edits to the provider's login settings.
