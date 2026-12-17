@@ -17,7 +17,7 @@ jobs:
   offline:
     name: Offline verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -81,3 +81,7 @@ jobs:
               -p Delegate=yes -p MemoryMax=1G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=300 \
               /usr/bin/python3 -IB "$PWD/scripts/acceptance.py" --disposable --tools "$tools" "${extra[@]}"
           done
+      - name: Verify the signed thread in pinned Buzz Mobile
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 16
+        run: timeout 900s bash scripts/acceptance_mobile.sh --disposable "$RUNNER_TEMP/reply-events.json"
