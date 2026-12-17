@@ -67,7 +67,7 @@ def send(store, ident, binary, args):
     check(re.fullmatch("[a-f0-9]{64}", parent) and config.text(content, 16384) and content.strip())
     doc = store.load(ident)
     c = doc["config"]
-    check(doc["desired"] == "running" and c["harness"]["kind"] == "codex")
+    check(doc["desired"] == "running" and c["harness"]["kind"] in ("codex", "claude-code"))
     config.require_current(c)
     config.validate_relay_transport(c["relay_url"])
     directory = store.directory(ident)

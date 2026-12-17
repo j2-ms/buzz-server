@@ -63,6 +63,7 @@ def next_item(model, body):
             require(any(model.token in json.dumps(item) for item in body["input"] if item.get("role") == "user"))
             if not model.signed_reply:
                 return completion()
+            require(any(model.parent in json.dumps(item) for item in body["input"] if item.get("role") == "user"))
             # Codex defers MCP tools when the Responses model supports tool search.
             # https://github.com/openai/codex/blob/rust-v0.160.1/codex-rs/core/tests/suite/rmcp_client.rs#L1081-L1110
             if has_reply(body["tools"]):

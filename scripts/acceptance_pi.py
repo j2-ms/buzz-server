@@ -51,6 +51,7 @@ def next_chunk(model, body):
         last = body["messages"][-1]
         if model.requests == 1:
             require(model.command and last["role"] == "user" and model.token in json.dumps(last["content"]))
+            require(model.parent in json.dumps(last["content"]))
             require(any(t.get("type") == "function" and t["function"]["name"] == "bash" for t in body["tools"]))
             arguments = json.dumps({"command": model.command, "timeout": 10})
             call = {"index": 0, "id": CALL, "type": "function", "function": {"name": "bash", "arguments": arguments}}
@@ -147,7 +148,8 @@ def trial(root, args):
         try:
             require(relay.ready.wait(15) and bridge.poll() is None)
             event = mention(tools, relay, owner, agent[1], "Disposable Pi trial " + model.token)
-            model.command = fixed_reply(tools, relay, event["id"])
+            model.parent = event["id"]
+            model.command = fixed_reply(tools, relay, model.parent)
             relay.deliver(event)
             print("PASS verified and delivered a signed owner mention", flush=True)
             require(finished.wait(45) and "end_turn" in flags and bridge.poll() is None)

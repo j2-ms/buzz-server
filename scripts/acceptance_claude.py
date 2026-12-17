@@ -3,8 +3,8 @@
 
 Run only in the unprivileged PrivateNetwork=yes acceptance_harnesses unit.
 The gateway issues its own temporary credential. No Anthropic login, external
-model or shared user settings. With --signed-reply only the single synthetic
-reply command gets a disposable per-account rule and
+model or shared user settings. With --signed-reply only the worker's
+reply tool gets a disposable per-account rule and
 the trial requires a real Buzz CLI tool call and signed threaded readback.
 """
 import argparse
@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shlex
 import socket
 import subprocess
 import sys
@@ -22,13 +21,12 @@ import tempfile
 import threading
 from unittest.mock import patch
 from urllib.parse import urlsplit
-import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance_harnesses
 from acceptance_codex import serving, watch
 from acceptance_reply import TrialRelay, mention, require, stage
-from buzz_server import identity, runtime
+from buzz_server import identity, runtime, worker_payload
 from buzz_server.storage import Store, atomic
 
 
@@ -36,13 +34,7 @@ CALL = "toolu_buzz_fixture"
 REPLY = "Signed Claude fixture reply"
 
 
-def fixed_reply(tools, relay, parent):
-    # Never interpolate incoming message text, gateway data or tool output.
-    require(str(uuid.UUID(relay.channel, version=4)) == relay.channel)
-    require(re.fullmatch("[0-9a-f]{64}", parent))
-    require(relay.url == f"ws://127.0.0.1:{relay.server_port}" and 0 < relay.server_port < 65536)
-    return shlex.join([str(tools / "buzz"), "--relay", relay.url, "messages", "send",
-                       "--channel", relay.channel, "--reply-to", parent, "--content", REPLY])
+TOOL = "mcp__buzz_thread__reply"
 
 
 def block(model, body):
@@ -79,10 +71,11 @@ def block(model, body):
         model.received = True
         if not model.signed:
             return text
-        require(model.command and "Bash" in tools)
+        require(TOOL in tools and re.fullmatch("[0-9a-f]{64}", model.parent))
+        require(any(model.parent in json.dumps(msg["content"]) for msg in body["messages"] if msg["role"] == "user"))
         model.tool_sent = True
-        return {"type": "tool_use", "id": CALL, "name": "Bash",
-                "input": {"command": model.command, "description": "Send the disposable Buzz reply"}}
+        return {"type": "tool_use", "id": CALL, "name": TOOL,
+                "input": {"parent": model.parent, "content": REPLY}}
 
 
 def response(body, content):
@@ -148,7 +141,7 @@ class Gateway(ThreadingHTTPServer):
         self.credential = secrets.token_hex(32)
         self.nonce = secrets.token_hex(16)
         self.signed = signed
-        self.command = None
+        self.parent = None
         self.lock = threading.Lock()
         self.received = self.tool_sent = self.tool_returned = self.tool_failed = False
         self.auxiliary = 0
@@ -174,13 +167,27 @@ def prepare(root, tools, args, relay, agent, owner, model):
                   "profile": {"name": "Fixture agent", "avatar": "", "about": ""},
                   "provider": {"kind": "claude-code-managed"},
                   "harness": {"kind": "claude-code", "command": runtime.ADAPTERS["claude-code"]}}
+    doc = {"id": "trial", "identity": agent[1], "config": definition,
+           "version": 1, "revision": 1, "desired": "running"}
+    store.save(doc)
+    atomic(tools / "worker.pyz", worker_payload.build())
     # The upstream scratch packages are verified in main, as in the ACP smoke test.
     with (patch.dict(runtime.ADAPTERS, {"claude-code": str(bins / "claude-agent-acp")}),
           patch.dict(runtime.LOGIN, {"claude-code": (str(cli),)}), patch.object(runtime, "check_system_tool")):
-        cmd, env, work = runtime.prepare(store, {"id": "trial", "identity": agent[1], "config": definition}, tools=tools)
+        cmd, env, work = runtime.prepare(store, doc, tools=tools)
     # https://code.claude.com/docs/en/llm-gateway
     env.update(PATH=f"{tools}:{args.node.parent}:{bins}:/usr/bin:/bin", RUST_LOG="buzz_acp=info,pool::prompt=info",
                ANTHROPIC_BASE_URL=f"http://127.0.0.1:{model.server_port}", ANTHROPIC_AUTH_TOKEN=model.credential)
+    if model.signed:
+        # Exercise native user-scope setup with synthetic login settings.
+        setup = {k: v for k, v in env.items() if k != "BUZZ_PRIVATE_KEY"}
+        subprocess.run([cli, "mcp", "add", "--scope", "user", "buzz_thread", "--", "/usr/bin/python3", "-I",
+                        str(tools / "worker.pyz"), "--reply-tool", str(store.root), doc["id"]],
+                       cwd=work, env=setup, timeout=20, check=True, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        settings = {"permissions": {"allow": [TOOL]}}
+        atomic(Path(env["CLAUDE_CONFIG_DIR"]) / "settings.json", json.dumps(settings).encode())
+        print("PASS Claude user-scoped reply tool registered", flush=True)
     return cmd, env, work
 
 
@@ -192,12 +199,6 @@ def trial(root, args):
     with (serving(TrialRelay(root, agent[1], owner[1], outsider[1])) as relay,
           serving(Gateway(args.signed_reply)) as model):
         cmd, env, work = prepare(root, tools, args, relay, agent, owner, model)
-        event = mention(tools, relay, owner, agent[1], "Disposable Claude trial " + model.nonce)
-        if model.signed:
-            model.command = fixed_reply(tools, relay, event["id"])
-            # A fresh account grants only this one exact synthetic command.
-            settings = {"permissions": {"allow": ["Bash(" + model.command + ")"]}}
-            atomic(Path(env["CLAUDE_CONFIG_DIR"]) / "settings.json", json.dumps(settings).encode())
         bridge = subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         finished = threading.Event()
@@ -206,6 +207,8 @@ def trial(root, args):
         monitor.start()
         try:
             require(relay.ready.wait(15) and bridge.poll() is None)
+            event = mention(tools, relay, owner, agent[1], "Disposable Claude trial " + model.nonce)
+            model.parent = event["id"]
             relay.deliver(event)
             print("PASS delivered verified signed owner mention to Claude bridge", flush=True)
             require(finished.wait(50) and "end_turn" in flags and bridge.poll() is None)
@@ -240,7 +243,7 @@ def trial(root, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable", required=True, action="store_true")
-    parser.add_argument("--signed-reply", action="store_true", help="Require signed threaded readback via Bash")
+    parser.add_argument("--signed-reply", action="store_true", help="Require signed threaded readback via the worker reply tool")
     parser.add_argument("--stage", required=True, type=Path)
     parser.add_argument("--tools", required=True, type=Path)
     parser.add_argument("--node", required=True, type=Path)
