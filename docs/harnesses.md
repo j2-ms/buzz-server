@@ -92,7 +92,7 @@ completion message alone does not prove delivery.
 
 The tool supports kind-9 messages with one channel tag. It accepts the
 principal, configured allowed senders, or a verified same-owner agent with
-a current time-limited kind-0 grant. For allowlisted senders and `anyone`,
+a permanent or unexpired temporary kind-0 grant. For allowlisted senders and `anyone`,
 the tool queries signed kind-39000 channel metadata. Direct messages and
 unresolved channels require the principal or a verified same-owner agent.
 The tool cannot prove an allowed message is the most

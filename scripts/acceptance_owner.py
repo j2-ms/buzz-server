@@ -60,6 +60,7 @@ def profiles(root):
             if ident == "existing":
                 publish("before enrollment", False)
             request = fixture.call("owner", "request", ident)
+            require(request["conditions"] == "kind=0")
             tag = root / "grant"
             signature = schnorr_sign(owner_key, bytes.fromhex(request["digest"])).hex()
             write_json(tag, ["auth", principal, request["conditions"], signature])
@@ -70,6 +71,17 @@ def profiles(root):
             fixture.write_config(fixture.c)
             fixture.call("configure", ident, "--config", str(fixture.config_path))
             publish(ident + " after reconfiguration", True)
+            if ident == "existing":
+                cutoff = int(time.time()) + 600
+                temporary = fixture.call("owner", "request", ident, "--expires", str(cutoff))
+                signature = schnorr_sign(owner_key, bytes.fromhex(temporary["digest"])).hex()
+                write_json(tag, ["auth", principal, temporary["conditions"], signature])
+                with patch.object(FakeSystemd, "stopped", return_value=True, create=True):
+                    fixture.call("owner", "enroll", ident, "--file", str(tag))
+                publish("temporary grant", True)
+                with patch("buzz_server.profile.time") as clock:
+                    clock.time.return_value = cutoff
+                    publish("expired grant", False)
         return events
     finally:
         fixture.doCleanups()
@@ -118,7 +130,11 @@ def desktop_sessions(app_process, root, tools, relay, agent, owner, outsider, ou
         send("list")
         ref = {k: created[k] for k in ("id", "identity", "revision")}
         require(ref["identity"] == agent[1])
-        request = fixture.call("owner", "request", "assistant")
+        request = send("owner-request", **ref)
+        require(request["conditions"] == "kind=0")
+        temporary = send("owner-request", **ref, expires=2051222400)
+        require(temporary["conditions"] == "kind=0&created_at<2051222400")
+        require(send("owner-request", **ref) == request)
         tag = ["auth", owner[1], request["conditions"], schnorr_sign(owner[0], bytes.fromhex(request["digest"])).hex()]
         write_json(root / "grant", tag)
         fixture.call("owner", "enroll", "assistant", "--file", str(root / "grant"))
@@ -270,8 +286,16 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await click("Create stopped agent");
   await screen.findByText(/Created and stopped/);
   const key = screen.getByText(/^[0-9a-f]{64}$/).textContent;
+  await click("Owner signing");
+  await screen.findByText(/Permanent grant · no expiry/, {}, { timeout: 20000 });
+  enter(/Temporary grant cutoff/, "2035-01-01T00:00");
+  await click("Request temporary grant");
+  await screen.findByText(/Temporary grant until 2035-01-01/, {}, { timeout: 20000 });
+  await click("Request permanent grant");
+  await screen.findByText(/Permanent grant · no expiry/, {}, { timeout: 20000 });
   await click("Refresh agents");
   await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
+  expect(screen.getByText(/Permanent owner grant installed locally/)).toBeVisible();
   await click("Start");
   await screen.findByText(/Host confirmed start/, {}, { timeout: 20000 });
   first.unmount();
@@ -352,7 +376,7 @@ def main():
             test.write((ROOT / "desktop/plugin.js").read_text())
             test.write(DESKTOP_TEST.replace("BUZZ_SERVER_FIXTURE", json.dumps(fixture)))
             test.flush()
-            env = {"PATH": os.environ["PATH"], "HOME": scratch, "CI": "true", "BUZZ_TEST_WORKERS": "1"}
+            env = {"PATH": os.environ["PATH"], "HOME": scratch, "TZ": "UTC", "CI": "true", "BUZZ_TEST_WORKERS": "1"}
             command = [app / "node_modules/.bin/vitest", "run", str(Path(test.name).relative_to(app))]
             with subprocess.Popen(command, cwd=app, env=env) as process:
                 try:

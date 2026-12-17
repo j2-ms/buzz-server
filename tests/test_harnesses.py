@@ -32,6 +32,22 @@ class HarnessTests(unittest.TestCase):
                   "harness": {"kind": "codex", "command": "/usr/local/bin/codex-acp"},
                   "provider": {"kind": "codex-managed"}}
 
+    def test_expired_grant_permits_launch_only_if_authentic(self):
+        from buzz_server.identity import public, schnorr_sign
+        from buzz_server.profile import owner_digest
+        owner_key = "02" * 32
+        owner = self.c["owner"] = public(owner_key)
+        agent = public("0" * 63 + "1")
+        conditions = "kind=0&created_at<101"
+        tag = ["auth", owner, conditions, schnorr_sign(owner_key, owner_digest(agent, conditions)).hex()]
+        doc = {"id": "fixture", "config": self.c, "identity": agent, "owner_auth": tag}
+        with patch.object(runtime, "check_system_tool"), patch.object(runtime, "help_check"):
+            runtime.prepare(self.store, doc, tools=self.tools)
+            tag[3] = "00" * 64
+            with self.assertRaises(Error) as error:
+                runtime.prepare(self.store, doc, tools=self.tools)
+            self.assertEqual(error.exception.code, "invalid_attestation")
+
     def launch(self, login):
         config.validate(self.c)
         self.assertTrue(config.current(self.c))

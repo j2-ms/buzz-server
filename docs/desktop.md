@@ -79,9 +79,13 @@ operator's own terminal. Connection Test and inventory work without sudo.
 - Choose **Refresh agents** to read the current host inventory. Create an
   agent for an available grant, choose its profile and prompt and supply
   the principal's public key and relay. Creation leaves it stopped.
-  [Owner signing](enrollment.md) is optional. Check the displayed keys and
-  relay implications before signing on the owner's device. Paste only the
-  signed JSON tag. No remote private key is requested.
+  [Owner signing](enrollment.md) is optional. With v0.8.2, grants default
+  to permanent. For a temporary grant choose a local cutoff, click
+  **Request temporary grant** and check the UTC time. Verify both keys,
+  lifetime and relay implications on the owner's device. Paste only the
+  signed JSON tag. Refresh to see local grant status. While stopped,
+  **Provider and worker → Clear owner grant** removes it from future
+  profiles on this host. Clearing cannot revoke copies. Restart to publish.
 - In a trusted interactive operator terminal run
   `buzz-server inference configure assistant` and complete provider setup.
   Follow [relay admission and first reply](quickstart.md#first-reply).

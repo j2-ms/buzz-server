@@ -93,6 +93,24 @@ class ThreadReplyTests(unittest.TestCase):
                     self.send(parent=message["id"])
         self.run_cli.assert_not_called()
 
+    def test_same_owner_grant_must_still_be_current(self):
+        from buzz_server.errors import Error
+        other = identity.generate()
+        event = self.message(other)
+        for conditions in ("kind=0", "kind=0&created_at<1742000002"):
+            signature = identity.schnorr_sign(self.owner[0], profile.owner_digest(other[1], conditions)).hex()
+            tag = ["auth", self.owner[1], conditions, signature]
+            metadata = profile.signed_event(*other, 0, '{"is_agent":true}', [tag], 1742000001)
+            self.post.side_effect = [[event], [metadata]]
+            if conditions == "kind=0":
+                self.send(parent=event["id"])
+                self.run_cli.assert_called_once()
+                self.run_cli.reset_mock()
+            else:
+                with self.assertRaises(Error):
+                    self.send(parent=event["id"])
+                self.run_cli.assert_not_called()
+
     def test_signed_same_owner_agent_and_revoked_state(self):
         other = identity.generate()
         event = self.message(other)

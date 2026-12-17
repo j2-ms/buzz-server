@@ -592,6 +592,44 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(reset["configuration"]["sender_policy"]["mode"], "owner-only")
         self.assertNotIn("sender_policy", self.requests[-1][1]["config"])
 
+    def test_replace_temporary_grant_on_upgraded_worker(self):
+        from buzz_server.identity import public, schnorr_sign
+        key = "0" * 63 + "1"
+        write_json(self.config, {**read_json(self.config), "owner": public(key)})
+        created = self.create()
+        proof = self.prompt.parent / "tag"
+        manifest = manifest_path(self.bindings, "assistant")
+
+        def grant():
+            return self.call("status", "assistant")["configuration"].get("owner_grant")
+
+        def install(*args):
+            request = self.call("owner", "request", "assistant", *args)
+            sig = schnorr_sign(key, bytes.fromhex(request["digest"])).hex()
+            write_json(proof, ["auth", public(key), request["conditions"], sig])
+            result = self.call("owner", "enroll", "assistant", "--file", str(proof))
+            self.assertEqual(result["identity"], created["identity"])
+            self.assertNotIn(sig, manifest.read_text() + str(self.call("status", "assistant")))
+
+        install("--expires", "4294967295")
+        self.assertEqual(grant(), {"state": "temporary", "expires": 4294967295})
+        # v0.8.1 kept the cutoff only with the service account's signature.
+        prior = read_json(manifest)
+        del prior["initial_owner_lifetime_supported"], prior["owner_expires"]
+        write_json(manifest, prior)
+        self.assertEqual(grant(), {"state": "upgrade_required"})
+        self.assertEqual(self.call("owner", "request", "assistant", success=False)["code"], "worker_upgrade_required")
+        packages, staging = self.upgrade_fixture()
+        with packages, staging:
+            self.call("worker", "upgrade", "assistant")
+        self.assertEqual(grant(), {"state": "legacy"})
+        install()
+        self.assertEqual(grant(), {"state": "permanent"})
+        self.assertEqual(self.call("worker", "rollback", "assistant", success=False)["code"], "owner_enrolled")
+        self.call("owner", "clear", "assistant")
+        self.assertIsNone(grant())
+        self.assertEqual(self.call("worker", "rollback", "assistant")["identity"], created["identity"])
+
     def test_owner_enrollment_retries_and_blocks_rollback_to_unsupported_worker(self):
         from buzz_server.identity import public, schnorr_sign
         key = "0" * 63 + "1"
