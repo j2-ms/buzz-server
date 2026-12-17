@@ -2,6 +2,23 @@
 
 Run the unit tests as described in [Contributing](../CONTRIBUTING.md#develop-and-verify).
 
+## Desktop management and owner enrollment
+
+Use the [Desktop test procedure](desktop.md#verification-limits) on a disposable
+Ubuntu runner. Run the standalone Node transport tests with
+`node --test tests/desktop.test.mjs`. Run the loopback SSH trial with
+`timeout 90s /usr/bin/python3 -B scripts/acceptance_ssh.py --disposable`.
+The [owner display trial](enrollment.md) additionally uses the upstream
+Desktop test environment. Its two-client test compares plugin requests with
+a synthetic operator CLI transcript across two independent React mounts.
+The CLI, pinned upstream profile verifier, and OpenSSH transport are exercised
+separately. This does not establish an end-to-end Mobile conversation.
+
+For source and release systemd acceptance, `scripts/acceptance.py --tools DIR`
+can copy the pinned Buzz pair into a temporary private tool directory after
+checking both member digests. See the [verification workflow](../.github/workflows/verify.yml)
+for the bounded commands with a delegated cgroup on disposable runners.
+
 ## Dedicated-account offline checks
 
 `test_account_cli.py` drives the operator CLI through guided/scripted creation,

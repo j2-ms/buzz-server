@@ -113,6 +113,13 @@ after normal channel admission. Compare **Managed by** with the expected
 owner. Repeat for a previously unattested agent after enrollment, then
 edit its profile, restart and repeat. Confirm the public key, private test
 file and sender policy are unchanged. Inspect the newest signed kind-0
-event on the same relay if the name is missing. The [Desktop verifier](https://github.com/block/buzz-app/blob/v1.0.6/src/features/agents/owner-attestation.ts)
+event on the same relay if the name is missing. The [Desktop verifier](https://github.com/block/buzz-app/blob/v1.0.19/src/features/agents/owner-attestation.ts)
 checks the exact tag, key, event kind and timestamp. A local installer
 acknowledgment alone cannot establish what the client displays.
+
+The [disposable Desktop test](../scripts/acceptance_owner.py) sends
+synthetic profiles through the loopback relay fixture and reads the signed
+events into Buzz Desktop v1.0.19's channel member dialog under jsdom.
+It covers initial enrollment, in-place enrollment, an unattested control
+and each enrolled agent after a profile edit. Use a separate trial to
+check your installed client and relay.
