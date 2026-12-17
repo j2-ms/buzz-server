@@ -54,9 +54,16 @@ def block(model, body):
             require(len(result) == 1 and model.tool_sent and not model.tool_returned)
             model.tool_returned = True
             # Only fixed categories survive the request, never raw tool output.
-            output = json.dumps(result[0].get("content", "")).lower()
+            output = json.dumps(result[0].get("content", ""))[:8192].lower()
             model.diagnostics = [token for token in ("permission", "denied", "not permitted",
-                                 "not found", "private key", "connection refused", "accepted")
+                                 "not found", "private key", "connection refused", "accepted",
+                                 "exit code", "error", "failed", "invalid", "missing", "required",
+                                 "refused", "rejected", "rejection", "cancel", "blocked", "not allowed",
+                                 "declined", "approved", "approval", "unable", "doesn't", "unrecognized",
+                                 "bash", "shell", "environment", "tool", "auth", "validation", "input",
+                                 "directory", "path", "sandbox", "operation", "read-only", "filesystem",
+                                 "access", "file", "argument", "cli", "buzz", "buzz_private_key",
+                                 "credential", "key", "relay", "network", "timed out", "event_id")
                                  if token in output]
             model.tool_failed = result[0].get("is_error", False) is not False
             return text
@@ -200,8 +207,10 @@ def trial(root, args):
             if not model.signed:
                 print("PASS Claude Code text turn using loopback gateway (signed reply unverified)", flush=True)
                 return
+            replies = relay.readback(owner, {"kinds": [9], "authors": [agent[1]]})
+            print(f"Claude signed relay readback count={len(replies)}", flush=True)
             require(model.tool_sent and model.tool_returned and not model.tool_failed)
-            reply, = relay.readback(owner, {"kinds": [9], "authors": [agent[1]]})
+            reply, = replies
             require(reply["kind"] == 9 and reply["pubkey"] == agent[1] and reply["content"] == REPLY)
             require([t for t in reply["tags"] if t[0] == "h"] == [["h", relay.channel]])
             require([t for t in reply["tags"] if t[0] == "e"] == [["e", event["id"], "", "reply"]])

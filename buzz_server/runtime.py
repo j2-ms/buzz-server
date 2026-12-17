@@ -231,6 +231,14 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
     if snapshot and tools is None:
         atomic(acp_config, b"")
     env["BUZZ_PRIVATE_KEY"] = key
+    if kind == "codex":
+        # Supply the thread tool via the adapter's session configuration. No
+        # signing key or persistent edits to the provider's login settings.
+        payload = (tools or store.root.parent) / "worker.pyz"
+        server = {"command": "/usr/bin/python3", "required": True,
+                  "args": ["-I", str(payload), "--reply-tool", str(store.root), doc["id"]]}
+        env["CODEX_CONFIG"] = json.dumps({"mcp_servers": {"buzz_thread": server},
+                                          "shell_environment_policy": {"exclude": ["BUZZ_PRIVATE_KEY", "BUZZ_AUTH_TAG"]}})
     command = [acp, "--relay-url", c["relay_url"], "--agent-owner", c["owner"],
                "--agent-command", adapter, "--agent-args", arguments,
                "--system-prompt-file", str(prompt_path), "--session-title", c["profile"]["name"],
