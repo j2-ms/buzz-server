@@ -21,7 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from buzz_server.identity import generate, schnorr_sign
 from buzz_server.profile import publish_profile, signed_event
-from buzz_server.storage import Store, write_json
+from buzz_server.storage import Store, atomic, read_json, write_json
+sys.path.insert(0, str(ROOT / "scripts"))
+from acceptance_reply import TrialRelay, mention, require, stage, worker
 from fixture_relay import Relay
 from test_account_cli import DedicatedCliTests
 from test_cli import CliTests, FakeSystemd
@@ -75,22 +77,39 @@ def profiles(root):
         relay.server_close()
 
 
-def desktop_transcript():
-    """Record exact request/response pairs against one synthetic system manager."""
+def desktop_sessions(app_process, root, tools, relay, agent, owner, outsider, output):
+    """Service requests from two page mounts against one synthetic authority."""
     fixture = DedicatedCliTests()
-    steps = []
+    turns = None
+    sequence = 0
 
     def send(action, **fields):
-        request = {"protocol": 1, "action": action, **fields}
-        with (patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "buzz-server-desktop-v1"}),
-              patch("sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(request).encode())))):
-            result = fixture.call("desktop", "--grant", "assistant=fixture")
-        steps.append({"request": request, "data": result})
+        nonlocal sequence
+        sequence += 1
+        path = root / f"request-{sequence}"
+        deadline = time.monotonic() + 45
+        while not path.exists():
+            if app_process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(f"No Desktop request for {action} at step {sequence}")
+            time.sleep(0.01)
+        payload = path.read_bytes()
+        if json.loads(payload) != {"protocol": 1, "action": action, **fields}:
+            raise RuntimeError(f"Unexpected Desktop request at step {sequence} ({action})")
+        if action == "closed":
+            # Test signal from the first page's unmount, never an SSH action.
+            result = {}
+        else:
+            with (patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "buzz-server-desktop-v1"}),
+                  patch("sys.stdin", io.TextIOWrapper(io.BytesIO(payload)))):
+                result = fixture.call("desktop", "--grant", "assistant=fixture")
+        write_json(root / f"response-{sequence}", result)
         return result
 
     try:
         fixture.setUp()
-        definition = {"relay_url": "wss://relay.example.test", "owner": "ab" * 32,
+        fixture.initial_identity = agent[1]
+        write_json(fixture.config, {**read_json(fixture.config), "owner": owner[1]})
+        definition = {"relay_url": relay.url, "owner": owner[1],
                       "profile": {"name": "First", "about": "", "avatar": ""},
                       "prompt": "SYNTHETIC-PRIVATE", "sender_policy": {"mode": "owner-only", "allowlist": []}}
         send("probe")
@@ -98,13 +117,44 @@ def desktop_transcript():
         created = send("create", id="assistant", definition=definition)
         send("list")
         ref = {k: created[k] for k in ("id", "identity", "revision")}
-        fixture.call("status", "assistant")
-        send("start", **ref)
+        require(ref["identity"] == agent[1])
+        request = fixture.call("owner", "request", "assistant")
+        tag = ["auth", owner[1], request["conditions"], schnorr_sign(owner[0], bytes.fromhex(request["digest"])).hex()]
+        write_json(root / "grant", tag)
+        fixture.call("owner", "enroll", "assistant", "--file", str(root / "grant"))
+        ref["revision"] = fixture.call("status", "assistant")["revision"]
         send("list")
+        send("start", **ref)
+        store = Store(root / "service")
+        directory = store.directory("assistant")
+        atomic(directory / "identity.key", agent[0].encode())
+        applied, = [data for op, data in fixture.requests if op == "apply"]
+        atomic(directory / "user-prompt.txt", applied["prompt"].encode())
+        doc = {**fixture.target_doc, "id": "assistant", "owner_auth": tag,
+               "config": {**applied["config"], "prompt_file": str(directory / "user-prompt.txt")}}
+        turns = worker(root, tools, relay, agent, owner, outsider, restored=(store, doc))
+        bridge = next(turns)
+        send("list")
+        send("closed")
+        events = next(turns)
+        require(events[-1]["pubkey"] == created["identity"] and bridge.poll() is None)
+        with output.open("xb") as stream:
+            stream.write(json.dumps(events).encode())
+        print("PASS signed reply from the Desktop identity after the first client closed", flush=True)
         send("probe")
         second = send("list")["agents"][0]
         fixture.assertEqual(second["identity"], ref["identity"])
         fixture.assertTrue(second["runtime_started"])
+        send("stop", **ref)
+        require(fixture.call("status", "assistant")["desired"] == "stopped")
+        turns.close()
+        require(bridge.poll() is not None)
+        mention(tools, relay, owner, agent[1], "Stopped control")
+        require(relay.readback(owner, {"kinds": [9], "authors": [agent[1]]}) == [events[-1]])
+        print("PASS second Desktop stopped the bridge and no second reply was published", flush=True)
+        send("list")
+        fixture.call("start", "assistant")
+        send("list")
         profile = send("profile-show", **ref)["profile"]
         fixture.assertEqual(profile, definition["profile"])
         new_profile = {**profile, "name": "Renamed", "about": "Updated by the second client"}
@@ -138,8 +188,9 @@ def desktop_transcript():
         fixture.assertTrue(send("delete", **ref)["data_retained"])
         send("list")
         fixture.assertEqual(fixture.call("list"), {"agents": []})
-        return steps
     finally:
+        if turns is not None:
+            turns.close()
         fixture.doCleanups()
 
 
@@ -161,8 +212,19 @@ it.each(BUZZ_SERVER_CASES)("Buzz Server $stage", async ({ profile, manager, link
 
 DESKTOP_TEST = """
 import * as React from "react";
+import * as ipc from "node:fs";
 it("two independent Desktop pages manage the same host agent", async () => {
-  const steps = BUZZ_SERVER_TRANSCRIPT;
+  const { root, relay, owner } = BUZZ_SERVER_FIXTURE;
+  let sequence = 0;
+  async function exchangeFixture(payload) {
+    const n = ++sequence;
+    const path = root + "/request-" + n;
+    ipc.writeFileSync(path + ".temp", payload, { mode: 0o600 });
+    ipc.renameSync(path + ".temp", path);
+    const response = root + "/response-" + n;
+    while (!ipc.existsSync(response)) await new Promise(resolve => setTimeout(resolve, 10));
+    return JSON.parse(ipc.readFileSync(response, "utf8"));
+  }
   const host = { async spawn(id, options) {
     expect(id).toBe("ssh");
     expect(options.args).not.toContain("SYNTHETIC-PRIVATE");
@@ -170,10 +232,9 @@ it("two independent Desktop pages manage the same host agent", async () => {
     return {
       exited: new Promise(resolve => { finish = resolve; }),
       async end(payload) {
-        const step = steps.shift();
         try {
-          expect(JSON.parse(payload)).toEqual(step.request);
-          options.onStdout(JSON.stringify({ schema_version: 1, operation: "desktop", ok: true, data: step.data }));
+          const data = await exchangeFixture(payload);
+          options.onStdout(JSON.stringify({ schema_version: 1, operation: "desktop", ok: true, data }));
           finish(0);
         } catch (error) {
           finish(1);
@@ -192,15 +253,15 @@ it("two independent Desktop pages manage the same host agent", async () => {
     const mounted = render(React.createElement(page.component));
     enter("Run target", "fixture");
     await click("Connection Test");
-    await screen.findByText(/Connected to Buzz Server/);
+    await screen.findByText(/Connected to Buzz Server/, {}, { timeout: 25000 });
     await click("Refresh agents");
-    await screen.findByText(/Loaded agents/);
+    await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
     return mounted;
   }
   function fill(name) {
     enter("Display name", name);
-    enter(/Relay URL/, "wss://relay.example.test");
-    enter(/Principal public key/, "ab".repeat(32));
+    enter(/Relay URL/, relay);
+    enter(/Principal public key/, owner);
     enter("System prompt", "SYNTHETIC-PRIVATE");
   }
   const first = await open();
@@ -209,11 +270,19 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await click("Create stopped agent");
   await screen.findByText(/Created and stopped/);
   const key = screen.getByText(/^[0-9a-f]{64}$/).textContent;
+  await click("Refresh agents");
+  await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
   await click("Start");
-  await screen.findByText(/Host confirmed start/);
+  await screen.findByText(/Host confirmed start/, {}, { timeout: 20000 });
   first.unmount();
+  await exchangeFixture(JSON.stringify({ protocol: 1, action: "closed" }));
   await open();
   expect(screen.getByText(key)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+  await click("Stop");
+  await screen.findByText(/Host confirmed stop/, {}, { timeout: 10000 });
+  await click("Refresh agents");
+  await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Edit profile");
   await screen.findByText(/Loaded the configured public profile/);
@@ -242,14 +311,13 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await click("Confirm");
   await screen.findByText(/Host confirmed prompt-clear/);
   await click("Stop");
-  await screen.findByText(/Host confirmed stop/);
+  await screen.findByText(/Host confirmed stop/, {}, { timeout: 10000 });
   await click("Remove");
   await click("Confirm");
   await screen.findByText(/Removed from management/);
   expect(screen.queryByText(key)).toBeNull();
   expect(screen.queryByRole("button", { name: /Create assistant/ })).toBeNull();
-  expect(steps).toHaveLength(0);
-}, 15000);
+}, 45000);
 """
 
 
@@ -257,7 +325,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable", action="store_true", required=True)
     parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--tools", type=Path, required=True)
+    parser.add_argument("--events", type=Path, required=True)
     args = parser.parse_args()
+    os.umask(0o077)
     if os.getuid() == 0:
         raise SystemExit("Run unprivileged.")
     app = args.app.resolve(strict=True)
@@ -269,15 +340,29 @@ def main():
         raise SystemExit("Use the supported Buzz Desktop test fixture.")
     with tempfile.TemporaryDirectory(prefix="buzz-owner-") as scratch:
         cases = profiles(Path(scratch))
-        transcript = desktop_transcript()
+        root = Path(scratch)
+        tools = root / "tools"
+        stage(args.tools, tools)
+        agent, owner, outsider = generate(), generate(), generate()
+        relay = TrialRelay(root, agent[1], owner[1], outsider[1])
+        Thread(target=relay.serve_forever, daemon=True).start()
+        fixture = {"root": scratch, "relay": relay.url, "owner": owner[1]}
         with tempfile.NamedTemporaryFile("w", prefix="BuzzServer", suffix=".test.tsx", dir=channels) as test:
             test.write(setup + DIALOG_TEST.replace("BUZZ_SERVER_CASES", json.dumps(cases)))
             test.write((ROOT / "desktop/plugin.js").read_text())
-            test.write(DESKTOP_TEST.replace("BUZZ_SERVER_TRANSCRIPT", json.dumps(transcript)))
+            test.write(DESKTOP_TEST.replace("BUZZ_SERVER_FIXTURE", json.dumps(fixture)))
             test.flush()
             env = {"PATH": os.environ["PATH"], "HOME": scratch, "CI": "true", "BUZZ_TEST_WORKERS": "1"}
-            subprocess.run([app / "node_modules/.bin/vitest", "run", str(Path(test.name).relative_to(app))],
-                           cwd=app, env=env, timeout=60, check=True)
+            command = [app / "node_modules/.bin/vitest", "run", str(Path(test.name).relative_to(app))]
+            with subprocess.Popen(command, cwd=app, env=env) as process:
+                try:
+                    desktop_sessions(process, root, tools, relay, agent, owner, outsider, args.events)
+                    require(process.wait(timeout=30) == 0)
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                    relay.shutdown()
+                    relay.server_close()
 
 
 if __name__ == "__main__":

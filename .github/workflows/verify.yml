@@ -54,6 +54,15 @@ jobs:
           test "$version" = "$(/usr/bin/python3 -IB "$stage/buzz-server.pyz" --version)"
           cmp "$stage/buzz-server.pyz" "$stage/rebuild.pyz"
           sha256sum "$stage/buzz-server.pyz" scripts/bootstrap.py
+      - name: Acquire verified Buzz tools for isolated trials
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$(id -u)" != 0
+          tools=$(mktemp -d "$RUNNER_TEMP/buzz-tools.XXXXXXXX")
+          timeout 120s /usr/bin/python3 -B -c 'from buzz_server.dependencies import acquire, PACKAGES, Path, sys; acquire(PACKAGES[0], Path(sys.argv[1]))' "$tools"
+          echo "BUZZ_FIXTURE_TOOLS=$tools" >> "$GITHUB_ENV"
       - name: Check signed profiles and two client sessions in pinned Buzz Desktop
         if: github.event_name == 'pull_request'
         timeout-minutes: 6
@@ -65,16 +74,15 @@ jobs:
           export PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
           node --version
           (cd "$app" && timeout 240s npx --yes pnpm@11.28.8 install --ignore-scripts --frozen-lockfile)
-          timeout 90s /usr/bin/python3 -IB scripts/acceptance_owner.py --disposable --app "$app"
+          timeout 90s /usr/bin/python3 -IB scripts/acceptance_owner.py --disposable --app "$app" \
+            --tools "$BUZZ_FIXTURE_TOOLS" --events "$RUNNER_TEMP/reply-events.json"
       - name: Check source and packaged CLI with pinned Buzz and loopback fixtures
         if: github.event_name == 'pull_request'
         timeout-minutes: 12
         run: |
           set -euo pipefail
           test "$(id -u)" != 0
-          tools=$(mktemp -d "$RUNNER_TEMP/buzz-tools.XXXXXXXX")
-          timeout 120s /usr/bin/python3 -B -c 'from buzz_server.dependencies import acquire, PACKAGES, Path, sys; acquire(PACKAGES[0], Path(sys.argv[1]))' "$tools"
-          timeout 90s /usr/bin/python3 -IB scripts/acceptance_reply.py --disposable --tools "$tools" --events "$RUNNER_TEMP/reply-events.json"
+          tools="$BUZZ_FIXTURE_TOOLS"
           for mode in source releases; do
             extra=()
             if [ "$mode" = releases ]; then extra+=(--releases); fi

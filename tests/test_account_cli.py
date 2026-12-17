@@ -167,7 +167,7 @@ class DedicatedCliTests(unittest.TestCase):
                 self.installs.append(header)
                 result = {"installed": True}
             elif operation == "apply":
-                identity = self.target_doc["identity"] if self.target_doc else "cd" * 32
+                identity = self.target_doc["identity"] if self.target_doc else getattr(self, "initial_identity", "cd" * 32)
                 self.target_doc = {"identity": identity, "revision": request["revision"], "desired": "stopped",
                                    "profile": request["config"]["profile"]}
                 result = {"identity": identity, "revision": request["revision"]}

@@ -133,3 +133,14 @@ loopback sshd to exercise host verification, key rejection, missing CLI and
 the non-mutating probe. `tests/test_account_cli.py` uses a synthetic system
 manager and verifies CLI and Desktop lifecycle calls share state. Neither
 proves a Mobile reply or native Desktop deployment.
+
+The disposable [two-client test](../scripts/acceptance_owner.py) mounts the
+plugin in the pinned Desktop test environment. A private test transport
+passes each request to the CLI against a synthetic dedicated manager.
+The fixture runs the pinned bridge with that identity and configuration.
+It delivers the owner mention after the first page closes and passes the
+signed events directly to the [Mobile widget test](../tests/mobile_readback.dart).
+The second page stops the bridge, observes a CLI restart, edits the public
+profile and exercises configuration, prompt and removal controls.
+The service manager, provider, ACP child and relay are synthetic.
+SSH and private systemd lifecycles run as separate checks.
