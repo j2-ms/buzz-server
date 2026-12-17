@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 import os
 import re
-import subprocess
+from subprocess import DEVNULL, run
 import sys
 import time
 from urllib.parse import urlsplit
@@ -76,11 +76,11 @@ def send(store, ident, binary, args):
     channel = channel_for(parent, doc, key)
     check(store.load(ident) == doc)
     # The key stays out of arguments. Reply text travels on stdin.
-    subprocess.run([str(binary), "--relay", c["relay_url"], "messages", "send",
-                    "--channel", channel, "--reply-to", parent, "--content", "-"],
-                   input=content.encode(), env={"HOME": str(directory / "home"), "PATH": "/usr/bin:/bin",
-                   "LANG": "C.UTF-8", "BUZZ_PRIVATE_KEY": key}, timeout=20, check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run([str(binary), "--relay", c["relay_url"], "messages", "send",
+        "--channel", channel, "--reply-to", parent, "--content", "-"],
+        input=content.encode(), env={"HOME": str(directory / "home"), "PATH": "/usr/bin:/bin",
+                                     "LANG": "C.UTF-8", "BUZZ_PRIVATE_KEY": key}, timeout=20, check=True,
+        stdout=DEVNULL, stderr=DEVNULL)
 
 
 def serve(store, ident, binary):

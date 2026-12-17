@@ -30,7 +30,7 @@ class ThreadReplyTests(unittest.TestCase):
         self.store.save(self.doc)
         self.event = self.message(self.owner)
         self.post = self.enterContext(patch.object(profile, "post", return_value=[self.event]))
-        self.run_cli = self.enterContext(patch.object(reply_tool.subprocess, "run"))
+        self.run_cli = self.enterContext(patch.object(reply_tool, "run"))
 
     def message(self, author, extra=None):
         return profile.signed_event(*author, 9, "Synthetic message", [["h", self.channel], *(extra or [])], 1742000000)

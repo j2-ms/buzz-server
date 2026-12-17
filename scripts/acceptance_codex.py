@@ -178,10 +178,14 @@ def prepare(root, tools, packages, node, relay, agent, owner, model):
         cmd, env, work = runtime.prepare(store, doc, tools=tools)
     env["PATH"] = f"{tools}:{node.parent}:{bins}:/usr/bin:/bin"
     env["RUST_LOG"] = "buzz_acp=info,pool::prompt=info"
+    server = json.loads(env["CODEX_CONFIG"])["mcp_servers"]["buzz_thread"]
     settings = f"""model = "gpt-5.5"
 model_provider = "fixture"
 check_for_update_on_startup = false
 # The disposable operator approves only the scoped tool on this loopback relay.
+[mcp_servers.buzz_thread]
+command = {json.dumps(server["command"])}
+args = {json.dumps(server["args"])}
 [mcp_servers.buzz_thread.tools.reply]
 approval_mode = "approve"
 [model_providers.fixture]
