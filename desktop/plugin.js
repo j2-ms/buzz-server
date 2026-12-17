@@ -63,10 +63,11 @@ export async function exchange(host, alias, action, fields = {}) {
         onStdout: data => { stdout = append(stdout, data); },
         onStderr: data => { stderr = append(stderr, data); },
       });
+      // A fast refusal can close stdin before SSH reports the reason.
+      process.end(payload).catch(() => {});
       code = await Promise.race([
         process.exited,
         new Promise((_, reject) => { timer = setTimeout(reject, action === "probe" ? 20000 : 300000); }),
-        new Promise((_, reject) => { process.end(payload).catch(reject); }),
       ]);
     } catch {
       if (process) await process.kill().catch(() => {});
@@ -92,6 +93,7 @@ export function apply(ctx) {
     const [alias, setAlias] = useState("");
     const [target, setTarget] = useState(null);
     const [agents, setAgents] = useState([]);
+    const [unavailable, setUnavailable] = useState(null);
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState("Choose a restricted OpenSSH alias to test the connection.");
     const [edit, setEdit] = useState(null);
@@ -101,7 +103,7 @@ export function apply(ctx) {
       type: "button", style: { ...field, cursor: "pointer" }, disabled: busy || disabled, onClick: click,
     }, name);
     function reset() {
-      setTarget(null); setAgents([]); setEdit(null); setGrant(null); confirm(null);
+      setTarget(null); setAgents([]); setUnavailable(null); setEdit(null); setGrant(null); confirm(null);
     }
     async function run(work) {
       if (busy) return;
@@ -112,7 +114,7 @@ export function apply(ctx) {
     const send = (action, fields) => exchange(ctx.host, alias, action, fields);
     async function refresh() {
       const result = await send("list");
-      setAgents(result.agents);
+      setAgents(result.agents); setUnavailable(result.unavailable);
       confirm(null); setEdit(null); setGrant(null);
     }
     const probe = () => run(async () => {
@@ -212,7 +214,10 @@ export function apply(ctx) {
         button("Connection Test", probe, !alias),
         target && button("Refresh agents", () => run(async () => { await refresh(); setNotice("Loaded agents from " + alias + "."); }))),
       h("p", { role: "status" }, notice),
-      target && h("div", { style: row }, ...Object.entries(target.grants).filter(([id]) => !agents.some(a => a.id === id))
+      target && !unavailable && h("p", null, "Refresh agents to see existing agents and creation options."),
+      unavailable && Object.entries(unavailable).map(([id, phase]) => h("p", { key: id }, id + (phase === "deleted" ?
+        " was removed. Its ID remains reserved." : " needs operator recovery in the host terminal (" + phase + ")."))),
+      target && unavailable && h("div", { style: row }, ...Object.entries(target.grants).filter(([id]) => !Object.hasOwn(unavailable, id) && !agents.some(a => a.id === id))
         .map(([id, account]) => button("Create " + id + " on " + account, () => setEdit({ id })))),
       edit && !edit.identity && editor(edit), ...agents.map(agentCard));
   }

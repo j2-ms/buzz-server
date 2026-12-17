@@ -252,7 +252,7 @@ class DedicatedCliTests(unittest.TestCase):
             self.assertFalse(request("probe")["buzz_response_verified"])
             self.assertEqual(before, set(self.store.root.rglob("*")))
             self.run.assert_not_called()
-            self.assertEqual(request("list"), {"agents": []})
+            self.assertEqual(request("list"), {"agents": [], "unavailable": {}})
             definition = {"relay_url": "wss://relay.example.test", "owner": "ab" * 32,
                           "profile": {"name": "Fixture", "avatar": "", "about": ""},
                           "prompt": "SYNTHETIC-PRIVATE-PROMPT"}
@@ -275,7 +275,7 @@ class DedicatedCliTests(unittest.TestCase):
             self.assertEqual(request("stop", **ref)["desired"], "stopped")
             self.call("start", "assistant")
             self.assertTrue(request("delete", **ref)["worker_stopped"])
-            self.assertEqual(request("list"), {"agents": []})
+            self.assertEqual(request("list"), {"agents": [], "unavailable": {"assistant": "deleted"}})
             self.assertEqual(self.call("list"), {"agents": []})
             self.assertEqual(self.private_state, b"SYNTHETIC-PRIVATE-STATE")
 

@@ -103,6 +103,7 @@ def serve(args):
             return create_dedicated(create, bindings, selected, prepared, None)
 
         agents = []
+        unavailable = {}
         for name in grants if op == "list" else (ident,):
             path = bindings.path(name)
             if op == "list" and not path.exists() and not path.is_symlink():
@@ -111,7 +112,8 @@ def serve(args):
             if bound.account != grants[name]:
                 denied()
             doc = account_lifecycle.load(bindings, name)
-            if doc["phase"] == "deleted" and op == "list":
+            if doc["phase"] != "ready" and op == "list":
+                unavailable[name] = doc["phase"]
                 continue
             if doc["phase"] != "ready" and not (op == "delete" and doc["phase"] in {"deleting", "unit_removed"}):
                 raise Error("account_incomplete", "Finish the interrupted lifecycle from the operator terminal.")
@@ -128,4 +130,4 @@ def serve(args):
             if op == "configure":
                 command.prepared = definition(request["definition"], previous=doc.get("harness", "goose"))
             return lifecycle.execute(command, doc)
-        return {"agents": agents}
+        return {"agents": agents, "unavailable": unavailable}
