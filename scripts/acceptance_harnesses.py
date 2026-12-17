@@ -23,15 +23,15 @@ from buzz_server.storage import Store
 # The adapters, runtimes and native Linux payloads are checked separately.
 # npm checks fetched bytes against registry integrity with all scripts disabled.
 PACKAGES = {
-    "@agentclientprotocol/codex-acp": ("2.16.1", "N37j29uZeTTd56RZEIkAAMUy8ptRGstpopBOQAg6dVdlJcdp2DLsNSfa+SUw4EFcalQhJg75ZOOxd8xjvpn7uw=="),
-    "@openai/codex": ("0.178.0", "DuGFizIjJCu0g9bAfstSBgZDlmAj1IxelDnzWQD0yzRp9AZP/ZSYnf8TcoAUA3znmi+kusmAvqZF+gugeB04AQ=="),
+    "@agentclientprotocol/codex-acp": ("2.2.2", "vNdeNV3jxbqaH7MYvVWzyB6cMOz+YGIV9W1xyBDsQfoii92DulZLM+ahCL2T2G6uohlaB1Yma347p2kLfAab2w=="),
+    "@openai/codex": ("0.160.1", "f1yrJhwgimKQI1kYQlxdPJcFwkNZxZrbz7Hf89EAcnLqkQ7TiESzr2FgSZn13Ga5RuHjlVUfurzwq10wk9zw2g=="),
     "@earendil-works/pi-coding-agent": ("1.10.0", "9300XHCA+1ZeRH8QeDhA2JVKhDhRAtyUZ5/goIzDMy0dfmNH+K4/wtLZczrSy10KyULW3c2a6E8XLmHqr6rArg=="),
     "pi-acp": ("0.0.36", "/v+bzVxkHApmPWMbd1lVlN2DlgoWZ1mB/nYp3KqSvEkTpT0hT3ydv5c/5zsi6pCc5pjXKGN/nav/8hks6k8Dqg=="),
     "@agentclientprotocol/claude-agent-acp": ("0.118.1", "n7NQAQufMt8U+TGohmFpx+0/fc4SOXblDUxc+PoDphCwYKKgjw+pdiHk5tpHmldLFnaUwhAOT5uXBFS3NnCDRA=="),
     "@anthropic-ai/claude-agent-sdk": ("0.3.347", "EaFgkFe2yIOnDzmDGwBe0CCRvssdMRg2z674/R1H/iHED3yjXQ16rnIR3IX/ReyhRnIGTzHWkJDdwweiuuIAAw=="),
 }
 NATIVE = {
-    "@openai/codex-linux-x64": ("0.178.0-linux-x64", "B/+rnXGqC65TJO29PE38R2W/q+fdUe3l/+EMtStML5l2+0RHWO++8U2nOYMz26CYIeXO4b/m6eQluGbi9Upb+g=="),
+    "@openai/codex-linux-x64": ("0.160.1-linux-x64", "sIDhqV+bsZKKVaVFVY5iB+pAzyOz2XRm3H1KXCsSJwGj5p98qnrT0Fweo1Hfe7WnyTp8mfBNdbVzUeO+mHYugA=="),
     "@anthropic-ai/claude-agent-sdk-linux-x64": ("0.3.347", "t+CTiMVVGnQm0nxAN5Pql87Gq5HaUvlnBGCAYlbfuD9wVyn3/nPnvidKNhfmBXTupkJzzseqYrxxW/W8Jir6Rg=="),
 }
 
@@ -60,6 +60,16 @@ def install(stage):
     print("Verified Linux adapter and runtime package integrity.")
 
 
+def diagnostic(stderr):
+    # Emit only allowlisted categories. Never echo tool output or command lines.
+    sample = (stderr or b"")[-8192:].lower()
+    signals = ("invalid params", "invalid parameters", "-32602", "-32022",
+               "protocol version", "initialize", "timeout", "permission denied",
+               "not found", "no such file", "cannot find module", "enoent",
+               "unexpected eof", "broken pipe", "exited", "authentication required")
+    return ", ".join(tag for tag in signals if tag.encode() in sample) or "unclassified"
+
+
 def smoke(kind, root, stage, bridge, node):
     bins = stage / "node_modules/.bin"
     adapter = bins / Path(runtime.ADAPTERS[kind]).name
@@ -75,21 +85,26 @@ def smoke(kind, root, stage, bridge, node):
                                            tools=bridge.parent)
     env["PATH"] = f"{node.parent}:{bins}:/usr/bin:/bin"
 
-    def run(args):
-        return subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                              check=True, timeout=20).stdout
+    def run(phase, args):
+        try:
+            return subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                  check=True, timeout=20).stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            status = "timeout" if isinstance(error, subprocess.TimeoutExpired) else f"exit {error.returncode}"
+            print(f"{kind} {phase}: {status}, {diagnostic(error.stderr)}", flush=True)
+            raise
 
     # Validate the setup interface without starting login or opening a URL.
     help_args = [arg for arg in setup if not arg.startswith("-")]
-    help_text = run([cli, *help_args, "--help"])
+    help_text = run("native help", [cli, *help_args, "--help"])
     for arg in setup:
         if arg.startswith("-") and arg.encode() not in help_text:
             raise RuntimeError(f"{kind}: missing setup option {arg}.")
     print(f"PASS {kind}: native setup interface", flush=True)
     # auth-methods uses the bridge's normal initialize request over stdio.
     # It exits without creating a session or calling authenticate.
-    result = json.loads(run([bridge, "auth-methods", "--agent-command", adapter,
-                             "--agent-args", "", "--json"]))
+    result = json.loads(run("initialize", [bridge, "auth-methods", "--agent-command", adapter,
+                                          "--agent-args", "", "--json"]))
     if not isinstance(result.get("methods"), list):
         raise RuntimeError(f"{kind}: missing ACP authMethods result.")
     print(f"PASS {kind}: pinned buzz-acp initialized the upstream adapter", flush=True)
