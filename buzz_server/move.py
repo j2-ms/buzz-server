@@ -344,10 +344,19 @@ def accept(args):
         # An interrupted restore has an existing authority record.
         bindings = Bindings(Store(args.state_dir))
         bindings.revalidate(planned)
-        doc = account_lifecycle.load(bindings, args.id)
-        # A premature ordinary create may already have reserved the ID but
-        # failed before accepting any identity. Explicit restore may finish it.
-        require(doc["phase"] == "creating" and doc["identity"] in (None, ticket["identity"]), CONFLICT)
+        if absent(account_lifecycle.manifest_path(bindings, args.id)):
+            # Reservation precedes the first manifest write. A bare binding
+            # may resume only if no unit or lifecycle effects have begun.
+            require(absent(bindings.store.directory(args.id)), CONFLICT)
+            for suffix in (".unit", *account_lifecycle.RECORD_SUFFIXES):
+                require(absent(bindings.root / (args.id + suffix)), CONFLICT)
+            probe = Commands(bindings, planned, interactive=not args.json)
+            require(absent(probe.unit_path) and absent(probe.stage_path)
+                    and AccountSystemd(probe).inspect(missing=True).get("LoadState") == "not-found", CONFLICT)
+        else:
+            doc = account_lifecycle.load(bindings, args.id)
+            # An ordinary create can reserve an ID without accepting the staged key.
+            require(doc["phase"] == "creating" and doc["identity"] in (None, ticket["identity"]), CONFLICT)
     else:
         bindings = pending
     commands = Commands(bindings, planned, interactive=not args.json)

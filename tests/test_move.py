@@ -154,6 +154,29 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertFalse(self.fence.exists())
 
+    def test_interruption_between_reservation_and_first_manifest(self):
+        approval = self.invoke("preview", *self.common, "--offline")["data"]["approval"]
+        self.invoke("fence", *self.common, "--offline", "--approve", approval)
+        accept = ["accept", "fixture", "--account", "worker", "--backup", self.fence / "operator",
+                  "--challenge", self.challenge]
+        execute = cli.execute
+        restores = []
+
+        def restore(args):
+            if args.operation != "create":
+                return execute(args)
+            restores.append(args.expect_identity)
+            return {"identity": self.pub, "desired": "stopped"}
+
+        bindings = move.Bindings(move.Store(self.state))
+        with (patch("buzz_server.accounts.account", move.account),
+              patch.object(cli, "execute", side_effect=restore)):
+            bindings.reserve("fixture", "worker")
+            self.assertTrue(self.invoke(*accept)["data"]["identity_preserved"])
+            atomic(bindings.root / "fixture.unit-operation.json", b"{}")
+            self.assertEqual(self.invoke(*accept, ok=False)["error"]["code"], "move_refused")
+            self.assertEqual(restores, [self.pub])
+
     def test_offline_fence_and_verified_rollback(self):
         original = self.registry.read_bytes()
         approval = self.invoke("preview", *self.common, "--offline")["data"]["approval"]

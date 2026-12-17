@@ -299,16 +299,25 @@ class Lifecycle:
     def create(self, doc, path, *, prepared=None, structured=False):
         # Validate input before downloads, target execution or root unit creation.
         candidate, prompt = self.configuration(doc, path, prepared)
+        restoring = doc["identity"] is not None and "creation_id" not in doc
+        if restoring:
+            # Retry can find a unit published just before an interruption.
+            # Never replace its payload or private configuration while live.
+            state = self.supervisor.inspect(missing=True)
+            if state["LoadState"] != "not-found":
+                self.supervisor.require_disabled(state)
         acquired = self.install_payload(structured=structured)
         doc["initial_sender_policy_supported"] = True
         doc["initial_enrollment_supported"] = True
         self.apply(doc, candidate, prompt)
         self.commands.progress("Installing the stopped system service and checking it with systemd.")
         self.supervisor.install()
+        state = self.supervisor.inspect()
+        self.supervisor.require_disabled(state)
         doc.pop("creation_id", None)
         doc["phase"] = "ready"
         self.save(doc)
-        return {**self.view(doc), "tools_acquired": acquired}
+        return {**self.view(doc, state), "tools_acquired": acquired}
 
     def status_text(self):
         try:

@@ -1071,6 +1071,26 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
         self.assertNotIn("creation_id", read_json(manifest))
 
+    def test_restore_proves_disabled_before_commit_and_before_retry(self):
+        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config),
+                  "--expect-identity", "cd" * 32)
+        install = AccountSystemd.install
+
+        def enabled_at_commit(supervisor):
+            install(supervisor)
+            self.model.enabled = True
+
+        with patch.object(AccountSystemd, "install", enabled_at_commit):
+            self.assertEqual(self.call(*create, success=False)["code"], "stop_unverified")
+        self.assertEqual(read_json(manifest_path(self.bindings, "assistant"))["phase"], "creating")
+        self.requests.clear()
+        for active, enabled in ((True, False), (False, True)):
+            self.model.active, self.model.enabled = active, enabled
+            self.assertEqual(self.call(*create, success=False)["code"], "stop_unverified")
+            self.assertFalse(self.requests)
+        self.model.active = self.model.enabled = False
+        self.assertEqual(self.call(*create)["service_state"], "inactive")
+
     def test_interrupted_restore_refuses_different_expected_identity(self):
         create = ("create", "assistant", "--account", "fixture", "--config", str(self.config), "--expect-identity")
         identity = "cd" * 32
