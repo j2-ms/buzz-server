@@ -17,7 +17,7 @@ jobs:
   offline:
     name: Offline verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -73,6 +73,7 @@ jobs:
           test "$(id -u)" != 0
           tools=$(mktemp -d "$RUNNER_TEMP/buzz-tools.XXXXXXXX")
           timeout 120s /usr/bin/python3 -B -c 'from buzz_server.dependencies import acquire, PACKAGES, Path, sys; acquire(PACKAGES[0], Path(sys.argv[1]))' "$tools"
+          timeout 90s /usr/bin/python3 -IB scripts/acceptance_reply.py --disposable --tools "$tools" --events "$RUNNER_TEMP/reply-events.json"
           for mode in source releases; do
             extra=()
             if [ "$mode" = releases ]; then extra+=(--releases); fi
@@ -80,3 +81,7 @@ jobs:
               -p Delegate=yes -p MemoryMax=1G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=300 \
               /usr/bin/python3 -IB "$PWD/scripts/acceptance.py" --disposable --tools "$tools" "${extra[@]}"
           done
+      - name: Verify the signed thread in pinned Buzz Mobile
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 16
+        run: timeout 900s bash scripts/acceptance_mobile.sh --disposable "$RUNNER_TEMP/reply-events.json"
