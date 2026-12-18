@@ -1,3 +1,3 @@
 """Standalone headless Buzz agent management."""
 
-__version__ = "0.9.0"
+__version__ = "0.9.1"
