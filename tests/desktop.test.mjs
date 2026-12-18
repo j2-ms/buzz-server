@@ -9,7 +9,9 @@ const { apply, exchange, signFull } = await import("data:text/javascript;base64,
 
 test("registers a Desktop page with a fixed OpenSSH program", () => {
   const manifest = JSON.parse(readFileSync(new URL("../desktop/manifest.json", import.meta.url)));
-  assert.deepEqual(manifest.host.processes, [{id: "ssh", program: "ssh"}]);
+  assert.equal(manifest.id, "j2ms.buzz-server");
+  assert.equal(manifest.discovery?.category, "agents");
+  assert.deepEqual(manifest.host, { processes: [{id: "ssh", program: "ssh"}] });
   let page;
   apply({ react: {}, pages: { register(value) { page = value; } } });
   assert.equal(page.title, "Remote agents");
