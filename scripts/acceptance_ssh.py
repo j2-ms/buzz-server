@@ -1,8 +1,10 @@
 """Exercise the plugin on a disposable runner with an unprivileged loopback sshd."""
 import argparse
+import json
 import os
 from pathlib import Path
 import pwd
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -32,10 +34,15 @@ def run(root):
                "desktop --grant assistant=fixture")
     (root / "keys").write_text(f'restrict,command="{command}" {client}\n'
                                f'restrict,command="/nonexistent/buzz-server" {missing}\n')
+    (root / ".ssh").mkdir(mode=0o700)
+    launcher = root / "buzz-server"
+    launcher.write_text(f"#!/bin/sh\nexec /usr/bin/python3 -IB {shlex.quote(str(source / 'entry.py'))} "
+                        f"--state-dir {shlex.quote(str(state))} \"$@\"\n")
+    launcher.chmod(0o700)
     (root / "server").write_text(f"""ListenAddress 127.0.0.1
 Port {port}
 HostKey {root}/host
-AuthorizedKeysFile {root}/keys
+AuthorizedKeysFile {root}/keys {root}/.ssh/authorized_keys
 PidFile {root}/pid
 AllowUsers {user}
 AuthenticationMethods publickey
@@ -62,8 +69,10 @@ PermitTTY no
                 if (root / "pid").exists():
                     break
                 time.sleep(0.1)
+            fixture = json.dumps({"root": str(root), "login": user, "port": str(port)})
             subprocess.run(["node", "--test", "tests/desktop.test.mjs"], cwd=source,
-                           env={**os.environ, "BUZZ_SSH_FIXTURE_CONFIG": str(config)}, check=True, timeout=60)
+                           env={**os.environ, "BUZZ_SSH_FIXTURE_CONFIG": str(config),
+                                "BUZZ_SSH_FIXTURE": fixture}, check=True, timeout=60)
             if state.exists():
                 raise AssertionError("Connection Test touched the store.")
         finally:
