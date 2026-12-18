@@ -2,6 +2,7 @@
   "id": "j2ms.buzz-server",
   "name": "Buzz Server",
   "apiVersion": 1,
+  "discovery": { "category": "agents" },
   "host": {
     "processes": [{ "id": "ssh", "program": "ssh" }]
   }
