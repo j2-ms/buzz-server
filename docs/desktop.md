@@ -36,14 +36,17 @@ separate. Do not give Desktop an unrestricted login.
    this to operators trusted with that agent and its provider access.
    Never share the account with another agent. Removing the line denies
    new sessions. Check outstanding operations separately.
-2. On the Desktop machine configure a dedicated SSH alias. Verify the
+2. On the Desktop machine, add a new connection to `%USERPROFILE%\.ssh\config`
+   on Windows or `~/.ssh/config` on macOS and Linux. Do not overwrite an
+   existing connection. The name after `Host` is the connection name you
+   will enter in Desktop. Verify the
    host key fingerprint out of band with the administrator and install
    the verified host key in the client's known hosts file. Use a protected
    desktop key accessible to OpenSSH without prompting. Use an alias with
    no shell hooks, proxy commands, multiplexing or additional identities.
 
    ```sshconfig
-   Host lab-agents
+   Host buzz-lab
        HostName lab.example.org
        User operator
        IdentityFile ~/.ssh/buzz-lab
@@ -57,8 +60,13 @@ separate. Do not give Desktop an unrestricted login.
    OpenSSH on Desktop's executable path. Do not install it in an untrusted
    Desktop environment. The forced command restricts the SSH key, not
    other authority on the Desktop device.
-4. Choose **Remote agents**, enter `lab-agents` and select **Connection
-   Test**. SSH must authenticate the pinned host and restricted key. Only
+4. Choose **Remote agents**. Under **Use an existing SSH connection**, enter
+   `buzz-lab` in **Buzz Server connection** and select **Test connection**.
+   Check the allowed IDs and service accounts under **Access on buzz-lab**.
+   These are permissions, not a list of existing agents. **Change server**
+   clears the current view and returns to setup without revoking access.
+   Open **Access details** under the server name for removal instructions.
+   SSH must authenticate the pinned host and restricted key. Only
    the literal command `buzz-server-desktop-v1` is accepted. The CLI
    returns protocol 1, version and permitted bindings. A successful probe
    does not create a store, inspect units, run sudo or test any reply.
@@ -72,12 +80,24 @@ mutation. Ordinary terminal-scoped sudo timestamps do not carry over to a
 new SSH session. Where that authority is unavailable, use the operator's
 interactive CLI for those steps. Never weaken local policy, forward a
 password or add a sudo grant for Desktop. Provider setup always uses the
-operator's own terminal. Connection Test and inventory work without sudo.
+operator's own terminal. Testing the connection and listing agents work without sudo.
+
+**Remove this computer’s access.** On the server, match the dedicated public
+key with the operator and remove only that line from the operator’s
+`~/.ssh/authorized_keys`. Keep other clients’ keys and your own login intact.
+Check that a new connection from this computer is denied. Existing sessions
+can continue and agents stay running. Removing the local connection name or
+closing Desktop does not revoke the server grant.
 
 ## Manage the same agent from two clients
 
-- Choose **Refresh agents** to read the current host inventory. Create an
-  agent for an available grant, choose its profile and prompt and supply
+- Choose **Refresh agents** to read the current host inventory. Open an
+  agent’s row for its controls and **Agent details** for the public key.
+  The service state does not prove the agent can reply. After refresh,
+  **Access details** lists the
+  permissions from the connection test. Test again if the operator changed them.
+- If you have an unused grant, open **Create an agent** below the list.
+  Choose the ID and account, enter the profile and prompt and supply
   the principal's public key and relay. Creation leaves it stopped.
   [Owner signing](enrollment.md) is optional. On a supported host,
   **Full ownership** is the default choice. Desktop signs only after you
@@ -124,7 +144,8 @@ operator's own terminal. Connection Test and inventory work without sudo.
   outside Desktop, especially for recovery after a lost connection.
 - Stop and confirm the inactive service from the CLI. Verify no new replies.
   Restart from the CLI, refresh from Desktop and check a new reply. To
-  retire the fixture choose **Remove**, then **Confirm**. The system unit
+  retire the fixture choose **Remove assistant**, verify the ID and server,
+  then choose **Confirm**. The system unit
   must be stopped and removed. The ID, account and private state remain
   reserved. Confirm absence in `buzz-server list` and no further replies.
 

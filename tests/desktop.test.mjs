@@ -39,15 +39,18 @@ function host(code, message, check = () => {}) {
 
 test("separates host trust, access, incompatible version and connectivity", async () => {
   for (const [code, message, expected] of [
-    [255, "Host key verification failed.", /identity/],
-    [255, "Permission denied (publickey).", /access denied/],
+    [255, "Host key verification failed.", /identity.*fingerprint/i],
+    [255, "Permission denied (publickey).", /access denied.*public key/i],
+    [255, "ssh: Could not resolve hostname fixture: Name or service not known", /SSH config.*server address/],
     [255, "Connection timed out", /connection failed/],
     [127, "command not found", /missing or incompatible/],
     [0, '{"schema_version":2}', /incompatible/],
+    [0, JSON.stringify({ schema_version: 1, operation: "desktop", ok: true,
+      data: { protocol: 1, version: "0.9.0", grants: { assistant: {} }, buzz_response_verified: false } }), /incompatible/],
     [1, '{"operation":"desktop","schema_version":1,"ok":false,"error":{"code":"desktop_denied"}}', /access denied/],
   ]) await assert.rejects(exchange(host(code, message), "fixture", "probe"), expected);
-  for (const alias of ["-oBadOption", "host;id", "host user", "user@host", "fixture\n"])
-    await assert.rejects(exchange(null, alias, "probe"), /alias/);
+  for (const alias of ["-oBadOption", "host;id", "host user", "user@host", "fixture\n", "a".repeat(129)])
+    await assert.rejects(exchange(null, alias, "probe"), /Host.*buzz-lab.*user@host/);
 });
 
 test("native signing validates the displayed binding and refuses canceled or unexpected proofs", async () => {

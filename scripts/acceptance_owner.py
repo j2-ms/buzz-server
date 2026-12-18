@@ -255,6 +255,7 @@ import * as ipc from "node:fs";
 it("two independent Desktop pages manage the same host agent", async () => {
   const { root, relay, owner, agentKey, limited, full } = BUZZ_SERVER_FIXTURE;
   let sequence = 0;
+  let refuseFirstCreate = true;
   async function exchangeFixture(payload) {
     const n = ++sequence;
     const path = root + "/request-" + n;
@@ -277,6 +278,12 @@ it("two independent Desktop pages manage the same host agent", async () => {
       exited: new Promise(resolve => { finish = resolve; }),
       async end(payload) {
         try {
+          if (refuseFirstCreate && JSON.parse(payload).action === "create") {
+            refuseFirstCreate = false;
+            options.onStderr("Permission denied (publickey).");
+            finish(255);
+            return;
+          }
           const data = await exchangeFixture(payload);
           options.onStdout(JSON.stringify({ schema_version: 1, operation: "desktop", ok: true, data }));
           finish(0);
@@ -290,16 +297,32 @@ it("two independent Desktop pages manage the same host agent", async () => {
   }};
   const user = userEvent.setup();
   const click = async name => user.click(await screen.findByRole("button", { name }));
+  const findFeedback = (text, timeout = 1000) =>
+    screen.findByText(text, { selector: "div[aria-hidden=true]" }, { timeout });
   const enter = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
   async function open() {
     let page;
     apply({ react: React, host, pages: { register(p) { page = p; } } });
     const mounted = render(React.createElement(page.component));
-    enter("Run target", "fixture");
-    await click("Connection Test");
-    await screen.findByText(/Connected to Buzz Server/, {}, { timeout: 25000 });
+    expect(screen.getByRole("link", { name: "Set up SSH access for Buzz Desktop" }).href).toMatch(/desktop.md#grant-access$/);
+    const connection = screen.getByLabelText("Buzz Server connection");
+    expect(connection.placeholder).toBe("e.g. buzz-lab");
+    enter("Buzz Server connection", "user@host");
+    await click("Test connection");
+    await findFeedback(/not user@host/);
+    enter("Buzz Server connection", "fixture");
+    expect(screen.getByText(/if the entry starts with Host buzz-lab/i)).toBeTruthy();
+    await click("Test connection");
+    await findFeedback(/Connected to Buzz Server/, 25000);
+    await screen.findByText(/Access on fixture/, {}, { timeout: 20000 });
+    expect(screen.getByText("assistant · service account: fixture")).toBeTruthy();
+    expect(screen.queryByLabelText("Buzz Server connection")).toBeNull();
+    expect(screen.getByRole("button", { name: "Change server" })).toBeVisible();
+    await user.click(screen.getByText("Access details"));
+    expect(screen.getByText(/How to remove this computer’s access/)).toBeVisible();
+    await user.click(screen.getByText("Access details"));
     await click("Refresh agents");
-    await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
+    await screen.findByText("Agent list refreshed.", {}, { timeout: 20000 });
     return mounted;
   }
   function fill(name) {
@@ -309,10 +332,29 @@ it("two independent Desktop pages manage the same host agent", async () => {
     enter("System prompt", "SYNTHETIC-PRIVATE");
   }
   const first = await open();
+  expect(screen.getByText(/No existing agents are visible to this computer/)).toBeTruthy();
+  expect(screen.getByText("Create assistant on fixture")).not.toBeVisible();
+  await user.click(screen.getByText("Create an agent"));
+  expect(screen.getByText("Allowed agent ID: assistant · service account: fixture")).toBeVisible();
   await click("Create assistant on fixture");
   fill("First");
+  const live = screen.getByRole("status");
+  const form = screen.getByRole("button", { name: "Create stopped agent" }).closest("form");
   await click("Create stopped agent");
-  await screen.findByText(/Created and stopped/);
+  expect(await within(form).findByText(/SSH access denied/)).toBeVisible();
+  expect(screen.getByRole("status")).toBe(live);
+  expect(live).toHaveTextContent(/SSH access denied/);
+  expect(screen.getByLabelText("Display name")).toHaveValue("First");
+  await click("Create stopped agent");
+  expect(await findFeedback(/Created and stopped/)).toBeVisible();
+  async function expandAgent() {
+    expect(screen.getByText("Remove assistant")).not.toBeVisible();
+    await user.click(screen.getByText("assistant"));
+    expect(screen.getByRole("button", { name: "Remove assistant" })).toBeVisible();
+    await user.click(screen.getByText("Agent details"));
+    expect(screen.getByText(agentKey)).toBeVisible();
+  }
+  await expandAgent();
   const key = screen.getByText(/^[0-9a-f]{64}$/).textContent;
   expect(key).toBe(agentKey);
   async function selectProfile() {
@@ -342,52 +384,65 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await screen.findByText(/Full ownership · permanent/, {}, { timeout: 20000 });
   expect(sign).toHaveBeenCalledTimes(1);
   await click("Start");
-  await screen.findByText(/Host confirmed start/, {}, { timeout: 20000 });
+  await findFeedback(/Host confirmed start/, 20000);
+  expect(screen.getByRole("status")).toBe(live);
+  expect(live).toHaveTextContent(/Host confirmed start/);
   first.unmount();
   await exchangeFixture(JSON.stringify({ protocol: 1, action: "closed" }));
   await open();
+  expect(screen.queryByText(/No existing agents are visible/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Create assistant on fixture" })).toBeNull();
+  await expandAgent();
   expect(screen.getByText(key)).toBeVisible();
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Stop");
-  await screen.findByText(/Host confirmed stop/, {}, { timeout: 10000 });
+  await findFeedback(/Host confirmed stop/, 10000);
   await selectProfile();
   await screen.findByText(/Permanent grant · no expiry/);
   await installProfile();
   expect(sign).toHaveBeenCalledTimes(1);
   await click("Refresh agents");
-  await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
+  await screen.findByText("Agent list refreshed.", {}, { timeout: 20000 });
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Edit profile");
-  await screen.findByText(/Loaded the configured public profile/);
+  await findFeedback(/Loaded the configured public profile/);
   expect(screen.getByLabelText("Display name")).toHaveValue("First");
   expect(screen.queryByLabelText("System prompt")).toBeNull();
   enter("Display name", "Renamed");
   enter("Description", "Updated by the second client");
   await click("Save profile");
-  await screen.findByText(/Host confirmed profile-set/);
+  await findFeedback(/Host confirmed profile-set/);
   expect(screen.getByText(key)).toBeVisible();
   await click("Configure");
   fill("Second");
   await click("Replace configuration");
-  await screen.findByText(/Host confirmed configure/);
+  await findFeedback(/Host confirmed configure/);
   expect(screen.getByText(key)).toBeVisible();
   await user.click(screen.getByText("Provider and worker"));
   await click("Upgrade worker");
   await click("Confirm");
-  await screen.findByText(/Host confirmed worker-upgrade/);
+  await findFeedback(/Host confirmed worker-upgrade/);
   await user.click(screen.getByText("Prompt revisions"));
   enter("New prompt snapshot", "SYNTHETIC-PRIVATE-SNAPSHOT");
   await click("Approve and activate");
-  await screen.findByText(/Host confirmed prompt-activate/);
+  await findFeedback(/Host confirmed prompt-activate/);
   expect(screen.getByLabelText("New prompt snapshot")).toHaveValue("");
   await click("Use configured prompt");
   await click("Confirm");
-  await screen.findByText(/Host confirmed prompt-clear/);
+  await findFeedback(/Host confirmed prompt-clear/);
   await click("Stop");
-  await screen.findByText(/Host confirmed stop/, {}, { timeout: 10000 });
-  await click("Remove");
+  await findFeedback(/Host confirmed stop/, 10000);
+  await click("Remove assistant");
+  expect(screen.getByText(/Stop and remove assistant from fixture/)).toBeVisible();
+  const beforeCancel = sequence;
+  await click("Cancel");
+  expect(screen.queryByText(/Stop and remove assistant from fixture/)).toBeNull();
+  expect(sequence).toBe(beforeCancel);
+  await click("Remove assistant");
   await click("Confirm");
-  await screen.findByText(/Removed from management/);
+  await findFeedback(/Removed from management/);
+  expect(screen.getByText(/assistant was removed. Its ID remains reserved/)).toBeTruthy();
+  expect(screen.queryByText(/No existing agents are visible/)).toBeNull();
   expect(screen.queryByText(key)).toBeNull();
   expect(screen.queryByRole("button", { name: /Create assistant/ })).toBeNull();
 }, 45000);
