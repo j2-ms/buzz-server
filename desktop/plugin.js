@@ -11,7 +11,9 @@ function decode(code, stdout, stderr, action) {
     if (/host key verification failed|host identification has changed|host key is known|host key has changed/i.test(stderr))
       throw Error("Host identity could not be verified. Check its fingerprint with the operator.");
     if (/permission denied|authentication failed|no supported authentication/i.test(stderr))
-      throw Error("SSH operator access denied. Check the restricted key.");
+      throw Error("SSH access denied. Ask the operator to check this computer’s public key and the login in your SSH config.");
+    if (/could not resolve hostname|name or service not known|getaddrinfo failed/i.test(stderr))
+      throw Error("Server not found. Check the Host name in your SSH config and the server address in HostName.");
     throw Error("SSH connection failed. Check the alias and network. " + uncertain);
   }
   if (code === 127 || code === 126) throw Error(incompatible);
@@ -40,6 +42,8 @@ function decode(code, stdout, stderr, action) {
     throw Error("Buzz Server refused this operation (" + label + "). Check status with the operator.");
   }
   if (action === "probe" && (result.data?.protocol !== 1 || !result.data.grants ||
+      typeof result.data.grants !== "object" || Array.isArray(result.data.grants) ||
+      Object.values(result.data.grants).some(account => typeof account !== "string") ||
       typeof result.data.version !== "string" || result.data.buzz_response_verified !== false))
     throw Error(incompatible);
   return result.data;
@@ -47,7 +51,7 @@ function decode(code, stdout, stderr, action) {
 
 export async function exchange(host, alias, action, fields = {}) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(alias))
-    throw Error("Enter a configured OpenSSH host alias.");
+    throw Error("Enter the name after Host, for example buzz-lab, not user@host. Use up to 128 letters, numbers, dots, underscores or hyphens, starting with a letter or number.");
   const args = ["-T", "-S", "none", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
     "-oUpdateHostKeys=no", "-oIdentitiesOnly=yes", "-oForwardAgent=no", "-oForwardX11=no",
     "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oConnectTimeout=10",
@@ -129,7 +133,7 @@ export function apply(ctx) {
     const [agents, setAgents] = useState([]);
     const [unavailable, setUnavailable] = useState(null);
     const [busy, setBusy] = useState(false);
-    const [notice, setNotice] = useState("Choose a restricted OpenSSH alias to test the connection.");
+    const [notice, setNotice] = useState("");
     const [edit, setEdit] = useState(null);
     const [profile, setProfile] = useState(null);
     const [confirmation, confirm] = useState(null);
@@ -160,7 +164,7 @@ export function apply(ctx) {
       reset();
       const info = await send("probe");
       setTarget(info);
-      setNotice("Connected to Buzz Server " + info.version + ". Agent and provider readiness remain unverified.");
+      setNotice("Connected to Buzz Server " + info.version + ". This test doesn’t check whether agents can reply.");
     });
     function ref({ id, identity, revision }) { return { id, identity, revision }; }
     function act(action, agent, fields = {}, consent = null) {
@@ -379,12 +383,35 @@ export function apply(ctx) {
       grant?.agent === agent && ownership(grant), edit === agent && editor(agent));
     return h("main", { style: { ...stack, padding: 24, maxWidth: 820, margin: "0 auto", overflowY: "auto", maxHeight: "100%" } },
       h("h1", null, "Remote agents"),
-      h("div", { style: row }, label("Run target", h("input", { value: alias, disabled: busy, placeholder: "SSH alias", style: field,
-        onChange: event => { reset(); setAlias(event.target.value); setNotice("Test the new run target before continuing."); } })),
-        button("Connection Test", probe, !alias),
+      !target && h("section", { style: stack },
+        h("strong", null, "Connect a server"),
+        h("span", null, "Give this computer access to specific agents. A normal server login isn’t enough. Use a separate, restricted SSH key."),
+        h("a", { href: "https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#grant-access",
+          target: "_blank", rel: "noopener noreferrer" }, "Set up SSH access for Buzz Desktop")),
+      h("strong", null, "Use an existing SSH connection"),
+      h("span", { id: "buzz-connection-help" }, "Enter the name after Host in this computer’s SSH config. For example, if the entry starts with Host buzz-lab, enter buzz-lab."),
+      h("form", { style: { ...row, alignItems: "flex-end" }, autoComplete: "off", onSubmit: event => {
+        event.preventDefault();
+        if (alias) probe();
+      } },
+        label("Buzz Server connection", h("input", { value: alias, disabled: busy, placeholder: "e.g. buzz-lab",
+          "aria-describedby": "buzz-connection-help", style: field, spellCheck: false,
+          onChange: event => { reset(); setAlias(event.target.value); setNotice(""); } })),
+        h("button", { type: "submit", style: field, disabled: busy || !alias }, "Test connection"),
         target && button("Refresh agents", () => run(async () => { await refresh(); setNotice("Loaded agents from " + alias + "."); }))),
-      h("p", { role: "status" }, notice),
-      target && !unavailable && h("p", null, "Refresh agents to see existing agents and creation options."),
+      h("div", { role: "status", style: { overflowWrap: "anywhere" } }, notice),
+      target && h("section", { style: { ...card, overflowWrap: "anywhere" } },
+        h("strong", null, "Access on " + alias),
+        Object.keys(target.grants).length ? h("div", null,
+          "At the last test, the server allowed this computer to manage these agent IDs, including changing or deleting agents. Some actions need separate operator authorization.",
+          h("ul", null, ...Object.entries(target.grants).map(([id, account]) =>
+            h("li", { key: id }, id + " · service account: " + account))),
+          !unavailable && "Choose Refresh agents to see which agents exist and which you can create.") :
+          "No agents authorized. Ask the server operator to grant this computer access to an agent.",
+        unavailable && !agents.length && Object.keys(target.grants).length > 0 &&
+          h("span", null, "No existing agents available. Check the options below or ask the operator to verify your access."),
+        h("details", null, h("summary", null, "How to remove this computer’s access"),
+          "Ask the server operator to verify this computer’s dedicated public key and remove only its entry from authorized_keys. This blocks new connections with that key. Running agents, other keys and open sessions are unaffected. Closing this page does not revoke access.")),
       unavailable && Object.entries(unavailable).map(([id, phase]) => h("p", { key: id }, id + (phase === "deleted" ?
         " was removed. Its ID remains reserved." : phase === "deployment_incomplete" ?
         " has an interrupted deployment. Retry the original command with the same inputs or run buzz-server stop " + id +
