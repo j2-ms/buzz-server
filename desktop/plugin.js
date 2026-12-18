@@ -120,12 +120,43 @@ export async function signFull(host, agent, result, signal) {
 
 export function apply(ctx) {
   const { createElement: h, useState } = ctx.react;
-  const row = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 };
-  const stack = { display: "grid", gap: 12, minWidth: 0 };
-  const card = { ...stack, padding: 16, borderRadius: 12, border: "1px solid currentColor" };
-  const field = { font: "inherit", color: "inherit", background: "transparent", padding: 8,
-    border: "1px solid currentColor", borderRadius: 6, minWidth: 0 };
-  const label = (name, child) => h("label", { style: { ...stack, gap: 4 } }, name, child);
+  const row = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 };
+  const spread = { ...row, justifyContent: "space-between" };
+  const stack = { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, minWidth: 0 };
+  const line = "1px solid var(--border-standard, color-mix(in srgb, currentColor 20%, transparent))";
+  const subtle = "var(--affordance-subtle, color-mix(in srgb, currentColor 5%, transparent))";
+  const muted = { color: "var(--text-subtle, inherit)", fontSize: 14 };
+  const card = { ...stack, padding: 16, borderRadius: 12, border: line };
+  const field = { font: "inherit", color: "inherit", background: "transparent", padding: "8px 12px",
+    border: "1px solid var(--border-prominent, currentColor)", borderRadius: 8, minWidth: 0, maxWidth: "100%" };
+  const primary = { ...field, background: "var(--affordance-prominent, CanvasText)",
+    color: "var(--text-on-prominent, Canvas)", borderColor: "transparent" };
+  const heading = { fontSize: 18, fontWeight: 650, lineHeight: 1.3, margin: 0 };
+  const label = (name, child) => h("label", { style: { ...stack, gap: 6 } }, name, child);
+  const badge = (text, tone) => h("span", { style: { padding: "3px 10px", borderRadius: 20,
+    fontSize: 13, fontWeight: 600, background: tone ? `var(--affordance-${tone}, ${subtle})` : subtle,
+    color: tone ? `var(--text-${tone}, inherit)` : "inherit" } }, text);
+  const pageStyles = `
+    .buzz-remote :is(button, summary) { cursor: pointer; font-weight: 550; }
+    .buzz-remote button:disabled { cursor: default; opacity: .5; }
+    .buzz-remote :is(button:enabled, summary):hover { text-decoration: underline; }
+    .buzz-remote :focus-visible { outline: 2px solid var(--border-focus, currentColor); outline-offset: 2px; }
+    .buzz-remote :is(p, h3) { margin: 0; }
+    .buzz-remote details > summary { padding-block: 5px; list-style: disclosure-closed inside; }
+    .buzz-remote details[open] > summary { list-style-type: disclosure-open; margin-bottom: 10px; }
+    .buzz-remote .agent > summary { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
+    .buzz-remote .agent > summary::-webkit-details-marker { display: none; }
+    .buzz-remote .agent > summary::after { content: ''; width: 7px; height: 7px; margin: 0 4px;
+      border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); flex: none; }
+    .buzz-remote .agent[open] > summary { background: ${subtle}; margin: 0; border-bottom: ${line}; border-radius: 11px 11px 0 0; }
+    .buzz-remote .agent[open] > summary::after { transform: rotate(225deg); }
+    .buzz-remote .agent { border: ${line}; border-radius: 12px; }
+    .buzz-remote .agent[open] { border-color: var(--border-prominent, currentColor); }
+    .buzz-remote .agent > div > details { border-top: ${line}; padding-top: 6px; }
+    .buzz-remote .agent > div > details[open] { display: grid; gap: 8px; }
+    .buzz-remote .agent > div > details[open] > summary { margin: 0; }
+    .buzz-remote .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  `;
 
   function Page() {
     const [alias, setAlias] = useState("");
@@ -133,6 +164,7 @@ export function apply(ctx) {
     const [agents, setAgents] = useState([]);
     const [unavailable, setUnavailable] = useState(null);
     const [busy, setBusy] = useState(false);
+    const [noticeFor, setNoticeFor] = useState(null);
     const [notice, setNotice] = useState("");
     const [edit, setEdit] = useState(null);
     const [profile, setProfile] = useState(null);
@@ -143,14 +175,14 @@ export function apply(ctx) {
     const canSign = agent => agent.configuration.full_ownership_supported === true &&
       typeof ctx.host.prepareRemoteAgentAuthorization === "function";
     const button = (name, click, disabled = false) => h("button", {
-      type: "button", style: { ...field, cursor: "pointer" }, disabled: busy || disabled, onClick: click,
+      type: "button", style: field, disabled: busy || disabled, onClick: click,
     }, name);
     function reset() {
       setTarget(null); setAgents([]); setUnavailable(null); setEdit(null); setGrant(null); setProfile(null); confirm(null);
     }
-    async function run(work) {
+    async function run(work, id = null) {
       if (busy) return;
-      setBusy(true); setNotice("Contacting " + alias + "…");
+      setBusy(true); setNoticeFor(id); setNotice("Contacting " + alias + "…");
       try { await work(); } catch (error) { setNotice(error.message); }
       finally { setBusy(false); }
     }
@@ -204,7 +236,7 @@ export function apply(ctx) {
           action === "owner-clear" ? "Grant cleared locally. Start the agent to publish. Copies remain usable." :
           action === "delete" ? "Removed from management. Private state and history were retained." :
           "Host confirmed " + action + " for " + agent.id + ".");
-      });
+      }, action === "create" ? null : agent.id);
     }
     function profileEditor(agent) {
       function input(name, title, type = "text") {
@@ -344,88 +376,138 @@ export function apply(ctx) {
       h("div", { style: row }, h("button", { type: "submit", style: field, disabled: busy }, "Install grant"),
         button("Cancel", () => setGrant(null)))));
     }
-    const agentCard = agent => h("section", { key: agent.id, style: card },
-      h("div", { style: row }, h("strong", null, agent.id), agent.service_state, " · " + agent.service_account.name,
-        " · revision " + agent.revision),
-      h("code", { style: { overflowWrap: "anywhere" } }, agent.identity),
-      h("div", null, agent.configuration.harness + " · " + (agent.configuration.sender_policy?.mode ?? "policy pending")
-        + " · prompt from " + agent.configuration.prompt_source.replaceAll("_", " ")),
-      h("div", null, Object.entries(agent.diagnostics).map(([k,v]) => k + " " + v.outcome +
-        (v.stale ? " (historical)" : "")).join(" · ")),
-      grantStatus(agent.configuration.owner_grant),
-      agent.desired !== "stopped" && h("small", null, "Stop this agent to change ownership. Start it again to publish the new profile."),
-      agent.configuration.profile_change_pending && h("p", { role: "alert" },
-        "Interrupted profile change. Retry the same profile at the operator terminal with buzz-server profile set " +
-        agent.id + " --file PROFILE.json or use Configure to replace the complete configuration. Start again when ready."),
-      h("div", { style: row }, button("Start", () => act("start", agent), agent.desired === "running" && agent.runtime_started),
-        button("Stop", () => act("stop", agent)),
-        button("Edit profile", () => act("profile-show", agent), !!agent.configuration.profile_change_pending),
-        button("Configure", () => { setProfile(null); setEdit(agent); }),
-        button("Owner signing", () => act("owner-request", agent, canSign(agent) ? { full: true } : {}), agent.desired !== "stopped"),
-        button("Remove", () => confirm({ agent, action: "delete" }))),
-      profile?.agent === agent && profileEditor(agent),
-      promptControls(agent),
-      h("details", null, h("summary", null, "Provider and worker"),
-        h("p", null, "While stopped, use the operator’s own terminal for provider setup or renewal. Never enter credentials here."),
-        h("code", null, "buzz-server inference configure " + agent.id),
-        ["codex", "claude-code"].includes(agent.configuration.harness) &&
-          h("p", null, "Review buzz_thread reply permissions in docs/harnesses.md before starting. Recheck the tool path after switching workers."),
-        h("p", null, "Selected worker " + (agent.deployment.selected_worker?.version ?? "version unrecorded")),
-        h("div", { style: row },
-          button("Upgrade worker", () => confirm({ agent, action: "worker-upgrade" })),
-          button("Roll back worker", () => confirm({ agent, action: "worker-rollback" }), !agent.deployment.worker_rollback_available),
-          button("Clear owner grant", () => confirm({ agent, action: "owner-clear" }), agent.desired !== "stopped"))),
-      confirmation?.agent === agent && h("div", { style: row },
-        confirmation.action === "owner-clear" ? "Remove the local grant? The next start publishes a profile without it. Copies remain usable." :
-        confirmation.action === "delete" ? "Stop and remove this agent? Its private state and account will be retained." :
-          "Apply " + confirmation.action + " to " + agent.id + "?",
-        button("Confirm", () => act(confirmation.action, agent)), button("Cancel", () => confirm(null))),
-      grant?.agent === agent && ownership(grant), edit === agent && editor(agent));
-    return h("main", { style: { ...stack, padding: 24, maxWidth: 820, margin: "0 auto", overflowY: "auto", maxHeight: "100%" } },
-      h("h1", null, "Remote agents"),
-      !target && h("section", { style: stack },
-        h("strong", null, "Connect a server"),
-        h("span", null, "Give this computer access to specific agents. A normal server login isn’t enough. Use a separate, restricted SSH key."),
-        h("a", { href: "https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#grant-access",
-          target: "_blank", rel: "noopener noreferrer" }, "Set up SSH access for Buzz Desktop")),
-      h("strong", null, "Use an existing SSH connection"),
-      h("span", { id: "buzz-connection-help" }, "Enter the name after Host in this computer’s SSH config. For example, if the entry starts with Host buzz-lab, enter buzz-lab."),
-      h("form", { style: { ...row, alignItems: "flex-end" }, autoComplete: "off", onSubmit: event => {
-        event.preventDefault();
-        if (alias) probe();
+    const refreshed = "Agent list refreshed.";
+    const quiet = !notice || notice === refreshed;
+    const feedback = h("div", { role: "status", className: quiet ? "sr-only" : undefined,
+      style: quiet ? undefined : { ...muted, padding: "10px 12px", background: subtle, borderRadius: 8 } }, notice);
+    const agentCard = agent => h("details", { key: agent.id, className: "agent",
+      onToggle: event => {
+        if (!event.currentTarget.open && noticeFor === agent.id) setNoticeFor(null);
       } },
-        label("Buzz Server connection", h("input", { value: alias, disabled: busy, placeholder: "e.g. buzz-lab",
-          "aria-describedby": "buzz-connection-help", style: field, spellCheck: false,
-          onChange: event => { reset(); setAlias(event.target.value); setNotice(""); } })),
-        h("button", { type: "submit", style: field, disabled: busy || !alias }, "Test connection"),
-        target && button("Refresh agents", () => run(async () => { await refresh(); setNotice("Connected to " + alias + "."); }))),
-      h("div", { role: "status", style: { overflowWrap: "anywhere" } }, notice),
-      target && !unavailable && h("section", { style: { ...card, overflowWrap: "anywhere" } },
-        h("strong", null, "Access on " + alias),
-        Object.keys(target.grants).length ? h("div", null,
-          "This computer may manage these agent IDs, including changing or deleting agents. This is a permission list, not a list of existing agents.",
-          h("ul", null, ...Object.entries(target.grants).map(([id, account]) =>
-            h("li", { key: id }, id + " · service account: " + account))),
-          "Choose Refresh agents to see which agents exist and which you can create.") :
-          "No agents authorized. Ask the server operator to grant this computer access to an agent."),
-      unavailable && agents.length > 0 && h("strong", null, "Existing agents visible to this computer"),
-      unavailable && !agents.length && !Object.keys(unavailable).length &&
-        h("div", null, h("strong", null, "No existing agents are visible to this computer."),
-          " Expecting an agent? Refresh agents or ask the operator to check this computer’s access."),
-      target && h("small", null, "Some actions need separate operator authorization."),
-      ...agents.map(agentCard),
-      unavailable && Object.entries(unavailable).map(([id, phase]) => h("p", { key: id }, id + (phase === "deleted" ?
-        " was removed. Its ID remains reserved." : phase === "deployment_incomplete" ?
-        " has an interrupted deployment. Retry the original command with the same inputs or run buzz-server stop " + id +
-        " in the operator terminal before refreshing." : " needs operator recovery in the host terminal (" + phase + ")."))),
-      target && unavailable && Object.entries(target.grants)
-        .filter(([id]) => !Object.hasOwn(unavailable, id) && !agents.some(a => a.id === id))
-        .map(([id, account]) => h("div", { key: id, style: { ...card, overflowWrap: "anywhere" } },
-          h("span", null, "Allowed agent ID: " + id + " · service account: " + account),
-          button("Create " + id + " on " + account, () => setEdit({ id })))),
-      edit && !edit.identity && editor(edit),
-      target && h("details", { style: { overflowWrap: "anywhere" } }, h("summary", null, "How to remove this computer’s access"),
-        "Ask the server operator to verify this computer’s dedicated public key and remove only its entry from authorized_keys. This blocks new connections with that key. Running agents, other keys and open sessions are unaffected. Closing this page does not revoke access."));
+      h("summary", null,
+        h("span", { style: { ...spread, flex: 1, minWidth: 0 } },
+          h("strong", { style: { fontSize: 17 } }, agent.id),
+          badge("Service " + agent.service_state, agent.service_state === "active" ? "success" :
+            agent.service_state === "failed" ? "danger" : null))),
+      h("div", { style: { ...stack, padding: 16 } },
+        noticeFor === agent.id && feedback,
+        h("div", { style: muted }, "Service account: " + agent.service_account.name + " · revision " + agent.revision),
+        grantStatus(agent.configuration.owner_grant),
+        agent.desired !== "stopped" && h("small", null, "Stop this agent to change ownership. Start it again to publish the new profile."),
+        agent.configuration.profile_change_pending && h("p", { role: "alert" },
+          "Interrupted profile change. Retry the same profile at the operator terminal with buzz-server profile set " +
+          agent.id + " --file PROFILE.json or use Configure to replace the complete configuration. Start again when ready."),
+        h("div", { style: spread },
+          h("div", { style: row }, button("Start", () => act("start", agent), agent.desired === "running" && agent.runtime_started),
+            button("Stop", () => act("stop", agent))),
+          h("div", { style: row },
+            button("Edit profile", () => act("profile-show", agent), !!agent.configuration.profile_change_pending),
+            button("Configure", () => { setProfile(null); setEdit(agent); }),
+            button("Owner signing", () => act("owner-request", agent, canSign(agent) ? { full: true } : {}), agent.desired !== "stopped"))),
+        h("p", { style: muted }, "Some actions need separate operator authorization."),
+        profile?.agent === agent && profileEditor(agent),
+        grant?.agent === agent && ownership(grant), edit === agent && editor(agent),
+        h("details", null, h("summary", null, "Agent details"),
+          h("strong", null, "Public key"), h("code", { style: { fontSize: 13 } }, agent.identity),
+          h("div", null, agent.configuration.harness + " · " + (agent.configuration.sender_policy?.mode ?? "policy pending")
+            + " · prompt from " + agent.configuration.prompt_source.replaceAll("_", " ")),
+          h("div", null, Object.entries(agent.diagnostics).map(([k,v]) => k + " " + v.outcome +
+            (v.stale ? " (historical)" : "")).join(" · "))),
+        promptControls(agent),
+        h("details", null, h("summary", null, "Provider and worker"),
+          h("p", null, "While stopped, use the operator’s own terminal for provider setup or renewal. Never enter credentials here."),
+          h("code", null, "buzz-server inference configure " + agent.id),
+          ["codex", "claude-code"].includes(agent.configuration.harness) &&
+            h("p", null, "Review buzz_thread reply permissions in docs/harnesses.md before starting. Recheck the tool path after switching workers."),
+          h("p", null, "Selected worker " + (agent.deployment.selected_worker?.version ?? "version unrecorded")),
+          h("div", { style: row },
+            button("Upgrade worker", () => confirm({ agent, action: "worker-upgrade" })),
+            button("Roll back worker", () => confirm({ agent, action: "worker-rollback" }), !agent.deployment.worker_rollback_available),
+            button("Clear owner grant", () => confirm({ agent, action: "owner-clear" }), agent.desired !== "stopped"))),
+        confirmation?.agent !== agent ? h("div", { style: { ...row, borderTop: line, paddingTop: 12 } },
+          h("button", { type: "button", disabled: busy, style: { ...field, color: "var(--text-danger, inherit)" },
+            onClick: () => confirm({ agent, action: "delete" }) }, "Remove " + agent.id)) :
+        h("div", { style: { ...row, padding: 12, borderRadius: 8, background: "var(--affordance-warning, " + subtle + ")" } },
+          confirmation.action === "owner-clear" ? "Remove the local grant? The next start publishes a profile without it. Copies remain usable." :
+          confirmation.action === "delete" ? "Stop and remove " + agent.id + " from " + alias + "? Its private state and account will be retained." :
+            "Apply " + confirmation.action + " to " + agent.id + "?",
+          button("Confirm", () => act(confirmation.action, agent)), button("Cancel", () => confirm(null)))));
+    const page = (...children) => h("main", { className: "buzz-remote", style: { ...stack, gap: 24,
+      padding: "clamp(16px, 4%, 32px)", maxWidth: 820, margin: "0 auto", boxSizing: "border-box",
+      overflowY: "auto", overflowWrap: "anywhere", maxHeight: "100%", fontSize: 15, lineHeight: 1.45 } },
+      h("style", null, pageStyles), h("h1", { style: { ...heading, fontSize: 26 } }, "Remote agents"), ...children);
+    if (!target) return page(
+      h("section", { style: { ...card, background: subtle } },
+        h("h2", { style: heading }, "Connect a server"),
+        h("p", null, "A normal server login isn’t enough. Set up a restricted SSH key for this computer and choose which agents it can manage."),
+        h("a", { style: { color: "inherit", fontWeight: 600, textDecoration: "underline" },
+          href: "https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#grant-access",
+          target: "_blank", rel: "noopener noreferrer" }, "Set up SSH access for Buzz Desktop")),
+      h("div", { style: { ...row, ...muted, gap: 16 } },
+        h("span", { style: { flex: 1, borderTop: line } }), "or", h("span", { style: { flex: 1, borderTop: line } })),
+      h("section", { style: stack },
+        h("h2", { style: heading }, "Use an existing SSH connection"),
+        h("p", { id: "buzz-connection-help", style: muted }, "Enter the name after Host in this computer’s SSH config. For example, if the entry starts with Host buzz-lab, enter buzz-lab."),
+        h("form", { style: { ...row, alignItems: "flex-end" }, autoComplete: "off", onSubmit: event => {
+          event.preventDefault();
+          if (alias) probe();
+        } }, h("label", { style: { ...stack, gap: 6, flex: "1 1 220px" } }, "Buzz Server connection",
+          h("input", { value: alias, disabled: busy, placeholder: "e.g. buzz-lab", spellCheck: false,
+            "aria-describedby": "buzz-connection-help", style: field,
+            onChange: event => { setAlias(event.target.value); setNotice(""); } })),
+          h("button", { type: "submit", style: primary, disabled: busy || !alias }, "Test connection")),
+        feedback));
+
+    const grants = Object.entries(target.grants);
+    const available = unavailable ? grants.filter(([id]) => !Object.hasOwn(unavailable, id) &&
+      !agents.some(agent => agent.id === id)) : [];
+    const permissions = grants.length ? h("div", { style: stack },
+      "These permissions allow changes and deletion. They don’t tell you which agents exist.",
+      h("ul", { style: { margin: 0, paddingLeft: 20 } }, ...grants.map(([id, account]) =>
+        h("li", { key: id }, id + " · service account: " + account)))) :
+      "No agents authorized. Ask the server operator to grant this computer access to an agent.";
+    const server = h("section", { style: { ...card, background: subtle, gap: 8 } },
+      h("div", { style: spread },
+        h("h2", { style: { ...heading, display: "flex", alignItems: "center", gap: 10 } },
+          h("svg", { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+            strokeWidth: 1.8, "aria-hidden": true, style: { flexShrink: 0 } },
+            h("rect", { x: 2, y: 3, width: 20, height: 7, rx: 2 }),
+            h("rect", { x: 2, y: 14, width: 20, height: 7, rx: 2 }),
+            h("path", { d: "M6 6.5h2M6 17.5h2" })), "Server: " + alias),
+        button("Change server", () => { reset(); setNotice(""); })),
+      h("details", null, h("summary", null, "Access details"),
+        h("div", { style: stack }, unavailable && permissions,
+          h("strong", null, "How to remove this computer’s access"),
+          "Ask the server operator to verify this computer’s dedicated public key and remove only its entry from authorized_keys. This blocks new connections with that key. Running agents, other keys and open sessions are unaffected. Closing this page does not revoke access.")));
+    const refreshButton = h("button", { type: "button", style: unavailable ? field : primary, disabled: busy,
+      onClick: () => run(async () => { await refresh(); setNotice(refreshed); }) }, "Refresh agents");
+    if (!unavailable) return page(server, h("section", { style: stack },
+      h("h2", { style: heading }, "Access on " + alias), feedback, permissions,
+      !!grants.length && h("p", { style: muted }, "Refresh to see which agents exist and which you can create."),
+      h("div", { style: row }, refreshButton)));
+
+    return page(server,
+      h("section", { style: stack },
+        h("div", { style: spread }, h("h2", { style: heading }, "Agents"), refreshButton),
+        !agents.some(agent => agent.id === noticeFor) && feedback,
+        !agents.length && !Object.keys(unavailable).length && h("div", { style: card },
+          h("strong", null, "No existing agents are visible to this computer."),
+          h("p", { style: muted }, "Expecting an agent? Refresh agents or ask the operator to check this computer’s access.")),
+        ...agents.map(agentCard),
+        ...Object.entries(unavailable).map(([id, phase]) => h("div", { key: id, style: card },
+          h("div", { style: spread }, h("strong", { style: { fontSize: 17 } }, id),
+            phase === "deleted" ? badge("Removed") : badge("Needs recovery", "warning")),
+          h("p", { style: muted }, id + (phase === "deleted" ?
+            " was removed. Its ID remains reserved." : phase === "deployment_incomplete" ?
+            " has an interrupted deployment. Retry the original command with the same inputs or run buzz-server stop " + id +
+            " in the operator terminal before refreshing." : " needs operator recovery in the host terminal (" + phase + ")."))))),
+      !!available.length && h("details", { style: { borderTop: line, paddingTop: 16 } },
+        h("summary", { style: heading }, "Create an agent"),
+        h("div", { style: stack }, h("p", { style: muted }, "Choose an authorized ID. Creation may need separate operator authorization."),
+          ...available.map(([id, account]) => h("div", { key: id, style: stack },
+            h("div", { style: spread }, h("span", null, "Allowed agent ID: " + id + " · service account: " + account),
+              button("Create " + id + " on " + account, () => setEdit({ id }))),
+            edit && !edit.identity && edit.id === id && editor(edit))))));
   }
   ctx.pages.register({ id: "main", title: "Remote agents", primary: true, component: Page });
 }

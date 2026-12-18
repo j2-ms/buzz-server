@@ -307,9 +307,13 @@ it("two independent Desktop pages manage the same host agent", async () => {
     await screen.findByText(/Connected to Buzz Server/, {}, { timeout: 25000 });
     await screen.findByText(/Access on fixture/, {}, { timeout: 20000 });
     expect(screen.getByText("assistant · service account: fixture")).toBeTruthy();
-    expect(screen.getByText(/How to remove this computer’s access/)).toBeTruthy();
+    expect(screen.queryByLabelText("Buzz Server connection")).toBeNull();
+    expect(screen.getByRole("button", { name: "Change server" })).toBeVisible();
+    await user.click(screen.getByText("Access details"));
+    expect(screen.getByText(/How to remove this computer’s access/)).toBeVisible();
+    await user.click(screen.getByText("Access details"));
     await click("Refresh agents");
-    await screen.findByText("Connected to fixture.", {}, { timeout: 20000 });
+    await screen.findByText("Agent list refreshed.", {}, { timeout: 20000 });
     return mounted;
   }
   function fill(name) {
@@ -320,11 +324,21 @@ it("two independent Desktop pages manage the same host agent", async () => {
   }
   const first = await open();
   expect(screen.getByText(/No existing agents are visible to this computer/)).toBeTruthy();
-  expect(screen.getByText("Allowed agent ID: assistant · service account: fixture")).toBeTruthy();
+  expect(screen.getByText("Create assistant on fixture")).not.toBeVisible();
+  await user.click(screen.getByText("Create an agent"));
+  expect(screen.getByText("Allowed agent ID: assistant · service account: fixture")).toBeVisible();
   await click("Create assistant on fixture");
   fill("First");
   await click("Create stopped agent");
-  await screen.findByText(/Created and stopped/);
+  expect(await screen.findByText(/Created and stopped/)).toBeVisible();
+  async function expandAgent() {
+    expect(screen.getByText("Remove assistant")).not.toBeVisible();
+    await user.click(screen.getByText("assistant"));
+    expect(screen.getByRole("button", { name: "Remove assistant" })).toBeVisible();
+    await user.click(screen.getByText("Agent details"));
+    expect(screen.getByText(agentKey)).toBeVisible();
+  }
+  await expandAgent();
   const key = screen.getByText(/^[0-9a-f]{64}$/).textContent;
   expect(key).toBe(agentKey);
   async function selectProfile() {
@@ -360,6 +374,7 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await open();
   expect(screen.queryByText(/No existing agents are visible/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Create assistant on fixture" })).toBeNull();
+  await expandAgent();
   expect(screen.getByText(key)).toBeVisible();
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Stop");
@@ -369,7 +384,7 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await installProfile();
   expect(sign).toHaveBeenCalledTimes(1);
   await click("Refresh agents");
-  await screen.findByText("Connected to fixture.", {}, { timeout: 20000 });
+  await screen.findByText("Agent list refreshed.", {}, { timeout: 20000 });
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Edit profile");
   await screen.findByText(/Loaded the configured public profile/);
@@ -399,7 +414,8 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await screen.findByText(/Host confirmed prompt-clear/);
   await click("Stop");
   await screen.findByText(/Host confirmed stop/, {}, { timeout: 10000 });
-  await click("Remove");
+  await click("Remove assistant");
+  expect(screen.getByText(/Stop and remove assistant from fixture/)).toBeVisible();
   await click("Confirm");
   await screen.findByText(/Removed from management/);
   expect(screen.getByText(/assistant was removed. Its ID remains reserved/)).toBeTruthy();
