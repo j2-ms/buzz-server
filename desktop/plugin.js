@@ -165,11 +165,16 @@ export function apply(ctx) {
     const [unavailable, setUnavailable] = useState(null);
     const [busy, setBusy] = useState(false);
     const [noticeFor, setNoticeFor] = useState(null);
+    const [createOpen, setCreateOpen] = useState(false);
     const [notice, setNotice] = useState("");
     const [edit, setEdit] = useState(null);
     const [profile, setProfile] = useState(null);
     const [confirmation, confirm] = useState(null);
     const [grant, setGrant] = useState(null);
+    const creationResult = ctx.react.useRef(null);
+    ctx.react.useEffect(() => {
+      if (!busy && notice) creationResult.current?.scrollIntoView?.({ block: "nearest" });
+    }, [busy, notice]);
     const signing = ctx.react.useRef(null);
     ctx.react.useEffect(() => () => signing.current?.abort(), []);
     const canSign = agent => agent.configuration.full_ownership_supported === true &&
@@ -178,11 +183,12 @@ export function apply(ctx) {
       type: "button", style: field, disabled: busy || disabled, onClick: click,
     }, name);
     function reset() {
+      setCreateOpen(false); setNoticeFor(null);
       setTarget(null); setAgents([]); setUnavailable(null); setEdit(null); setGrant(null); setProfile(null); confirm(null);
     }
-    async function run(work, id = null) {
+    async function run(work, destination = null) {
       if (busy) return;
-      setBusy(true); setNoticeFor(id); setNotice("Contacting " + alias + "…");
+      setBusy(true); setNoticeFor(destination); setNotice("Contacting " + alias + "…");
       try { await work(); } catch (error) { setNotice(error.message); }
       finally { setBusy(false); }
     }
@@ -200,6 +206,8 @@ export function apply(ctx) {
     });
     function ref({ id, identity, revision }) { return { id, identity, revision }; }
     function act(action, agent, fields = {}, consent = null) {
+      // Creation belongs to this draft, not to the new (initially collapsed) row.
+      const destination = action === "create" ? agent : agent.id;
       return run(async () => {
         if (action === "owner-enroll" && consent) {
           const controller = new AbortController();
@@ -236,7 +244,7 @@ export function apply(ctx) {
           action === "owner-clear" ? "Grant cleared locally. Start the agent to publish. Copies remain usable." :
           action === "delete" ? "Removed from management. Private state and history were retained." :
           "Host confirmed " + action + " for " + agent.id + ".");
-      }, action === "create" ? null : agent.id);
+      }, destination);
     }
     function profileEditor(agent) {
       function input(name, title, type = "text") {
@@ -308,8 +316,12 @@ export function apply(ctx) {
       input("keys", "Additional public keys, separated by spaces (allowlist only)", false),
       h("p", null, "Buzz ACP automatically approves tool requests offering allow_once, even with dont-ask. Trust the tools and account access before running unattended."),
       h("p", null, "Provider credentials stay on the host. The principal key sets sender policy. Public owner signing is optional after creation."),
+      createOpen && noticeFor === agent && feedback,
       h("div", { style: row }, h("button", { type: "submit", style: field, disabled: busy },
-        agent.identity ? "Replace configuration" : "Create stopped agent"), button("Cancel", () => setEdit(null))));
+        agent.identity ? "Replace configuration" : "Create stopped agent"), button("Cancel", () => {
+          if (noticeFor === agent) setNotice("");
+          setEdit(null);
+        })));
     }
     function grantStatus(grant) {
       if (!grant) return null;
@@ -377,9 +389,10 @@ export function apply(ctx) {
         button("Cancel", () => setGrant(null)))));
     }
     const refreshed = "Agent list refreshed.";
-    const quiet = !notice || notice === refreshed;
-    const feedback = h("div", { role: "status", className: quiet ? "sr-only" : undefined,
-      style: quiet ? undefined : { ...muted, padding: "10px 12px", background: subtle, borderRadius: 8 } }, notice);
+    const creating = noticeFor !== null && typeof noticeFor === "object";
+    const feedback = notice && notice !== refreshed && h("div", {
+      "aria-hidden": true, ref: creating ? creationResult : null,
+      style: { ...muted, padding: "10px 12px", background: subtle, borderRadius: 8 } }, notice);
     const agentCard = agent => h("details", { key: agent.id, className: "agent",
       onToggle: event => {
         if (!event.currentTarget.open && noticeFor === agent.id) setNoticeFor(null);
@@ -435,7 +448,8 @@ export function apply(ctx) {
     const page = (...children) => h("main", { className: "buzz-remote", style: { ...stack, gap: 24,
       padding: "clamp(16px, 4%, 32px)", maxWidth: 820, margin: "0 auto", boxSizing: "border-box",
       overflowY: "auto", overflowWrap: "anywhere", maxHeight: "100%", fontSize: 15, lineHeight: 1.45 } },
-      h("style", null, pageStyles), h("h1", { style: { ...heading, fontSize: 26 } }, "Remote agents"), ...children);
+      h("style", null, pageStyles), h("h1", { style: { ...heading, fontSize: 26 } }, "Remote agents"),
+      h("div", { role: "status", className: "sr-only" }, notice), ...children);
     if (!target) return page(
       h("section", { style: { ...card, background: subtle } },
         h("h2", { style: heading }, "Connect a server"),
@@ -489,7 +503,7 @@ export function apply(ctx) {
     return page(server,
       h("section", { style: stack },
         h("div", { style: spread }, h("h2", { style: heading }, "Agents"), refreshButton),
-        !agents.some(agent => agent.id === noticeFor) && feedback,
+        !creating && !agents.some(agent => agent.id === noticeFor) && feedback,
         !agents.length && !Object.keys(unavailable).length && h("div", { style: card },
           h("strong", null, "No existing agents are visible to this computer."),
           h("p", { style: muted }, "Expecting an agent? Refresh agents or ask the operator to check this computer’s access.")),
@@ -501,13 +515,18 @@ export function apply(ctx) {
             " was removed. Its ID remains reserved." : phase === "deployment_incomplete" ?
             " has an interrupted deployment. Retry the original command with the same inputs or run buzz-server stop " + id +
             " in the operator terminal before refreshing." : " needs operator recovery in the host terminal (" + phase + ")."))))),
-      !!available.length && h("details", { style: { borderTop: line, paddingTop: 16 } },
+      !!available.length && h("details", { style: { borderTop: line, paddingTop: 16 },
+        onToggle: event => setCreateOpen(event.currentTarget.open) },
         h("summary", { style: heading }, "Create an agent"),
         h("div", { style: stack }, h("p", { style: muted }, "Choose an authorized ID. Creation may need separate operator authorization."),
           ...available.map(([id, account]) => h("div", { key: id, style: stack },
             h("div", { style: spread }, h("span", null, "Allowed agent ID: " + id + " · service account: " + account),
-              button("Create " + id + " on " + account, () => setEdit({ id }))),
-            edit && !edit.identity && edit.id === id && editor(edit))))));
+              button("Create " + id + " on " + account, () => {
+                if (creating) setNotice("");
+                setEdit({ id });
+              })),
+            edit && !edit.identity && edit.id === id && editor(edit))))),
+      creating && (!createOpen || noticeFor !== edit) && feedback);
   }
   ctx.pages.register({ id: "main", title: "Remote agents", primary: true, component: Page });
 }
