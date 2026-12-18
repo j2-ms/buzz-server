@@ -54,6 +54,9 @@ It doesn't restrict other access the computer may already have.
 6. Select **Test connection**. Desktop bypasses SSH configuration, uses only
    the dedicated key with strict host verification and checks the exact
    grants. If permissions differ, verify the entry with the operator.
+   A successful test confirms your permissions. Choose **Refresh agents**
+   to see which agents exist. To check whether an agent can reply, send
+   it a mention and [verify its reply](quickstart.md#first-reply).
 
 To continue later, choose **Saved connections → Resume setup**. After a
 successful test, choose **Open** and test again to reconnect. The saved
