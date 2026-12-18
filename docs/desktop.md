@@ -9,38 +9,64 @@ provide a general terminal for provider login. The plugin therefore uses its
 own **Remote agents** page and leaves interactive sign-in to the operator.
 It never starts a local copy. The CLI works independently of the plugin.
 
+## Install the plugin
+
+Use the [Buzz Server source](https://github.com/j2-ms/buzz-server) for the
+revision you want to run. On GitHub, select the matching branch or tag, then
+**Code → Download ZIP** and extract it. For a pull request, select its head
+branch. If you already have that checkout, use it directly.
+
+Review the `desktop/` folder containing `manifest.json` and `plugin.js` from
+the same revision. In Buzz Desktop, open **Settings → Plugins → Manage
+plugins → Add a plugin → Browse**. Select that folder and review the
+permissions. Keep the folder in place. For an older installation, use
+**Update** in plugin settings to approve the added `ssh-keygen` permission.
+Reload alone cannot add it.
+
+Use a trusted Desktop with OpenSSH on its executable path. The plugin runs
+with the user's trust. The forced command limits what the SSH key can do.
+It doesn't restrict other access the computer may already have.
+
 ## Set up a connection in Desktop
 
-1. Install the reviewed `desktop` folder as a local plugin. If you already
-   imported an older version, use **Update** in plugin settings to review
-   the added `ssh-keygen` permission. Reload alone cannot add it.
+1. As the unprivileged operator on the server, run `command -v buzz-server`.
+   Check the absolute path it prints against the **Buzz Server launcher**
+   field below. If there's no output, [find the launcher](releases.md#find-the-launcher)
+   before generating the key.
 2. Choose **Remote agents → Set up SSH key**. Enter the hostname or IPv4
-   address, port and unprivileged operator login. Check the launcher path.
-   Add each agent ID with its own existing dedicated Linux account. This
-   grants full lifecycle control, including deletion and running the harness
-   with that account’s access.
+   address, port and operator login. Set the launcher path if the suggested
+   one differs. Add each agent ID with its own existing dedicated Linux
+   account. This grants full lifecycle control, including deletion and
+   running the harness with that account’s access.
 3. Choose **Generate key**. OpenSSH creates a separate Ed25519 key without a
    passphrase under this computer’s `~/.ssh`. Protect the desktop login and
-   key files. Desktop saves the server, login, launcher, grants, key filename
-   and public key in local storage. It never reads the private key.
+   key files. Desktop saves the server, login, launcher, grants, key filename,
+   public key and last test result locally. It never reads the private key.
 4. Copy the login command into a terminal on this computer. Use your normal
    operator login and independently verify any new host fingerprint before
-   accepting it. Stop on a mismatch. In Bash on the server, review and run
-   the setup command to append the restricted entry to `~/.ssh/authorized_keys`.
-   Alternatively, give the operator just the **Restricted entry** and have
-   them add that single line. Never install the bare `.pub` file.
-5. Select **Test connection**. Desktop uses only the dedicated key with
-   strict host verification and checks the exact grants. Choose **Refresh
-   agents** to see inventory. Use **Saved connections → Open** to reconnect
-   or resume setup. If the server permissions differ, verify the entry with
-   the operator before proceeding.
+   accepting it. Stop on a mismatch.
+5. Check the destination, launcher and agent accounts. Choose **Show full
+   command** to review the script. In Bash on the server, run the setup
+   command to append the restricted entry to `~/.ssh/authorized_keys`.
+   Wait for **Key added**. If copying fails, select the displayed command
+   and copy it manually before pasting. Alternatively, give the operator
+   just the **Restricted entry** to add. Never install the bare `.pub` file.
+6. Select **Test connection**. Desktop bypasses SSH configuration, uses only
+   the dedicated key with strict host verification and checks the exact
+   grants. If permissions differ, verify the entry with the operator.
 
-This path bypasses SSH configuration. For jump hosts, other addressing
-requirements or keys you manage yourself, use the existing connection
-option below. A successful test checks access only. Privileged operations
-and provider sign-in still require the arrangements described below.
+To continue later, choose **Saved connections → Resume setup**. After a
+successful test, choose **Open** and test again to reconnect. The saved
+result describes the previous test only.
 
-## Grant access
+Once the test passes, skip the alternative setup below and
+[manage agents](#manage-the-same-agent-from-two-clients). Read the
+[privilege and removal notes](#privileges-and-removal) before changing agents.
+
+## Alternative using an SSH config entry
+
+Choose this route if you manage your own restricted key and SSH configuration.
+If you already have both, go directly to step 3.
 
 Use one operator login for the host's [dedicated agents](service-accounts.md).
 Prepare an existing account per agent and check it with `doctor --account`.
@@ -85,13 +111,8 @@ separate. Do not give Desktop an unrestricted login.
        StrictHostKeyChecking yes
    ```
 
-3. Review the plugin code, then import the `desktop` directory containing
-   `manifest.json` and `plugin.js` as a local plugin. Like other Buzz
-   plugins it runs inside Desktop and has the user's trust. It requires
-   OpenSSH on Desktop's executable path. Do not install it in an untrusted
-   Desktop environment. The forced command restricts the SSH key, not
-   other authority on the Desktop device.
-4. Choose **Remote agents**. Under **Use an existing SSH connection**, enter
+3. [Install the plugin](#install-the-plugin) and choose **Remote agents**.
+   Under **Use an existing SSH connection**, enter
    `buzz-lab` in **Buzz Server connection** and select **Test connection**.
    Check the allowed IDs and service accounts under **Access on buzz-lab**.
    These are permissions, not a list of existing agents. **Change server**
@@ -104,6 +125,8 @@ separate. Do not give Desktop an unrestricted login.
    A host-key error requires an independent fingerprint check. For access
    denial check the key and grants. For a missing or incompatible CLI
    verify the launcher path, plugin and CLI versions.
+
+## Privileges and removal
 
 **Privilege boundary.** The CLI runs unprivileged. The same existing
 noninteractive sudo authorization must cover each fixed effect for any

@@ -259,13 +259,17 @@ it("prepares a restricted key, resumes setup and tests only the saved key", asyn
   const blob = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43);
   const calls = [];
   let key, page;
-  const host = { writeClipboardText: vi.fn(), async spawn(id, { args, onStdout }) {
+  const host = { writeClipboardText: vi.fn(), async spawn(id, { args, onStdout, onStderr }) {
     calls.push(id);
     if (id === "ssh-keygen") {
       if (args.includes("-y")) onStdout("ssh-ed25519 " + blob + " " + key);
       else key = args.at(-1);
     } else {
       expect(args).toContain("-oIdentityFile=~/.ssh/" + key);
+      if (calls.filter(call => call === "ssh").length === 1) {
+        onStderr("Permission denied");
+        return { async end() {}, exited: Promise.resolve(255) };
+      }
       onStdout(JSON.stringify({ schema_version: 1, operation: "desktop", ok: true,
         data: { protocol: 1, version: "fixture", grants: { assistant: "buzz-assistant" }, buzz_response_verified: false } }));
     }
@@ -281,22 +285,60 @@ it("prepares a restricted key, resumes setup and tests only the saved key", asyn
   enter("Operator login", "operator");
   enter("Agent ID", "assistant");
   enter("Service account", "buzz-assistant");
+  const pane = screen.getByRole("main");
+  pane.scrollTop = 278;
   await click("Generate key");
+  expect(pane.scrollTop).toBe(0);
+  expect(screen.getByRole("heading", { name: "Authorize access to operator@lab.example.org" })).toHaveFocus();
+  expect(screen.getByText(/Verify any new host fingerprint/)).toBeVisible();
+  expect(screen.getByText("/home/operator/.local/bin/buzz-server")).toBeVisible();
+  expect(screen.getByText("assistant → buzz-assistant")).toBeVisible();
+  expect(screen.queryByLabelText("Setup command")).toBeNull();
+  const copyStatus = name => within(screen.getByRole("button", { name }).parentElement).getByRole("status");
+  await click("Copy login command");
+  expect(copyStatus("Copy login command")).toHaveTextContent("Login command copied.");
+  await click("Show full command");
+  const script = screen.getByLabelText("Setup command");
+  expect(script.tagName).toBe("PRE");
+  expect(script).toHaveStyle({ whiteSpace: "pre-wrap" });
+  await click("Hide full command");
+  host.writeClipboardText.mockRejectedValueOnce(new Error("synthetic clipboard failure"));
   await click("Copy setup command");
-  expect(host.writeClipboardText.mock.calls[0][0]).toContain('restrict,command="/home/operator/.local/bin/buzz-server --json desktop --grant assistant=buzz-assistant"');
+  expect(copyStatus("Copy setup command")).toHaveTextContent("Copy failed.");
+  expect(copyStatus("Copy login command")).toBeEmptyDOMElement();
+  expect(screen.getByLabelText("Setup command")).toBeVisible();
+  await click("Copy setup command");
+  expect(copyStatus("Copy setup command")).toHaveTextContent("Setup command copied.");
+  expect(host.writeClipboardText.mock.calls.at(-1)[0]).toBe(script.textContent);
+  expect(script.textContent).toContain('restrict,command="/home/operator/.local/bin/buzz-server --json desktop --grant assistant=buzz-assistant"');
   expect(calls).toEqual(["ssh-keygen", "ssh-keygen"]);
   first.unmount();
   const second = render(React.createElement(page.component));
-  await click("Open");
+  expect(screen.getByText("Not yet tested")).toBeVisible();
+  await click("Resume setup");
+  expect(screen.getByText(/Verify any new host fingerprint/)).toBeVisible();
+  await click("Test connection");
+  await screen.findByText(/SSH access denied/, { selector: "div[aria-hidden=true]" });
+  await click("Back");
+  expect(screen.getByText("Last test failed")).toBeVisible();
+  await click("Resume setup");
   await click("Test connection");
   expect(await screen.findByText("Access on operator@lab.example.org")).toBeVisible();
   await click("Change server");
+  second.unmount();
+  host.writeClipboardText = undefined;
+  const third = render(React.createElement(page.component));
+  expect(screen.getByText("Last test passed")).toBeVisible();
   await click("Open");
+  expect(screen.getByText("Setup instructions").closest("details").open).toBe(false);
+  await user.click(screen.getByText("Setup instructions"));
+  expect(screen.getByLabelText("Setup command")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Copy setup command" })).toBeNull();
   await user.click(screen.getByText("Local key and removal"));
   await click("Forget connection");
   expect(screen.queryByText("Saved connections")).toBeNull();
-  expect(calls).toEqual(["ssh-keygen", "ssh-keygen", "ssh"]);
-  second.unmount();
+  expect(calls).toEqual(["ssh-keygen", "ssh-keygen", "ssh", "ssh"]);
+  third.unmount();
 });
 
 it("two independent Desktop pages manage the same host agent", async () => {
@@ -352,7 +394,7 @@ it("two independent Desktop pages manage the same host agent", async () => {
     apply({ react: React, host, pages: { register(p) { page = p; } } });
     const mounted = render(React.createElement(page.component));
     expect(screen.getByRole("button", { name: "Set up SSH key" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Manual setup guide" }).href).toMatch(/desktop.md#grant-access$/);
+    expect(screen.getByRole("link", { name: "Manual setup guide" }).href).toMatch(/desktop.md#alternative-using-an-ssh-config-entry$/);
     const connection = screen.getByLabelText("Buzz Server connection");
     expect(connection.placeholder).toBe("e.g. buzz-lab");
     enter("Buzz Server connection", "user@host");

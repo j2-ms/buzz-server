@@ -265,13 +265,80 @@ export function apply(ctx) {
     .buzz-remote .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   `;
 
+  function Authorization({ connection, pane, busy }) {
+    const titleRef = ctx.react.useRef(null);
+    const feedbackRef = ctx.react.useRef(null);
+    const [copy, setCopy] = useState(null);
+    const [expanded, setExpanded] = useState(!ctx.host.writeClipboardText);
+    const commands = instructions(connection);
+    const passed = connection.lastTest === "passed";
+    ctx.react.useLayoutEffect(() => {
+      pane.current.scrollTop = 0;
+      titleRef.current.focus({ preventScroll: true });
+    }, [pane]);
+    ctx.react.useLayoutEffect(() => {
+      if (copy?.message) feedbackRef.current?.scrollIntoView?.({ block: "nearest" });
+    }, [copy]);
+
+    function command(title, value, collapsible = false) {
+      const current = copy?.title === title;
+      async function copyText() {
+        setCopy({ title, pending: true });
+        try {
+          await ctx.host.writeClipboardText(value);
+          setCopy({ title, message: title + " copied." });
+        } catch {
+          if (collapsible) setExpanded(true);
+          setCopy({ title, failed: true, message: "Copy failed. Select and copy the " + title.toLowerCase() + " manually." });
+        }
+      }
+      const text = h("pre", { tabIndex: 0, "aria-label": title,
+        onFocus: event => window.getSelection()?.selectAllChildren(event.currentTarget),
+        style: { margin: 0, padding: 10, background: subtle, borderRadius: 8, fontSize: 13,
+          whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "all" } }, value);
+      return h("div", { style: { ...stack, gap: 6 } },
+        !collapsible && text,
+        ctx.host.writeClipboardText && h("div", { style: row },
+          h("button", { type: "button", style: field, disabled: busy || copy?.pending, onClick: copyText },
+            "Copy " + title.toLowerCase()),
+          h("span", { role: "status", ref: current ? feedbackRef : null,
+            style: { fontSize: 14, flex: "1 1 160px", color: current && copy.failed ? "var(--text-danger, inherit)" : "inherit" } },
+            current && copy.message)),
+        collapsible && ctx.host.writeClipboardText && h("div", null,
+          h("button", { type: "button", "aria-expanded": expanded, onClick: () => setExpanded(!expanded),
+            style: { ...muted, padding: "4px 0", border: 0, background: "transparent" } },
+            expanded ? "Hide full command" : "Show full command")),
+        collapsible && expanded && text);
+    }
+    return h("div", { style: stack },
+      h("h2", { style: heading, tabIndex: -1, ref: titleRef },
+        (passed ? "Test access to " : "Authorize access to ") + destination(connection)),
+      h("details", { open: !passed },
+        h("summary", null, "Setup instructions"),
+        h("div", { style: stack },
+          h("h3", null, "1. Sign in from this computer"),
+          h("p", null, "Run this in a local terminal with your operator login. ",
+            h("strong", null, "Verify any new host fingerprint with the administrator before accepting it. Stop if it changed.")),
+          command("Login command", commands.login),
+          h("h3", { style: { borderTop: line, paddingTop: 12 } }, "2. Grant access on the server"),
+          h("p", null, "Check the permissions below. Run the setup command in Bash on the server to append one restricted key to ~/.ssh/authorized_keys. Wait for “Key added”, then test here."),
+          h("div", { style: { ...stack, gap: 4, background: subtle, borderRadius: 8, padding: 12 } },
+            h("strong", null, destination(connection)),
+            h("code", null, connection.launcher),
+            h("span", { style: muted }, "Agent ID → Linux account"),
+            ...connection.pairs.map(p => h("code", { key: p.id }, p.id + " → " + p.account))),
+          command("Setup command", commands.install, true),
+          h("details", null, h("summary", null, "Prefer to edit authorized_keys yourself?"),
+            command("Restricted entry", commands.entry)))));
+  }
+
   function Page() {
     const [name, setName] = useState("");
     const [saved, setSaved] = useState(savedConnections);
     const [storageError, setStorageError] = useState(false);
     const [connection, select] = useState(null);
     const [draft, setDraft] = useState(null);
-    const [fresh, setFresh] = useState(false);
+    const pane = ctx.react.useRef(null);
     const alias = connection ? destination(connection) : name;
     const [target, setTarget] = useState(null);
     const [agents, setAgents] = useState([]);
@@ -313,7 +380,15 @@ export function apply(ctx) {
     }
     const probe = () => run(async () => {
       reset();
-      const info = await send("probe");
+      let info;
+      try {
+        info = await send("probe");
+      } finally {
+        if (connection) {
+          const lastTest = info ? "passed" : "failed";
+          remember(savedConnections().map(c => c.key === connection.key ? { ...c, lastTest } : c));
+        }
+      }
       setTarget(info);
       setNotice("Connected to Buzz Server " + info.version + ". This test doesn’t check whether agents can reply.");
     });
@@ -558,7 +633,7 @@ export function apply(ctx) {
           confirmation.action === "delete" ? "Stop and remove " + agent.id + " from " + alias + "? Its private state and account will be retained." :
             "Apply " + confirmation.action + " to " + agent.id + "?",
           button("Confirm", () => act(confirmation.action, agent)), button("Cancel", () => confirm(null)))));
-    const page = (...children) => h("main", { className: "buzz-remote", style: { ...stack, gap: 24,
+    const page = (...children) => h("main", { ref: pane, className: "buzz-remote", style: { ...stack, gap: 24,
       padding: "clamp(16px, 4%, 32px)", maxWidth: 820, margin: "0 auto", boxSizing: "border-box",
       overflowY: "auto", overflowWrap: "anywhere", maxHeight: "100%", fontSize: 15, lineHeight: 1.45 } },
       h("style", null, pageStyles), h("h1", { style: { ...heading, fontSize: 26 } }, "Remote agents"),
@@ -566,7 +641,7 @@ export function apply(ctx) {
       storageError && h("p", { role: "alert" }, "Desktop couldn’t save this change. Keep the key filename and connection details before leaving."),
       ...children);
     function back() {
-      reset(); setNotice(""); select(null); setDraft(null); setFresh(false);
+      reset(); setNotice(""); select(null); setDraft(null);
     }
     function remember(list) {
       setSaved(list);
@@ -593,7 +668,9 @@ export function apply(ctx) {
           input("Server address", draft.address, "lab.example.org", address => update({ address })),
           input("Operator login", draft.login, "operator", login => update({ login })),
           input("SSH port", draft.port, "22", port => update({ port }))),
-        input("Buzz Server launcher", draft.launcher, launcher, value => update({ launcher: value })),
+        h("div", { style: { ...stack, gap: 4 } },
+          input("Buzz Server launcher", draft.launcher, launcher, value => update({ launcher: value })),
+          h("p", { style: muted }, "Check the path on the server as the operator with ", h("code", null, "command -v buzz-server"), ".")),
         h("h3", null, "Which agents can this computer manage?"),
         h("p", { style: muted }, "Use an existing dedicated Linux account for each agent. Access includes creating, reconfiguring and deleting the agent, and running its harness with that account’s permissions."),
         ...draft.pairs.map((pair, index) => {
@@ -609,32 +686,13 @@ export function apply(ctx) {
         feedback,
         h("div", { style: row }, actionButton("Generate key", () => run(async () => {
           const created = await generateConnection(ctx.host, { ...draft, launcher: draft.launcher || launcher });
-          setNotice(""); select(created); setFresh(true); setDraft(null);
+          setNotice(""); select(created); setDraft(null);
           remember([...savedConnections(), created]);
         }, null, "Generating a local key…")), button("Cancel", back))));
     }
     if (!target && connection) {
-      const commands = instructions(connection);
-      const copy = (title, value) => h("div", { style: { ...stack, gap: 6 } },
-        label(title, h("textarea", { style: { ...field, fontFamily: "monospace", fontSize: 13 },
-          rows: Math.min(12, Math.ceil(value.length / 60)), readOnly: true, value, spellCheck: false,
-          onFocus: e => e.target.select() })),
-        ctx.host.writeClipboardText && h("div", null, button("Copy " + title.toLowerCase(), async () => {
-          try { await ctx.host.writeClipboardText(value); setNotice(title + " copied."); }
-          catch { setNotice("Select the text and copy it manually."); }
-        })));
       return page(h("section", { style: card },
-        h("h2", { style: heading }, alias),
-        h("div", null, connection.pairs.map(p => p.id + " · " + p.account).join(", ")),
-        h("details", { open: fresh },
-          h("summary", null, "Authorize this key on the server"),
-          h("div", { style: stack },
-            h("p", null, "1. In a terminal on this computer, sign in with your normal operator credentials. Verify any new host fingerprint with the administrator before accepting it. Stop if it changed."),
-            copy("Login command", commands.login),
-            h("p", null, "2. Review and run this command in Bash on the server. It appends one restricted public key to ~/.ssh/authorized_keys. Wait for “Key added”, then test here."),
-            copy("Setup command", commands.install),
-            h("details", null, h("summary", null, "Prefer to edit authorized_keys yourself?"),
-              copy("Restricted entry", commands.entry)))),
+        h(Authorization, { connection, pane, busy }),
         feedback,
         h("div", { style: row }, actionButton("Test connection", probe), button("Back", back)),
         h("details", null, h("summary", null, "Local key and removal"),
@@ -651,7 +709,9 @@ export function apply(ctx) {
         ...saved.map(c => h("div", { key: c.key, style: spread },
           h("div", null, h("strong", null, destination(c)),
             h("p", { style: muted }, c.pairs.map(p => p.id).join(", ") + " · key …" + c.key.slice(-8))),
-          button("Open", () => { select(c); setNotice(""); })))),
+          h("div", { style: row },
+            badge(c.lastTest === "passed" ? "Last test passed" : c.lastTest === "failed" ? "Last test failed" : "Not yet tested"),
+            button(c.lastTest === "passed" ? "Open" : "Resume setup", () => { select(c); setNotice(""); }))))),
       h("section", { style: { ...card, background: subtle } },
         h("h2", { style: heading }, "Connect a server"),
         h("p", null, "Choose a server and the agents this computer can manage. You’ll need an operator login and OpenSSH."),
@@ -660,7 +720,7 @@ export function apply(ctx) {
             setNotice(""); setDraft({ address: "", login: "", port: "22", launcher: "", pairs: [{ id: "", account: "" }] });
           }),
           h("a", { style: { ...muted, textDecoration: "underline" },
-            href: "https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#grant-access",
+            href: "https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#alternative-using-an-ssh-config-entry",
             target: "_blank", rel: "noopener noreferrer" }, "Manual setup guide"))),
       h("div", { style: { ...row, ...muted, gap: 16 } },
         h("span", { style: { flex: 1, borderTop: line } }), "or", h("span", { style: { flex: 1, borderTop: line } })),
