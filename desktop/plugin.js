@@ -408,9 +408,10 @@ export function apply(ctx) {
             h("li", { key: id }, id + " · service account: " + account))),
           "Choose Refresh agents to see which agents exist and which you can create.") :
           "No agents authorized. Ask the server operator to grant this computer access to an agent."),
-      unavailable && (agents.length ? h("strong", null, "Existing agents visible to this computer") :
+      unavailable && agents.length > 0 && h("strong", null, "Existing agents visible to this computer"),
+      unavailable && !agents.length && !Object.keys(unavailable).length &&
         h("div", null, h("strong", null, "No existing agents are visible to this computer."),
-          " Expecting an agent? Refresh agents or ask the operator to check this computer’s access.")),
+          " Expecting an agent? Refresh agents or ask the operator to check this computer’s access."),
       target && h("small", null, "Some actions need separate operator authorization."),
       ...agents.map(agentCard),
       unavailable && Object.entries(unavailable).map(([id, phase]) => h("p", { key: id }, id + (phase === "deleted" ?

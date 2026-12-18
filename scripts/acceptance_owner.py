@@ -402,6 +402,8 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await click("Remove");
   await click("Confirm");
   await screen.findByText(/Removed from management/);
+  expect(screen.getByText(/assistant was removed. Its ID remains reserved/)).toBeTruthy();
+  expect(screen.queryByText(/No existing agents are visible/)).toBeNull();
   expect(screen.queryByText(key)).toBeNull();
   expect(screen.queryByRole("button", { name: /Create assistant/ })).toBeNull();
 }, 45000);
