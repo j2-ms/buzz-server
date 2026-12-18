@@ -309,7 +309,7 @@ it("two independent Desktop pages manage the same host agent", async () => {
     expect(screen.getByText("assistant · service account: fixture")).toBeTruthy();
     expect(screen.getByText(/How to remove this computer’s access/)).toBeTruthy();
     await click("Refresh agents");
-    await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
+    await screen.findByText("Connected to fixture.", {}, { timeout: 20000 });
     return mounted;
   }
   function fill(name) {
@@ -319,6 +319,8 @@ it("two independent Desktop pages manage the same host agent", async () => {
     enter("System prompt", "SYNTHETIC-PRIVATE");
   }
   const first = await open();
+  expect(screen.getByText(/No existing agents are visible to this computer/)).toBeTruthy();
+  expect(screen.getByText("Allowed agent ID: assistant · service account: fixture")).toBeTruthy();
   await click("Create assistant on fixture");
   fill("First");
   await click("Create stopped agent");
@@ -356,6 +358,8 @@ it("two independent Desktop pages manage the same host agent", async () => {
   first.unmount();
   await exchangeFixture(JSON.stringify({ protocol: 1, action: "closed" }));
   await open();
+  expect(screen.queryByText(/No existing agents are visible/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Create assistant on fixture" })).toBeNull();
   expect(screen.getByText(key)).toBeVisible();
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Stop");
@@ -365,7 +369,7 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await installProfile();
   expect(sign).toHaveBeenCalledTimes(1);
   await click("Refresh agents");
-  await screen.findByText(/Loaded agents/, {}, { timeout: 20000 });
+  await screen.findByText("Connected to fixture.", {}, { timeout: 20000 });
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Edit profile");
   await screen.findByText(/Loaded the configured public profile/);

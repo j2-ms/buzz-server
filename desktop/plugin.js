@@ -398,27 +398,33 @@ export function apply(ctx) {
           "aria-describedby": "buzz-connection-help", style: field, spellCheck: false,
           onChange: event => { reset(); setAlias(event.target.value); setNotice(""); } })),
         h("button", { type: "submit", style: field, disabled: busy || !alias }, "Test connection"),
-        target && button("Refresh agents", () => run(async () => { await refresh(); setNotice("Loaded agents from " + alias + "."); }))),
+        target && button("Refresh agents", () => run(async () => { await refresh(); setNotice("Connected to " + alias + "."); }))),
       h("div", { role: "status", style: { overflowWrap: "anywhere" } }, notice),
-      target && h("section", { style: { ...card, overflowWrap: "anywhere" } },
+      target && !unavailable && h("section", { style: { ...card, overflowWrap: "anywhere" } },
         h("strong", null, "Access on " + alias),
         Object.keys(target.grants).length ? h("div", null,
-          "At the last test, the server allowed this computer to manage these agent IDs, including changing or deleting agents. Some actions need separate operator authorization.",
+          "This computer may manage these agent IDs, including changing or deleting agents. This is a permission list, not a list of existing agents.",
           h("ul", null, ...Object.entries(target.grants).map(([id, account]) =>
             h("li", { key: id }, id + " · service account: " + account))),
-          !unavailable && "Choose Refresh agents to see which agents exist and which you can create.") :
-          "No agents authorized. Ask the server operator to grant this computer access to an agent.",
-        unavailable && !agents.length && Object.keys(target.grants).length > 0 &&
-          h("span", null, "No existing agents available. Check the options below or ask the operator to verify your access."),
-        h("details", null, h("summary", null, "How to remove this computer’s access"),
-          "Ask the server operator to verify this computer’s dedicated public key and remove only its entry from authorized_keys. This blocks new connections with that key. Running agents, other keys and open sessions are unaffected. Closing this page does not revoke access.")),
+          "Choose Refresh agents to see which agents exist and which you can create.") :
+          "No agents authorized. Ask the server operator to grant this computer access to an agent."),
+      unavailable && (agents.length ? h("strong", null, "Existing agents visible to this computer") :
+        h("div", null, h("strong", null, "No existing agents are visible to this computer."),
+          " Expecting an agent? Refresh agents or ask the operator to check this computer’s access.")),
+      target && h("small", null, "Some actions need separate operator authorization."),
+      ...agents.map(agentCard),
       unavailable && Object.entries(unavailable).map(([id, phase]) => h("p", { key: id }, id + (phase === "deleted" ?
         " was removed. Its ID remains reserved." : phase === "deployment_incomplete" ?
         " has an interrupted deployment. Retry the original command with the same inputs or run buzz-server stop " + id +
         " in the operator terminal before refreshing." : " needs operator recovery in the host terminal (" + phase + ")."))),
-      target && unavailable && h("div", { style: row }, ...Object.entries(target.grants).filter(([id]) => !Object.hasOwn(unavailable, id) && !agents.some(a => a.id === id))
-        .map(([id, account]) => button("Create " + id + " on " + account, () => setEdit({ id })))),
-      edit && !edit.identity && editor(edit), ...agents.map(agentCard));
+      target && unavailable && Object.entries(target.grants)
+        .filter(([id]) => !Object.hasOwn(unavailable, id) && !agents.some(a => a.id === id))
+        .map(([id, account]) => h("div", { key: id, style: { ...card, overflowWrap: "anywhere" } },
+          h("span", null, "Allowed agent ID: " + id + " · service account: " + account),
+          button("Create " + id + " on " + account, () => setEdit({ id })))),
+      edit && !edit.identity && editor(edit),
+      target && h("details", { style: { overflowWrap: "anywhere" } }, h("summary", null, "How to remove this computer’s access"),
+        "Ask the server operator to verify this computer’s dedicated public key and remove only its entry from authorized_keys. This blocks new connections with that key. Running agents, other keys and open sessions are unaffected. Closing this page does not revoke access."));
   }
   ctx.pages.register({ id: "main", title: "Remote agents", primary: true, component: Page });
 }
