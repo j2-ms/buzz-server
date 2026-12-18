@@ -252,6 +252,53 @@ it.each(BUZZ_SERVER_CASES)("Buzz Server $stage", async ({ profile, manager, link
 DESKTOP_TEST = """
 import * as React from "react";
 import * as ipc from "node:fs";
+it("prepares a restricted key, resumes setup and tests only the saved key", async () => {
+  const user = userEvent.setup();
+  const click = async name => user.click(await screen.findByRole("button", { name }));
+  const enter = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const blob = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43);
+  const calls = [];
+  let key, page;
+  const host = { writeClipboardText: vi.fn(), async spawn(id, { args, onStdout }) {
+    calls.push(id);
+    if (id === "ssh-keygen") {
+      if (args.includes("-y")) onStdout("ssh-ed25519 " + blob + " " + key);
+      else key = args.at(-1);
+    } else {
+      expect(args).toContain("-oIdentityFile=~/.ssh/" + key);
+      onStdout(JSON.stringify({ schema_version: 1, operation: "desktop", ok: true,
+        data: { protocol: 1, version: "fixture", grants: { assistant: "buzz-assistant" }, buzz_response_verified: false } }));
+    }
+    return { async end() {}, exited: Promise.resolve(0) };
+  }};
+  apply({ react: React, host, pages: { register(p) { page = p; } } });
+  const first = render(React.createElement(page.component));
+  await click("Set up SSH key");
+  await click("Cancel");
+  expect(calls).toEqual([]);
+  await click("Set up SSH key");
+  enter("Server address", "lab.example.org");
+  enter("Operator login", "operator");
+  enter("Agent ID", "assistant");
+  enter("Service account", "buzz-assistant");
+  await click("Generate key");
+  await click("Copy setup command");
+  expect(host.writeClipboardText.mock.calls[0][0]).toContain('restrict,command="/home/operator/.local/bin/buzz-server --json desktop --grant assistant=buzz-assistant"');
+  expect(calls).toEqual(["ssh-keygen", "ssh-keygen"]);
+  first.unmount();
+  const second = render(React.createElement(page.component));
+  await click("Open");
+  await click("Test connection");
+  expect(await screen.findByText("Access on operator@lab.example.org")).toBeVisible();
+  await click("Change server");
+  await click("Open");
+  await user.click(screen.getByText("Local key and removal"));
+  await click("Forget connection");
+  expect(screen.queryByText("Saved connections")).toBeNull();
+  expect(calls).toEqual(["ssh-keygen", "ssh-keygen", "ssh"]);
+  second.unmount();
+});
+
 it("two independent Desktop pages manage the same host agent", async () => {
   const { root, relay, owner, agentKey, limited, full } = BUZZ_SERVER_FIXTURE;
   let sequence = 0;
@@ -304,7 +351,8 @@ it("two independent Desktop pages manage the same host agent", async () => {
     let page;
     apply({ react: React, host, pages: { register(p) { page = p; } } });
     const mounted = render(React.createElement(page.component));
-    expect(screen.getByRole("link", { name: "Set up SSH access for Buzz Desktop" }).href).toMatch(/desktop.md#grant-access$/);
+    expect(screen.getByRole("button", { name: "Set up SSH key" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Manual setup guide" }).href).toMatch(/desktop.md#grant-access$/);
     const connection = screen.getByLabelText("Buzz Server connection");
     expect(connection.placeholder).toBe("e.g. buzz-lab");
     enter("Buzz Server connection", "user@host");

@@ -4,6 +4,9 @@
   "apiVersion": 1,
   "discovery": { "category": "agents" },
   "host": {
-    "processes": [{ "id": "ssh", "program": "ssh" }]
+    "processes": [
+      { "id": "ssh", "program": "ssh" },
+      { "id": "ssh-keygen", "program": "ssh-keygen" }
+    ]
   }
 }

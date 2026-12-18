@@ -3,11 +3,42 @@
 The optional [Remote agents plugin](../desktop) targets [Buzz Desktop
 v1.0.19](https://github.com/block/buzz-app/tree/v1.0.19).
 The [page and process APIs](https://github.com/block/buzz-app/blob/v1.0.19/docs/plugin-authoring-guide.md)
-let an installed plugin run a declared OpenSSH client. The supported agent
+let the plugin run OpenSSH (`ssh` and `ssh-keygen`). The supported agent
 hooks do not inject a run target into the built-in local creation form or
 provide a general terminal for provider login. The plugin therefore uses its
 own **Remote agents** page and leaves interactive sign-in to the operator.
 It never starts a local copy. The CLI works independently of the plugin.
+
+## Set up a connection in Desktop
+
+1. Install the reviewed `desktop` folder as a local plugin. If you already
+   imported an older version, use **Update** in plugin settings to review
+   the added `ssh-keygen` permission. Reload alone cannot add it.
+2. Choose **Remote agents → Set up SSH key**. Enter the hostname or IPv4
+   address, port and unprivileged operator login. Check the launcher path.
+   Add each agent ID with its own existing dedicated Linux account. This
+   grants full lifecycle control, including deletion and running the harness
+   with that account’s access.
+3. Choose **Generate key**. OpenSSH creates a separate Ed25519 key without a
+   passphrase under this computer’s `~/.ssh`. Protect the desktop login and
+   key files. Desktop saves the server, login, launcher, grants, key filename
+   and public key in local storage. It never reads the private key.
+4. Copy the login command into a terminal on this computer. Use your normal
+   operator login and independently verify any new host fingerprint before
+   accepting it. Stop on a mismatch. In Bash on the server, review and run
+   the setup command to append the restricted entry to `~/.ssh/authorized_keys`.
+   Alternatively, give the operator just the **Restricted entry** and have
+   them add that single line. Never install the bare `.pub` file.
+5. Select **Test connection**. Desktop uses only the dedicated key with
+   strict host verification and checks the exact grants. Choose **Refresh
+   agents** to see inventory. Use **Saved connections → Open** to reconnect
+   or resume setup. If the server permissions differ, verify the entry with
+   the operator before proceeding.
+
+This path bypasses SSH configuration. For jump hosts, other addressing
+requirements or keys you manage yourself, use the existing connection
+option below. A successful test checks access only. Privileged operations
+and provider sign-in still require the arrangements described below.
 
 ## Grant access
 
@@ -82,7 +113,9 @@ interactive CLI for those steps. Never weaken local policy, forward a
 password or add a sudo grant for Desktop. Provider setup always uses the
 operator's own terminal. Testing the connection and listing agents work without sudo.
 
-**Remove this computer’s access.** On the server, match the dedicated public
+**Remove this computer’s access.** For a generated connection, **Local key
+and removal** shows the key filename, also used as the public key comment.
+**Forget connection** removes only the saved settings. On the server, match the dedicated public
 key with the operator and remove only that line from the operator’s
 `~/.ssh/authorized_keys`. Keep other clients’ keys and your own login intact.
 Check that a new connection from this computer is denied. Existing sessions
@@ -149,7 +182,7 @@ closing Desktop does not revoke the server grant.
   must be stopped and removed. The ID, account and private state remain
   reserved. Confirm absence in `buzz-server list` and no further replies.
 
-The plugin holds the selected alias and view in memory. It sends one bounded
+The current selection and agent inventory stay in memory. The plugin sends one bounded
 JSON request on SSH stdin for each operation. Only the static marker appears
 in the remote command. The CLI's v1 envelope and exit status carry the result.
 Timeouts and disconnects can leave outcomes uncertain. Refresh and check the
@@ -160,7 +193,9 @@ inputs from an operator terminal.
 
 `scripts/acceptance_ssh.py --disposable` uses throwaway SSH identities and a
 loopback sshd to exercise host verification, key rejection, missing CLI and
-the non-mutating probe. `tests/test_account_cli.py` uses a synthetic system
+the non-mutating probe. It also generates a Desktop key, exercises the setup
+command in a temporary home, checks repeated installation and verifies access
+before and after removal. `tests/test_account_cli.py` uses a synthetic system
 manager and verifies CLI and Desktop lifecycle calls share state. Neither
 proves a Mobile reply or native Desktop deployment.
 

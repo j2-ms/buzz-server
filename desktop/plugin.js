@@ -1,20 +1,22 @@
-// Buzz API v1. All agent state belongs to the host. Only this page's current
-// selection and transient form data live in React.
+// Buzz API v1. Agent state belongs to the host. Desktop saves only connection
+// settings and public key information. OpenSSH manages the private keys.
 export const inject = ["react", "pages", "host"];
 
 const uncertain = "The host did not confirm the result. Refresh before retrying.";
 const harnessNames = { goose: "Goose", codex: "Codex", pi: "Pi", "claude-code": "Claude Code" };
 const incompatible = "Buzz Server is missing or incompatible. Check the forced command and CLI version.";
 
-function decode(code, stdout, stderr, action) {
+function decode(code, stdout, stderr, action, direct) {
   if (code === 255) {
     if (/host key verification failed|host identification has changed|host key is known|host key has changed/i.test(stderr))
       throw Error("Host identity could not be verified. Check its fingerprint with the operator.");
     if (/permission denied|authentication failed|no supported authentication/i.test(stderr))
-      throw Error("SSH access denied. Ask the operator to check this computer’s public key and the login in your SSH config.");
+      throw Error(direct ? "SSH access denied. Check the operator login, local key file and complete restricted entry on the server." :
+        "SSH access denied. Ask the operator to check this computer’s public key and the login in your SSH config.");
     if (/could not resolve hostname|name or service not known|getaddrinfo failed/i.test(stderr))
-      throw Error("Server not found. Check the Host name in your SSH config and the server address in HostName.");
-    throw Error("SSH connection failed. Check the alias and network. " + uncertain);
+      throw Error(direct ? "Server not found. Check the server address and network." :
+        "Server not found. Check the Host name in your SSH config and the server address in HostName.");
+    throw Error("SSH connection failed. Check the server address, port and network. " + uncertain);
   }
   if (code === 127 || code === 126) throw Error(incompatible);
   let result;
@@ -49,15 +51,71 @@ function decode(code, stdout, stderr, action) {
   return result.data;
 }
 
-export async function exchange(host, alias, action, fields = {}) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(alias))
-    throw Error("Enter the name after Host, for example buzz-lab, not user@host. Use up to 128 letters, numbers, dots, underscores or hyphens, starting with a letter or number.");
-  const args = ["-T", "-S", "none", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
-    "-oUpdateHostKeys=no", "-oIdentitiesOnly=yes", "-oForwardAgent=no", "-oForwardX11=no",
-    "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oConnectTimeout=10",
-    "--", alias, "buzz-server-desktop-v1"];
-  const payload = JSON.stringify({ ...fields, protocol: 1, action });
-  if (new TextEncoder().encode(payload).length > 131072) throw Error("The request exceeds 128 KiB.");
+const savedKey = "j2ms.buzz-server.connections.v1";
+const accountName = /^[a-z_][a-z0-9_-]{0,31}$/;
+const publicBlob = /^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/;
+const matches = (value, pattern) => typeof value === "string" && pattern.test(value);
+const destination = c => c.login + "@" + c.address + (c.port === "22" ? "" : ":" + c.port);
+
+// Everything interpolated into the operator's shell commands is allowlisted.
+// Apply the same checks to stored connections before using them again.
+function validateSetup(c) {
+  if (!matches(c.address, /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/) ||
+      c.address.split(".").some(part => !part || part.length > 63 || part.endsWith("-") || part.startsWith("-")))
+    throw Error("Enter a server hostname or IPv4 address, without a login or port.");
+  if (!matches(c.port, /^[1-9][0-9]{0,4}$/) || Number(c.port) > 65535)
+    throw Error("Enter an SSH port from 1 to 65535.");
+  if (!matches(c.login, accountName) || c.login === "root")
+    throw Error("Enter the unprivileged operator’s Linux login.");
+  if (!matches(c.launcher, /^(?:\/(?!\.{1,2}\/)[a-zA-Z0-9_.-]+)*\/buzz-server$/) || c.launcher.length > 512)
+    throw Error("Check the absolute path to the operator’s buzz-server launcher.");
+  if (!Array.isArray(c.pairs) || !c.pairs.length || c.pairs.length > 32)
+    throw Error("Choose between 1 and 32 agents.");
+  const ids = new Set(), accounts = new Set();
+  for (const { id, account } of c.pairs) {
+    if (!matches(id, /^[a-z][a-z0-9-]{0,39}$/))
+      throw Error("Use an agent ID of 1–40 lowercase letters, digits or hyphens, starting with a letter.");
+    if (!matches(account, accountName) || account === "root" || account === c.login)
+      throw Error("Choose a dedicated service account separate from root and the operator.");
+    if (ids.has(id) || accounts.has(account)) throw Error("Use each agent ID and service account only once.");
+    ids.add(id); accounts.add(account);
+  }
+}
+
+export function instructions(c) {
+  validateSetup(c);
+  if (!matches(c.key, /^buzz-server-[a-f0-9]{32}$/) || !matches(c.blob, publicBlob))
+    throw Error("Invalid Desktop SSH key. Set up a new connection.");
+  const grants = c.pairs.map(p => " --grant " + p.id + "=" + p.account).join("");
+  const entry = 'restrict,command="' + c.launcher + ' --json desktop' + grants +
+    '" ssh-ed25519 ' + c.blob + ' ' + c.key;
+  return {
+    login: "ssh -F none -oStrictHostKeyChecking=ask -p " + c.port + " " + c.login + "@" + c.address,
+    entry,
+    install: [
+      "(umask 077",
+      'test "$(id -u)" != 0 && test "$(id -un)" = ' + c.login,
+      "test -x " + c.launcher,
+      "cd ~ && test ! -L .ssh && mkdir -p .ssh && cd .ssh",
+      "test ! -L authorized_keys",
+      '{ test ! -e authorized_keys || { test -f authorized_keys && test "$(stat -c %h authorized_keys)" = 1 && ' +
+        "{ grep -Fq '" + c.blob + "' authorized_keys; test $? -eq 1; }; }; }",
+      "printf '\\n%s\\n' '" + entry + "' >> authorized_keys",
+      "echo 'Key added') || echo 'Check the login, launcher and existing keys.'",
+    ].join(" &&\n"),
+  };
+}
+
+function savedConnections() {
+  try {
+    const list = JSON.parse(localStorage.getItem(savedKey) || "[]");
+    return list.filter(c => {
+      try { instructions(c); return true; } catch { return false; }
+    });
+  } catch { return []; }
+}
+
+async function execute(host, program, args, payload, timeout, cwd) {
   let stdout = "", stderr = "", timer, process, overflow = false;
   const append = (previous, data) => {
     if (previous.length + data.length <= 1048576) return previous + data;
@@ -67,7 +125,7 @@ export async function exchange(host, alias, action, fields = {}) {
   try {
     let code;
     try {
-      process = await host.spawn("ssh", { args,
+      process = await host.spawn(program, { args, cwd,
         onStdout: data => { stdout = append(stdout, data); },
         onStderr: data => { stderr = append(stderr, data); },
       });
@@ -75,17 +133,66 @@ export async function exchange(host, alias, action, fields = {}) {
       process.end(payload).catch(() => {});
       code = await Promise.race([
         process.exited,
-        new Promise((_, reject) => { timer = setTimeout(reject, action === "probe" ? 20000 : 300000); }),
+        new Promise((_, reject) => { timer = setTimeout(reject, timeout); }),
       ]);
     } catch {
       if (process) await process.kill().catch(() => {});
       throw Error(process ? uncertain : "Cannot launch OpenSSH. Check Desktop process access.");
     }
     if (overflow) throw Error(uncertain);
-    return decode(code, stdout, stderr, action);
+    return { code, stdout, stderr };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// OpenSSH owns the private file. Ask it for just the public half, never read
+// key files in JavaScript. Random filenames and closed stdin avoid replacement.
+export async function generateConnection(host, setup) {
+  validateSetup(setup);
+  const key = "buzz-server-" + crypto.randomUUID().replaceAll("-", "");
+  const keygen = async args => {
+    const result = await execute(host, "ssh-keygen", [...args, "-f", key], "", 10000, "~/.ssh");
+    if (result.code !== 0) throw Error();
+    return result.stdout;
+  };
+  try {
+    await keygen(["-q", "-t", "ed25519", "-N", "", "-C", key]);
+    const output = await keygen(["-y", "-P", ""]);
+    const [type, blob, comment] = output.trim().split(" ");
+    if (type !== "ssh-ed25519" || !matches(blob, publicBlob) || comment !== key) throw Error();
+    return { ...setup, key, blob };
+  } catch {
+    throw Error("Could not prepare the SSH key. Check ssh-keygen and this computer’s ~/.ssh permissions. Check for leftover files named " + key + " and " + key + ".pub.");
+  }
+}
+
+export async function exchange(host, connection, action, fields = {}) {
+  const direct = typeof connection !== "string";
+  const args = ["-T", "-S", "none", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+    "-oUpdateHostKeys=no", "-oIdentitiesOnly=yes", "-oForwardAgent=no", "-oForwardX11=no",
+    "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oConnectTimeout=10"];
+  if (direct) {
+    instructions(connection);
+    // -i skips missing files and can fall back to default keys. Set IdentityFile
+    // explicitly and bypass config, certificates and the authentication agent.
+    args.push("-F", "none", "-oIdentityAgent=none", "-oCertificateFile=none",
+      "-oPreferredAuthentications=publickey", "-oIdentityFile=~/.ssh/" + connection.key,
+      "-p", connection.port, "-l", connection.login, "--", connection.address);
+  } else {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(connection))
+      throw Error("Enter the name after Host, for example buzz-lab, not user@host. Use up to 128 letters, numbers, dots, underscores or hyphens, starting with a letter or number.");
+    args.push("--", connection);
+  }
+  args.push("buzz-server-desktop-v1");
+  const payload = JSON.stringify({ ...fields, protocol: 1, action });
+  if (new TextEncoder().encode(payload).length > 131072) throw Error("The request exceeds 128 KiB.");
+  const { code, stdout, stderr } = await execute(host, "ssh", args, payload, action === "probe" ? 20000 : 300000);
+  const data = decode(code, stdout, stderr, action, direct);
+  if (direct && action === "probe" && (Object.keys(data.grants).length !== connection.pairs.length ||
+      connection.pairs.some(p => data.grants[p.id] !== p.account)))
+    throw Error("The server returned different permissions. Check the restricted key entry with the operator.");
+  return data;
 }
 
 function checkRequest(agent, result, full) {
@@ -159,7 +266,13 @@ export function apply(ctx) {
   `;
 
   function Page() {
-    const [alias, setAlias] = useState("");
+    const [name, setName] = useState("");
+    const [saved, setSaved] = useState(savedConnections);
+    const [storageError, setStorageError] = useState(false);
+    const [connection, select] = useState(null);
+    const [draft, setDraft] = useState(null);
+    const [fresh, setFresh] = useState(false);
+    const alias = connection ? destination(connection) : name;
     const [target, setTarget] = useState(null);
     const [agents, setAgents] = useState([]);
     const [unavailable, setUnavailable] = useState(null);
@@ -186,13 +299,13 @@ export function apply(ctx) {
       setCreateOpen(false); setNoticeFor(null);
       setTarget(null); setAgents([]); setUnavailable(null); setEdit(null); setGrant(null); setProfile(null); confirm(null);
     }
-    async function run(work, destination = null) {
+    async function run(work, destination = null, progress = "Contacting " + alias + "…") {
       if (busy) return;
-      setBusy(true); setNoticeFor(destination); setNotice("Contacting " + alias + "…");
+      setBusy(true); setNoticeFor(destination); setNotice(progress);
       try { await work(); } catch (error) { setNotice(error.message); }
       finally { setBusy(false); }
     }
-    const send = (action, fields) => exchange(ctx.host, alias, action, fields);
+    const send = (action, fields) => exchange(ctx.host, connection || name, action, fields);
     async function refresh() {
       const result = await send("list");
       setAgents(result.agents); setUnavailable(result.unavailable);
@@ -449,14 +562,106 @@ export function apply(ctx) {
       padding: "clamp(16px, 4%, 32px)", maxWidth: 820, margin: "0 auto", boxSizing: "border-box",
       overflowY: "auto", overflowWrap: "anywhere", maxHeight: "100%", fontSize: 15, lineHeight: 1.45 } },
       h("style", null, pageStyles), h("h1", { style: { ...heading, fontSize: 26 } }, "Remote agents"),
-      h("div", { role: "status", className: "sr-only" }, notice), ...children);
+      h("div", { role: "status", className: "sr-only" }, notice),
+      storageError && h("p", { role: "alert" }, "Desktop couldn’t save this change. Keep the key filename and connection details before leaving."),
+      ...children);
+    function back() {
+      reset(); setNotice(""); select(null); setDraft(null); setFresh(false);
+    }
+    function remember(list) {
+      setSaved(list);
+      try {
+        localStorage.setItem(savedKey, JSON.stringify(list));
+        setStorageError(false);
+      } catch {
+        setStorageError(true);
+      }
+    }
+    const actionButton = (title, click) => h("button", { type: "button", style: primary,
+      disabled: busy, onClick: click }, title);
+    const columns = { display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,180px),1fr))" };
+    if (!target && draft) {
+      const update = change => { setDraft({ ...draft, ...change }); setNotice(""); };
+      const input = (title, value, placeholder, change) => label(title, h("input", {
+        style: field, spellCheck: false, disabled: busy, value, placeholder,
+        onChange: event => change(event.target.value),
+      }));
+      const launcher = "/home/" + (draft.login || "operator") + "/.local/bin/buzz-server";
+      return page(h("section", { style: card },
+        h("h2", { style: heading }, "Set up a restricted SSH key"),
+        h("div", { style: columns },
+          input("Server address", draft.address, "lab.example.org", address => update({ address })),
+          input("Operator login", draft.login, "operator", login => update({ login })),
+          input("SSH port", draft.port, "22", port => update({ port }))),
+        input("Buzz Server launcher", draft.launcher, launcher, value => update({ launcher: value })),
+        h("h3", null, "Which agents can this computer manage?"),
+        h("p", { style: muted }, "Use an existing dedicated Linux account for each agent. Access includes creating, reconfiguring and deleting the agent, and running its harness with that account’s permissions."),
+        ...draft.pairs.map((pair, index) => {
+          const change = patch => update({ pairs: draft.pairs.map(p => p === pair ? { ...p, ...patch } : p) });
+          return h("div", { key: index, style: { ...columns, alignItems: "end" } },
+            input("Agent ID", pair.id, "assistant", id => change({ id })),
+            input("Service account", pair.account, "buzz-assistant", account => change({ account })),
+            draft.pairs.length > 1 && button("Remove row", () => update({ pairs: draft.pairs.filter(p => p !== pair) })));
+        }),
+        h("div", null, button("Add another agent", () => update({ pairs: [...draft.pairs, { id: "", account: "" }] }),
+          draft.pairs.length >= 32)),
+        h("p", null, "OpenSSH will create a separate Ed25519 key without a passphrase in ~/.ssh on this computer. Protect this login. Desktop saves the connection and public key locally. You’ll authorize it on the server next."),
+        feedback,
+        h("div", { style: row }, actionButton("Generate key", () => run(async () => {
+          const created = await generateConnection(ctx.host, { ...draft, launcher: draft.launcher || launcher });
+          setNotice(""); select(created); setFresh(true); setDraft(null);
+          remember([...savedConnections(), created]);
+        }, null, "Generating a local key…")), button("Cancel", back))));
+    }
+    if (!target && connection) {
+      const commands = instructions(connection);
+      const copy = (title, value) => h("div", { style: { ...stack, gap: 6 } },
+        label(title, h("textarea", { style: { ...field, fontFamily: "monospace", fontSize: 13 },
+          rows: Math.min(12, Math.ceil(value.length / 60)), readOnly: true, value, spellCheck: false,
+          onFocus: e => e.target.select() })),
+        ctx.host.writeClipboardText && h("div", null, button("Copy " + title.toLowerCase(), async () => {
+          try { await ctx.host.writeClipboardText(value); setNotice(title + " copied."); }
+          catch { setNotice("Select the text and copy it manually."); }
+        })));
+      return page(h("section", { style: card },
+        h("h2", { style: heading }, alias),
+        h("div", null, connection.pairs.map(p => p.id + " · " + p.account).join(", ")),
+        h("details", { open: fresh },
+          h("summary", null, "Authorize this key on the server"),
+          h("div", { style: stack },
+            h("p", null, "1. In a terminal on this computer, sign in with your normal operator credentials. Verify any new host fingerprint with the administrator before accepting it. Stop if it changed."),
+            copy("Login command", commands.login),
+            h("p", null, "2. Review and run this command in Bash on the server. It appends one restricted public key to ~/.ssh/authorized_keys. Wait for “Key added”, then test here."),
+            copy("Setup command", commands.install),
+            h("details", null, h("summary", null, "Prefer to edit authorized_keys yourself?"),
+              copy("Restricted entry", commands.entry)))),
+        feedback,
+        h("div", { style: row }, actionButton("Test connection", probe), button("Back", back)),
+        h("details", null, h("summary", null, "Local key and removal"),
+          h("div", { style: stack },
+            h("code", null, "~/.ssh/" + connection.key),
+            h("p", null, "Forgetting removes the saved connection only. To revoke access, remove the matching public key line on the server. Delete the local key and its .pub file separately."),
+            h("div", null, button("Forget connection", () => {
+              back(); remember(savedConnections().filter(c => c.key !== connection.key));
+            }))))));
+    }
     if (!target) return page(
+      saved.length > 0 && h("section", { style: stack },
+        h("h2", { style: heading }, "Saved connections"),
+        ...saved.map(c => h("div", { key: c.key, style: spread },
+          h("div", null, h("strong", null, destination(c)),
+            h("p", { style: muted }, c.pairs.map(p => p.id).join(", ") + " · key …" + c.key.slice(-8))),
+          button("Open", () => { select(c); setNotice(""); })))),
       h("section", { style: { ...card, background: subtle } },
         h("h2", { style: heading }, "Connect a server"),
-        h("p", null, "A normal server login isn’t enough. Set up a restricted SSH key for this computer and choose which agents it can manage."),
-        h("a", { style: { color: "inherit", fontWeight: 600, textDecoration: "underline" },
-          href: "https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#grant-access",
-          target: "_blank", rel: "noopener noreferrer" }, "Set up SSH access for Buzz Desktop")),
+        h("p", null, "Choose a server and the agents this computer can manage. You’ll need an operator login and OpenSSH."),
+        h("div", { style: row },
+          actionButton("Set up SSH key", () => {
+            setNotice(""); setDraft({ address: "", login: "", port: "22", launcher: "", pairs: [{ id: "", account: "" }] });
+          }),
+          h("a", { style: { ...muted, textDecoration: "underline" },
+            href: "https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#grant-access",
+            target: "_blank", rel: "noopener noreferrer" }, "Manual setup guide"))),
       h("div", { style: { ...row, ...muted, gap: 16 } },
         h("span", { style: { flex: 1, borderTop: line } }), "or", h("span", { style: { flex: 1, borderTop: line } })),
       h("section", { style: stack },
@@ -468,7 +673,7 @@ export function apply(ctx) {
         } }, h("label", { style: { ...stack, gap: 6, flex: "1 1 220px" } }, "Buzz Server connection",
           h("input", { value: alias, disabled: busy, placeholder: "e.g. buzz-lab", spellCheck: false,
             "aria-describedby": "buzz-connection-help", style: field,
-            onChange: event => { setAlias(event.target.value); setNotice(""); } })),
+            onChange: event => { setName(event.target.value); setNotice(""); } })),
           h("button", { type: "submit", style: primary, disabled: busy || !alias }, "Test connection")),
         feedback));
 
@@ -488,9 +693,10 @@ export function apply(ctx) {
             h("rect", { x: 2, y: 3, width: 20, height: 7, rx: 2 }),
             h("rect", { x: 2, y: 14, width: 20, height: 7, rx: 2 }),
             h("path", { d: "M6 6.5h2M6 17.5h2" })), "Server: " + alias),
-        button("Change server", () => { reset(); setNotice(""); })),
+        button("Change server", back)),
       h("details", null, h("summary", null, "Access details"),
         h("div", { style: stack }, unavailable && permissions,
+          connection && h("code", null, "~/.ssh/" + connection.key),
           h("strong", null, "How to remove this computer’s access"),
           "Ask the server operator to verify this computer’s dedicated public key and remove only its entry from authorized_keys. This blocks new connections with that key. Running agents, other keys and open sessions are unaffected. Closing this page does not revoke access.")));
     const refreshButton = h("button", { type: "button", style: unavailable ? field : primary, disabled: busy,
