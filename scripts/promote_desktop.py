@@ -49,7 +49,10 @@ def promote(tag, sha, runs):
         if not stable or candidate <= max(stable):
             raise SystemExit('Require a newer version and a tagged Desktop branch tip.')
 
-    git('push', 'origin', f'{sha}:{BRANCH}')
+    try:
+        git('push', 'origin', f'{sha}:{BRANCH}')
+    except subprocess.CalledProcessError:
+        raise SystemExit('Push failed. Check the remote desktop ref and Git diagnostics before retrying.') from None
     if git('ls-remote', '--refs', 'origin', BRANCH) != f'{sha}\t{BRANCH}':
         raise SystemExit('Desktop branch verification failed.')
     print(f'{tag}: desktop now points to {sha}.')

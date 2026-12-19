@@ -303,18 +303,28 @@ fast-forward it. Do not develop on this branch. The tag is the release
 decision: its workflow can write repository contents. GitHub's protected-ref
 flag only indicates that a rule applies; check the actual permissions.
 
-1. Choose a reviewed commit on `main` containing the [workflow](../.github/workflows/desktop-release.yml).
+1. Prefer the reviewed tip of `main` containing the [workflow](../.github/workflows/desktop-release.yml).
    Wait for **Verify** on that exact `main` push and complete release acceptance.
+   If Verify was cancelled, rerun it for that commit before tagging.
    Document compatible CLI versions. If both components must change together,
    publish the CLI first and use the same commit for both tags.
 2. Push one new stable `desktop-vX.Y.Z` tag at that commit. The workflow
    creates `desktop` or advances it without a merge. Check the run and confirm
    `git ls-remote origin refs/heads/desktop` reports the approved commit.
+   Wait for each promotion to finish before pushing another tag: a newer
+   pending run can replace an older one.
 3. In Buzz Desktop, use `https://github.com/j2-ms/buzz-server.git`, branch
    `desktop`, folder `desktop` to follow releases. Select a specific plugin
    tag instead to stay on that version.
 
 If Verify was still running, rerun the failed promotion after it passes.
+If the push fails, check the remote ref first, then Git's error and the branch
+rules. The built-in `GITHUB_TOKEN` may be refused if the tagged workflow files
+no longer match those at a branch tip. For a workflow-permission refusal,
+compare `.github/workflows/` with current `main`. If they differ, review and
+verify the current tip for a new, higher tag rather than moving the old tag.
+If they match, stop and investigate before granting any additional access.
+
 For a divergent branch or an untagged tip, stop and investigate. To roll back,
 revert the plugin change through review on `main` and release a higher version;
 never rewrite a release tag or force the branch.

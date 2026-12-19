@@ -51,6 +51,16 @@ class DesktopReleaseTests(unittest.TestCase):
         else:
             self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/desktop'),
                              f'{sha}\trefs/heads/desktop')
+        return result
+
+    def test_remote_rejection_preserves_tip_and_reports_recovery(self):
+        self.promote('desktop-v0.9.9', self.first)
+        hook = self.root / 'remote.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\necho "fixture refusal" >&2\nexit 1\n')
+        hook.chmod(0o700)
+        result = self.promote('desktop-v0.10.0', self.second, reject=True)
+        self.assertIn('fixture refusal', result.stderr)
+        self.assertIn('Check the remote desktop ref', result.stderr)
 
     def test_create_retry_and_advance_to_exact_commit(self):
         self.git('tag', 'desktop-v0.9.9-rc1', self.first)
