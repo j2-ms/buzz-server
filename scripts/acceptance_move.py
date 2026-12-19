@@ -1,7 +1,6 @@
 """Exercise an interrupted and a successful move with synthetic local authority."""
 import argparse
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -96,9 +95,7 @@ def scenario(source, operator, target, tools, relay, owner, outsider, interrupt)
             definition = {"relay_url": relay.url, "owner": outsider[1], "prompt": "Synthetic",
                           "profile": {"name": "Wrong create", "about": "", "avatar": ""}}
             request = {"protocol": 1, "action": "create", "id": "assistant", "definition": definition}
-            with (patch.dict(os.environ, SSH_ORIGINAL_COMMAND="buzz-server-desktop-v1"),
-                  patch("sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(request).encode())))):
-                refused = operator.call("desktop", "--grant", "assistant=fixture", success=False)
+            refused = operator.desktop_request(json.dumps(request).encode(), success=False)
             require(refused["code"] == "account_command_failed")
             require(not (directory / "definition.json").exists() and not (directory / "user-prompt.txt").exists())
             print("PASS premature Desktop create refused before recovery", flush=True)

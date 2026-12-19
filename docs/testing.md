@@ -6,8 +6,16 @@ Run the unit tests as described in [Contributing](../CONTRIBUTING.md#develop-and
 
 Use the [Desktop test procedure](desktop.md#verification-limits) on a disposable
 Ubuntu runner. Run the standalone Node transport tests with
-`node --test tests/desktop.test.mjs`. Run the loopback SSH trial with
-`timeout 90s /usr/bin/python3 -B scripts/acceptance_ssh.py --disposable`.
+`timeout 30s node --test tests/desktop.test.mjs` (Node 22+). Then run
+`timeout 90s /usr/bin/python3 -IB scripts/acceptance_desktop.py --disposable`.
+It runs the plugin against two loopback servers with isolated synthetic
+dedicated accounts and the same agent ID. Two storage fixtures use the same
+device identity. Tests cover cancellation, approval, probe, denied creation,
+CLI inventory parity, authorized edits, stale deletion and per-client revocation.
+The Tailscale CLI and IndexedDB are simulated. No real peers are queried.
+The release lifecycle trial also starts a user service from a disposable
+test archive with loopback in place of Tailscale. It checks local rejection,
+manager restart, removal and agent independence.
 The [owner display trial](enrollment.md) additionally uses the upstream
 Desktop test environment. Its two-client test compares plugin requests with
 a synthetic operator CLI transcript across two independent React mounts.
@@ -15,7 +23,7 @@ It supplies a synthetic proof through the native signer interface, verifies
 explicit consent, switches profile-only to full and back on one identity,
 and tests the signed reply with the full grant installed. The real Desktop
 key store and a production relay are outside this trial.
-The CLI, pinned upstream profile verifier, and OpenSSH transport are exercised
+The CLI, pinned upstream profile verifier and Tailscale process adapter are exercised
 separately. This does not establish an end-to-end Mobile conversation.
 
 For source and release systemd acceptance, `scripts/acceptance.py --tools DIR`

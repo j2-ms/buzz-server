@@ -1,7 +1,5 @@
-"""Restricted SSH requests for two editors of a single synthetic binding."""
-import io
+"""Desktop protocol requests for two editors of a single synthetic binding."""
 import json
-import os
 import unittest
 from unittest.mock import patch
 
@@ -13,14 +11,12 @@ class DesktopTests(unittest.TestCase):
         self.cli = test_account_cli.DedicatedCliTests()
         self.addCleanup(self.cli.doCleanups)
         self.cli.setUp()
-        self.enterContext(patch.dict(os.environ, SSH_ORIGINAL_COMMAND="buzz-server-desktop-v1"))
         self.agent = self.cli.create()
         self.ref = {key: self.agent[key] for key in ("id", "revision", "identity")}
 
     def request(self, action, *, expected=None, **fields):
         payload = json.dumps({"action": action, "protocol": 1, **self.ref, **fields}).encode()
-        with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(payload))):
-            result = self.cli.call("desktop", "--grant", "assistant=fixture", success=expected is None)
+        result = self.cli.desktop_request(payload, success=expected is None)
         if expected is not None:
             self.assertEqual(result["code"], expected)
         return result

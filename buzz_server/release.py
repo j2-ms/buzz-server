@@ -394,6 +394,10 @@ def uninstall(prefix):
         store = Store(m['state'])
         supervisor = Systemd(store, m['units'])
         with store.lock():
+            from .desktop_service import UNIT
+            desktop = Path(m['units']) / UNIT
+            if desktop.exists() or desktop.is_symlink():
+                raise Error('desktop_installed', 'Run buzz-server desktop disable before uninstalling the CLI.')
             from .account_lifecycle import require_detached
             require_detached(store)
             units = Path(m['units'])

@@ -63,8 +63,16 @@ development and future scope.
 
 ## Desktop and signed ownership
 
-Use the optional [Desktop plugin](docs/desktop.md) to manage dedicated agents
-through a restricted SSH key. Desktop can sign for **full ownership**,
+Manage dedicated agents on several Linux hosts from **Remote agents** in
+Buzz Desktop. On each host on your tailnet, run `buzz-server desktop enable`
+as the operator. [Add the hosts and approve each Desktop](docs/desktop.md)
+once. Switch hosts in the plugin, even when another host is offline.
+The standalone CLI needs neither Tailscale nor Desktop.
+
+**Upgrading from 0.9?** v0.10 removes SSH management. [Revoke old Desktop keys](docs/desktop.md#before-upgrading-from-09)
+before upgrading. Administrative SSH stays under your control.
+
+Desktop can sign for **full ownership**,
 which lets the agent direct your Buzz coding agents. For a narrower
 **profile-only** grant, use the offline signer. Read the
 [owner enrollment guide](docs/enrollment.md) before signing either grant.

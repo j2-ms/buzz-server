@@ -1,198 +1,339 @@
-// Buzz API v1. Agent state belongs to the host. Desktop saves only connection
-// settings and public key information. OpenSSH manages the private keys.
+// Buzz API v1. One process permission, no shell or credential-bearing arguments.
 export const inject = ["react", "pages", "host"];
 
-const uncertain = "The host did not confirm the result. Refresh before retrying.";
 const harnessNames = { goose: "Goose", codex: "Codex", pi: "Pi", "claude-code": "Claude Code" };
-const incompatible = "Buzz Server is missing or incompatible. Check the forced command and CLI version.";
+const uncertain = "The host did not confirm the result. Refresh before retrying.";
+const messages = {
+  desktop_missing: "Cannot start Tailscale. Check the CLI on your PATH and approve the plugin’s process permission.",
+  desktop_offline: "Tailscale is disconnected. Sign in and connect on this computer, then retry.",
+  desktop_unreachable: "Cannot reach Buzz Server. Run buzz-server desktop status on the host and check tailnet access to TCP 47638.",
+  desktop_policy: "Access blocked by Tailscale. Check tailnet policy for TCP 47638.",
+  desktop_host: "The saved Tailscale identity no longer matches. Verify the host with its operator before pairing again.",
+  desktop_unverified: "Cannot verify Buzz Server. Check the host and this Desktop’s approval with the operator.",
+  desktop_incompatible: "Missing or incompatible Buzz Server. Check the host’s Desktop service and plugin versions.",
+  desktop_storage: "Cannot access saved connections. Check Web Crypto and IndexedDB availability on this Desktop.",
+  desktop_denied: "Access denied. Check approval and agent permissions with the host operator.",
+  desktop_pending: "Still waiting for approval on the host.",
+  desktop_busy: "The host is busy. Wait a moment, then retry.",
+  desktop_request: "Check the form and plugin version.",
+  desktop_stale: "Another client changed the agent. Refresh first.",
+  desktop_restart: "The host CLI changed. Run buzz-server desktop restart on the host, then retry.",
+  account_command_failed: "Host action failed. Check existing sudo authorization in an operator terminal. " + uncertain,
+  account_binding: "The dedicated account is unavailable or changed. Run buzz-server doctor --account ACCOUNT on the host.",
+  account_incomplete: "Complete the interrupted operation from the operator terminal, then refresh.",
+  configuration_incomplete: "Finish the interrupted configuration in the operator terminal using the original inputs, then refresh.",
+  deployment_incomplete: "Finish the interrupted deployment in the operator terminal, then refresh.",
+  already_exists: "This ID has managed or retained data. Choose a different ID.",
+  local_failure: "Check the agent in the operator terminal. " + uncertain,
+  prerequisite_missing: "Ask the host operator to check the selected harness and ACP adapter in docs/harnesses.md.",
+  stop_required: "Stop and refresh the agent before changing ownership.",
+  owner_scope: "Grant scope mismatch. Request a new signature for the selected option.",
+  invalid_attestation: "Check both keys, signature and requested lifetime. Temporary grants must still be current.",
+  worker_upgrade_required: "Upgrade this agent’s worker before using this feature.",
+};
 
-function decode(code, stdout, stderr, action, direct) {
-  if (code === 255) {
-    if (/host key verification failed|host identification has changed|host key is known|host key has changed/i.test(stderr))
-      throw Error("Host identity could not be verified. Check its fingerprint with the operator.");
-    if (/permission denied|authentication failed|no supported authentication/i.test(stderr))
-      throw Error(direct ? "SSH access denied. Check the operator login, local key file and complete restricted entry on the server." :
-        "SSH access denied. Ask the operator to check this computer’s public key and the login in your SSH config.");
-    if (/could not resolve hostname|name or service not known|getaddrinfo failed/i.test(stderr))
-      throw Error(direct ? "Server not found. Check the server address and network." :
-        "Server not found. Check the Host name in your SSH config and the server address in HostName.");
-    throw Error("SSH connection failed. Check the server address, port and network. " + uncertain);
-  }
-  if (code === 127 || code === 126) throw Error(incompatible);
-  let result;
-  try {
-    result = JSON.parse(code === 0 ? stdout : stderr);
-  } catch {
-    throw Error(action === "probe" ? incompatible : uncertain);
-  }
-  if (result?.schema_version !== 1 || result.operation !== "desktop")
-    throw Error(incompatible);
-  if (code !== 0 || result.ok !== true) {
-    const error = result.error?.code;
-    if (error === "desktop_denied") throw Error("Operator access denied. Check the SSH key grants.");
-    if (error === "account_command_failed")
-      throw Error("Host action failed. Check existing operator sudo authorization in a separate terminal. " + uncertain);
-    if (error === "desktop_stale") throw Error("Another client changed the agent. Refresh first.");
-    if (error === "prerequisite_missing")
-      throw Error("Ask the host operator to check the selected harness and ACP adapter in docs/harnesses.md.");
-    if (error === "stop_required") throw Error("Stop and refresh the agent before changing ownership.");
-    if (error === "owner_scope") throw Error("Grant scope mismatch. Request a new signature for the selected option.");
-    if (error === "invalid_attestation") throw Error("Check both keys, the signature and the requested lifetime. Temporary grants must still be current.");
-    if (error === "worker_upgrade_required") throw Error("Upgrade this agent’s worker before using this feature.");
-    if (error === "desktop_request") throw Error("Check the form and plugin version.");
-    const label = /^[a-z_]{1,48}$/.test(error) ? error : "unknown";
-    throw Error("Buzz Server refused this operation (" + label + "). Check status with the operator.");
-  }
-  if (action === "probe" && (result.data?.protocol !== 1 || !result.data.grants ||
-      typeof result.data.grants !== "object" || Array.isArray(result.data.grants) ||
-      Object.values(result.data.grants).some(account => typeof account !== "string") ||
-      typeof result.data.version !== "string" || result.data.buzz_response_verified !== false))
-    throw Error(incompatible);
-  return result.data;
-}
-
-const savedKey = "j2ms.buzz-server.connections.v1";
-const accountName = /^[a-z_][a-z0-9_-]{0,31}$/;
-const publicBlob = /^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/;
-const matches = (value, pattern) => typeof value === "string" && pattern.test(value);
-const destination = c => c.login + "@" + c.address + (c.port === "22" ? "" : ":" + c.port);
-
-// Everything interpolated into the operator's shell commands is allowlisted.
-// Apply the same checks to stored connections before using them again.
-function validateSetup(c) {
-  if (!matches(c.address, /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/) ||
-      c.address.split(".").some(part => !part || part.length > 63 || part.endsWith("-") || part.startsWith("-")))
-    throw Error("Enter a server hostname or IPv4 address, without a login or port.");
-  if (!matches(c.port, /^[1-9][0-9]{0,4}$/) || Number(c.port) > 65535)
-    throw Error("Enter an SSH port from 1 to 65535.");
-  if (!matches(c.login, accountName) || c.login === "root")
-    throw Error("Enter the unprivileged operator’s Linux login.");
-  if (!matches(c.launcher, /^(?:\/(?!\.{1,2}\/)[a-zA-Z0-9_.-]+)*\/buzz-server$/) || c.launcher.length > 512)
-    throw Error("Check the absolute path to the operator’s buzz-server launcher.");
-  if (!Array.isArray(c.pairs) || !c.pairs.length || c.pairs.length > 32)
-    throw Error("Choose between 1 and 32 agents.");
-  const ids = new Set(), accounts = new Set();
-  for (const { id, account } of c.pairs) {
-    if (!matches(id, /^[a-z][a-z0-9-]{0,39}$/))
-      throw Error("Use an agent ID of 1–40 lowercase letters, digits or hyphens, starting with a letter.");
-    if (!matches(account, accountName) || account === "root" || account === c.login)
-      throw Error("Choose a dedicated service account separate from root and the operator.");
-    if (ids.has(id) || accounts.has(account)) throw Error("Use each agent ID and service account only once.");
-    ids.add(id); accounts.add(account);
+class DesktopError extends Error {
+  constructor(code, message = messages[code]) {
+    super(message);
+    this.code = code;
   }
 }
 
-export function instructions(c) {
-  validateSetup(c);
-  if (!matches(c.key, /^buzz-server-[a-f0-9]{32}$/) || !matches(c.blob, publicBlob))
-    throw Error("Invalid Desktop SSH key. Set up a new connection.");
-  const grants = c.pairs.map(p => " --grant " + p.id + "=" + p.account).join("");
-  const entry = 'restrict,command="' + c.launcher + ' --json desktop' + grants +
-    '" ssh-ed25519 ' + c.blob + ' ' + c.key;
-  return {
-    login: "ssh -F none -oStrictHostKeyChecking=ask -p " + c.port + " " + c.login + "@" + c.address,
-    entry,
-    install: [
-      "(umask 077",
-      'test "$(id -u)" != 0 && test "$(id -un)" = ' + c.login,
-      "test -x " + c.launcher,
-      "cd ~ && test ! -L .ssh && mkdir -p .ssh && cd .ssh",
-      "test ! -L authorized_keys",
-      '{ test ! -e authorized_keys || { test -f authorized_keys && test "$(stat -c %h authorized_keys)" = 1 && ' +
-        "{ grep -Fq '" + c.blob + "' authorized_keys; test $? -eq 1; }; }; }",
-      "printf '\\n%s\\n' '" + entry + "' >> authorized_keys",
-      "echo 'Key added') || echo 'Check the login, launcher and existing keys.'",
-    ].join(" &&\n"),
-  };
+function parseJSON(text) {
+  try { return JSON.parse(text); }
+  catch { throw new DesktopError("desktop_incompatible"); }
 }
 
-function savedConnections() {
-  try {
-    const list = JSON.parse(localStorage.getItem(savedKey) || "[]");
-    return list.filter(c => {
-      try { instructions(c); return true; } catch { return false; }
-    });
-  } catch { return []; }
-}
-
-async function execute(host, program, args, payload, timeout, cwd) {
-  let stdout = "", stderr = "", timer, process, overflow = false;
-  const append = (previous, data) => {
-    if (previous.length + data.length <= 1048576) return previous + data;
-    overflow = true;
-    return "";
-  };
-  try {
-    let code;
-    try {
-      process = await host.spawn(program, { args, cwd,
-        onStdout: data => { stdout = append(stdout, data); },
-        onStderr: data => { stderr = append(stderr, data); },
-      });
-      // A fast refusal can close stdin before SSH reports the reason.
-      process.end(payload).catch(() => {});
-      code = await Promise.race([
-        process.exited,
-        new Promise((_, reject) => { timer = setTimeout(reject, timeout); }),
-      ]);
-    } catch {
-      if (process) await process.kill().catch(() => {});
-      throw Error(process ? uncertain : "Cannot launch OpenSSH. Check Desktop process access.");
-    }
-    if (overflow) throw Error(uncertain);
-    return { code, stdout, stderr };
-  } finally {
+// Keep stdin open. tailscale nc stops as soon as EITHER direction reaches EOF.
+// One request per process, with a short deadline until the host is verified.
+async function tailscale(host, args, conversation) {
+  let process, timer, closed = false, exited = false;
+  let output = "", diagnostic = "", size = 0, wake;
+  const unreachable = () => new DesktopError(/access denied|policy denied|permission denied/i.test(diagnostic)
+    ? "desktop_policy" : "desktop_unreachable");
+  const result = new Promise((resolve, reject) => {
+    const deadline = ms => {
+      if (closed) throw unreachable();
+      clearTimeout(timer);
+      timer = setTimeout(() => reject(unreachable()), ms);
+    };
+    deadline(15000);
+    const receive = async () => {
+      while (!output.includes("\n")) {
+        if (exited || closed) throw output ? new DesktopError("desktop_incompatible") : unreachable();
+        await new Promise(next => { wake = next; });
+      }
+      const end = output.indexOf("\n");
+      const frame = parseJSON(output.slice(0, end));
+      output = output.slice(end + 1);
+      if (!frame || typeof frame !== "object") throw new DesktopError("desktop_incompatible");
+      if (frame.error) {
+        const code = frame.error;
+        throw new DesktopError(typeof code === "string" && code.startsWith("desktop_") &&
+          Object.hasOwn(messages, code) ? code : "desktop_incompatible");
+      }
+      return frame;
+    };
+    const send = async frame => {
+      if (closed || exited) throw unreachable();
+      await process.write(JSON.stringify(frame) + "\n");
+      return receive();
+    };
+    const start = async () => {
+      try {
+        process = await host.spawn("tailscale", { args,
+          onStdout(data) {
+            if (closed) return;
+            size += data.length;
+            if (size > (conversation ? 2097152 : 8388608)) {
+              reject(new DesktopError("desktop_incompatible"));
+              return;
+            }
+            output += data;
+            wake?.();
+          },
+          onStderr(data) { diagnostic = (diagnostic + data).slice(-4096); },
+        });
+      } catch { throw new DesktopError("desktop_missing"); }
+      if (closed) return process.kill();
+      process.exited.then(code => {
+        exited = true;
+        if (!conversation) {
+          if (code === 0) resolve(output);
+          else reject(new DesktopError("desktop_offline"));
+        }
+        wake?.();
+      }, () => reject(unreachable()));
+      if (conversation) resolve(await conversation(send, deadline));
+    };
+    start().catch(err => reject(err instanceof DesktopError ? err : unreachable()));
+  });
+  try { return await result; }
+  finally {
     clearTimeout(timer);
+    closed = true;
+    wake?.();
+    if (process && !exited) process.kill().catch(() => {});
   }
 }
 
-// OpenSSH owns the private file. Ask it for just the public half, never read
-// key files in JavaScript. Random filenames and closed stdin avoid replacement.
-export async function generateConnection(host, setup) {
-  validateSetup(setup);
-  const key = "buzz-server-" + crypto.randomUUID().replaceAll("-", "");
-  const keygen = async args => {
-    const result = await execute(host, "ssh-keygen", [...args, "-f", key], "", 10000, "~/.ssh");
-    if (result.code !== 0) throw Error();
-    return result.stdout;
-  };
-  try {
-    await keygen(["-q", "-t", "ed25519", "-N", "", "-C", key]);
-    const output = await keygen(["-y", "-P", ""]);
-    const [type, blob, comment] = output.trim().split(" ");
-    if (type !== "ssh-ed25519" || !matches(blob, publicBlob) || comment !== key) throw Error();
-    return { ...setup, key, blob };
-  } catch {
-    throw Error("Could not prepare the SSH key. Check ssh-keygen and this computer’s ~/.ssh permissions. Check for leftover files named " + key + " and " + key + ".pub.");
+function tailIP(value) {
+  if (typeof value !== "string" || !/^100\.\d{2,3}\.\d{1,3}\.\d{1,3}$/.test(value)) return false;
+  const parts = value.split(".").map(Number);
+  return parts[1] >= 64 && parts[1] <= 127 && parts[2] <= 255 && parts[3] <= 255 && parts.join(".") === value;
+}
+
+function dnsName(value) {
+  if (typeof value !== "string") return "";
+  const name = value.replace(/\.$/, "").toLowerCase();
+  if (!name || name.length > 253 || name.split(".").some(part => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)))
+    return "";
+  return name;
+}
+
+const nodeId = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+
+async function network(host) {
+  const status = parseJSON(await tailscale(host, ["status", "--json"]));
+  if (status?.BackendState !== "Running") throw new DesktopError("desktop_offline");
+  const peers = [];
+  for (const peer of Object.values(status.Peer || {})) {
+    const ip = Array.isArray(peer?.TailscaleIPs) && peer.TailscaleIPs.find(tailIP);
+    const name = dnsName(peer?.DNSName);
+    if (!ip || !name || !nodeId(peer.ID)) continue;
+    peers.push({ id: peer.ID, name, ip, online: !!peer.Online,
+      tagged: Array.isArray(peer.Tags) && peer.Tags.includes("tag:buzz-server") });
   }
+  return { peers, desktop: dnsName(status.Self?.DNSName), desktopId: status.Self?.ID };
+}
+
+const candidate = ({ id, name, online }) => ({ id, name, online });
+
+export async function discover(host) {
+  return (await network(host)).peers.filter(p => p.tagged).map(candidate)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function resolvePeer(host, input) {
+  const target = input.trim().toLowerCase().replace(/\.$/, "");
+  const matches = (await network(host)).peers.filter(p =>
+    [p.name, p.name.split(".")[0], p.ip].includes(target));
+  if (matches.length !== 1)
+    throw new DesktopError("desktop_unknown", matches.length
+      ? "Several devices match. Enter the full MagicDNS name or Tailscale IPv4 address."
+      : "No visible peer matches. Check the MagicDNS name or Tailscale IPv4 address and tailnet policy.");
+  return candidate(matches[0]);
+}
+
+async function locate(host, id) {
+  const { peers, desktop, desktopId } = await network(host);
+  const peer = peers.find(p => p.id === id);
+  if (!peer || peers.some(p => p !== peer && (p.id === id || p.ip === peer.ip)))
+    throw new DesktopError("desktop_host");
+  return { ...peer, desktop, desktopId };
+}
+
+// Store each non-extractable CryptoKey alongside its host pin. No plaintext
+// tokens in settings. Commit conditional changes in a single transaction so a
+// late probe cannot resurrect a forgotten connection or overwrite its successor.
+async function storage(mode, work) {
+  try {
+    return await new Promise((resolve, reject) => {
+      const open = indexedDB.open("j2ms.buzz-server.tailscale", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("hosts", { keyPath: "id" });
+      open.onerror = reject;
+      open.onsuccess = () => {
+        const db = open.result;
+        try {
+          const tx = db.transaction("hosts", mode);
+          tx.onabort = reject;
+          const request = work(tx.objectStore("hosts"));
+          tx.oncomplete = () => resolve(request.result);
+        } catch { reject(); }
+        finally { db.close(); }
+      };
+    });
+  } catch { throw new DesktopError("desktop_storage"); }
+}
+
+function update(connection, name) {
+  return storage("readwrite", hosts => {
+    const read = hosts.get(connection.id);
+    read.onsuccess = () => {
+      const record = read.result;
+      if (!record || record.client !== connection.client) return;
+      if (!name) hosts.delete(connection.id);
+      else {
+        delete record.code;
+        delete record.expires;
+        hosts.put({ ...record, name });
+      }
+    };
+    return read;
+  });
+}
+
+export async function forgetHost(connection) {
+  await update(connection);
+}
+
+export async function cancelAccess(host, connection) {
+  try { await exchange(host, connection, "cancel"); }
+  catch { /* Best effort. Pending requests expire on the host. */ }
+  await forgetHost(connection);
+}
+
+// The displayed approve and revoke commands use these fields. Validate them
+// again on reload, and never pass a key or arbitrary stored data to the page.
+function validApproval(code, expires) {
+  return typeof code === "string" && /^[0-9a-f]{12}$/.test(code) &&
+    Number.isSafeInteger(expires) && expires >= 1 && expires <= 9999999999;
+}
+
+function metadata({ id, name, desktop, desktopId, client, code, expires }) {
+  if (!nodeId(id) || (desktopId !== undefined && !nodeId(desktopId)) ||
+      !dnsName(name) || !dnsName(desktop) || typeof client !== "string" || !/^[0-9a-f]{16}$/.test(client))
+    throw new DesktopError("desktop_storage");
+  const connection = { id, name, desktop, client };
+  if (desktopId !== undefined) connection.desktopId = desktopId;
+  if (code === undefined && expires === undefined) return connection;
+  if (!validApproval(code, expires)) throw new DesktopError("desktop_storage");
+  return { ...connection, code, expires };
+}
+
+export async function savedHosts() {
+  return (await storage("readonly", hosts => hosts.getAll())).map(metadata);
+}
+
+const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+const random = length => crypto.getRandomValues(new Uint8Array(length));
+const utf8 = text => new TextEncoder().encode(text);
+const digest = value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+
+async function verify(key, message, mac) {
+  if (!digest(mac) || !await crypto.subtle.verify("HMAC", key,
+      Uint8Array.from(mac.match(/../g), b => parseInt(b, 16)), utf8(message)))
+    throw new DesktopError("desktop_unverified");
+}
+
+export async function requestAccess(host, peer) {
+  const { id, name, ip, desktop, desktopId } = await locate(host, peer.id);
+  if (peer.name !== name) throw new DesktopError("desktop_host");
+  if (!desktop) throw new DesktopError("desktop_offline");
+  if (await storage("readonly", hosts => hosts.get(id)))
+    throw new DesktopError("desktop_exists", "This host is already saved. Check its approval or forget it first.");
+  if (!globalThis.crypto?.subtle) throw new DesktopError("desktop_storage");
+  const client = hex(random(8));
+  const secret = random(32);
+  const key = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  try {
+    const { code, expires } = await tailscale(host, ["nc", ip, "47638"], send =>
+      send({ v: 1, host: id, client, nonce: hex(random(16)), key: hex(secret) }));
+    if (!validApproval(code, expires)) throw new DesktopError("desktop_incompatible");
+    const connection = metadata({ id, name, desktop, desktopId, client, code, expires });
+    await storage("readwrite", hosts => hosts.add({ ...connection, key }));
+    return connection;
+  } finally { secret.fill(0); }
+}
+
+function decode(result, action, peer) {
+  if (result?.schema_version !== 1 || result.operation !== "desktop")
+    throw new DesktopError("desktop_incompatible");
+  if (result.ok !== true) {
+    const code = result.error?.code;
+    if (typeof code === "string" && Object.hasOwn(messages, code)) throw new DesktopError(code);
+    const label = typeof code === "string" && /^[a-z_]{1,48}$/.test(code) ? code : "unknown";
+    throw new DesktopError(label, "Buzz Server refused this operation (" + label + "). Check status with the operator.");
+  }
+  const data = result.data;
+  if (action === "probe") {
+    if (data?.protocol !== 1 || !data.grants || typeof data.grants !== "object" || Array.isArray(data.grants) ||
+        Object.entries(data.grants).some(([id, account]) => !/^[a-z][a-z0-9-]{0,39}$/.test(id) ||
+          typeof account !== "string" || !/^[a-z_][a-z0-9_-]{0,31}$/.test(account)) ||
+        typeof data.version !== "string" || data.buzz_response_verified !== false)
+      throw new DesktopError("desktop_incompatible");
+    if (data.peer !== peer.id) throw new DesktopError("desktop_host");
+    data.name = peer.name;
+  }
+  return data;
 }
 
 export async function exchange(host, connection, action, fields = {}) {
-  const direct = typeof connection !== "string";
-  const args = ["-T", "-S", "none", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
-    "-oUpdateHostKeys=no", "-oIdentitiesOnly=yes", "-oForwardAgent=no", "-oForwardX11=no",
-    "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oConnectTimeout=10"];
-  if (direct) {
-    instructions(connection);
-    // -i skips missing files and can fall back to default keys. Set IdentityFile
-    // explicitly and bypass config, certificates and the authentication agent.
-    args.push("-F", "none", "-oIdentityAgent=none", "-oCertificateFile=none",
-      "-oPreferredAuthentications=publickey", "-oIdentityFile=~/.ssh/" + connection.key,
-      "-p", connection.port, "-l", connection.login, "--", connection.address);
-  } else {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(connection))
-      throw Error("Enter the name after Host, for example buzz-lab, not user@host. Use up to 128 letters, numbers, dots, underscores or hyphens, starting with a letter or number.");
-    args.push("--", connection);
+  const body = JSON.stringify({ ...fields, protocol: 1, action });
+  if (utf8(body).length > 131072) throw new DesktopError("desktop_request", "The request exceeds 128 KiB.");
+  const record = await storage("readonly", hosts => hosts.get(connection.id));
+  if (!record || record.client !== connection.client) throw new DesktopError("desktop_denied");
+  if (record.code && !["probe", "cancel"].includes(action)) throw new DesktopError("desktop_pending");
+  const { id, client, key } = record;
+  const peer = await locate(host, id);
+  // Only a probe adopts a rename. Never mutate under a stale confirmation.
+  if (!["probe", "list", "cancel"].includes(action) && peer.name !== connection.name)
+    throw new DesktopError("desktop_host");
+  const nonce = hex(random(16));
+  let submitted = false;
+  try {
+    const result = await tailscale(host, ["nc", peer.ip, "47638"], async (send, deadline) => {
+      const hello = await send({ v: 1, host: id, client, nonce });
+      if (!digest(hello.challenge)) throw new DesktopError("desktop_incompatible");
+      const challenge = hello.challenge;
+      await verify(key, "hello:" + nonce + ":" + challenge, hello.mac);
+      const mac = hex(new Uint8Array(await crypto.subtle.sign("HMAC", key, utf8("request:" + challenge + ":" + body))));
+      if (action !== "probe" && action !== "cancel") deadline(300000);
+      submitted = true;
+      const response = await send({ body, mac });
+      if (typeof response.body !== "string") throw new DesktopError("desktop_incompatible");
+      await verify(key, "response:" + challenge + ":" + response.body, response.mac);
+      return parseJSON(response.body);
+    });
+    const data = decode(result, action, peer);
+    if (action === "probe" && (record.code || record.name !== peer.name)) await update(connection, peer.name);
+    return data;
+  } catch (error) {
+    if (submitted && !["probe", "list", "profile-show", "owner-request", "cancel"].includes(action) &&
+        ["desktop_unreachable", "desktop_incompatible", "desktop_unverified"].includes(error.code))
+      throw new DesktopError(error.code, error.message + " " + uncertain);
+    throw error;
   }
-  args.push("buzz-server-desktop-v1");
-  const payload = JSON.stringify({ ...fields, protocol: 1, action });
-  if (new TextEncoder().encode(payload).length > 131072) throw Error("The request exceeds 128 KiB.");
-  const { code, stdout, stderr } = await execute(host, "ssh", args, payload, action === "probe" ? 20000 : 300000);
-  const data = decode(code, stdout, stderr, action, direct);
-  if (direct && action === "probe" && (Object.keys(data.grants).length !== connection.pairs.length ||
-      connection.pairs.some(p => data.grants[p.id] !== p.account)))
-    throw Error("The server returned different permissions. Check the restricted key entry with the operator.");
-  return data;
 }
 
 function checkRequest(agent, result, full) {
@@ -226,7 +367,11 @@ export async function signFull(host, agent, result, signal) {
 }
 
 export function apply(ctx) {
-  const { createElement: h, useState } = ctx.react;
+  registerPage(ctx, { discover, resolvePeer, savedHosts, requestAccess, cancelAccess, forgetHost, exchange });
+}
+
+function registerPage(ctx, remote) {
+  const { createElement: h, useState, useEffect, useRef } = ctx.react;
   const row = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 };
   const spread = { ...row, justifyContent: "space-between" };
   const stack = { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, minWidth: 0 };
@@ -262,84 +407,128 @@ export function apply(ctx) {
     .buzz-remote .agent > div > details { border-top: ${line}; padding-top: 6px; }
     .buzz-remote .agent > div > details[open] { display: grid; gap: 8px; }
     .buzz-remote .agent > div > details[open] > summary { margin: 0; }
+    .buzz-remote .tile { display: flex; flex-direction: column; border: ${line}; border-radius: 12px; }
+    .buzz-remote .tile.selected { outline: 2px solid var(--border-focus, currentColor); outline-offset: -2px; background: ${subtle}; }
+    .buzz-remote .tile button { font: inherit; color: inherit; background: none; border: none; text-align: start; }
+    .buzz-remote .tile button:focus-visible { outline-offset: -4px; }
+    .buzz-remote .tile button:hover { background: ${subtle}; }
+    .buzz-remote .tile button:first-child { flex: 1; padding: 14px; border-radius: 12px 12px 0 0; align-content: start; }
+    .buzz-remote .tile button:last-child { padding: 9px 14px; border-top: ${line}; border-radius: 0 0 12px 12px; font-size: 14px; font-weight: 550; }
+    .buzz-remote .tile button:hover:first-child { text-decoration: none; }
+    .buzz-remote .tile button:hover strong { text-decoration: underline; }
+    .buzz-remote pre { white-space: pre-wrap; margin: 0; }
     .buzz-remote .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   `;
 
-  function Authorization({ connection, pane, busy }) {
-    const titleRef = ctx.react.useRef(null);
-    const feedbackRef = ctx.react.useRef(null);
-    const [copy, setCopy] = useState(null);
-    const [expanded, setExpanded] = useState(!ctx.host.writeClipboardText);
-    const commands = instructions(connection);
-    const passed = connection.lastTest === "passed";
-    ctx.react.useLayoutEffect(() => {
-      pane.current.scrollTop = 0;
-      titleRef.current.focus({ preventScroll: true });
-    }, [pane]);
-    ctx.react.useLayoutEffect(() => {
-      if (copy?.message) feedbackRef.current?.scrollIntoView?.({ block: "nearest" });
-    }, [copy]);
+  const control = (text, click, disabled = false, style = field) =>
+    h("button", { type: "button", style, disabled, onClick: click }, text);
+  const guide = h("a", { href: "https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md",
+    target: "_blank", rel: "noopener noreferrer", style: { ...muted, textDecoration: "underline" } }, "Setup guide");
 
-    function command(title, value, collapsible = false) {
-      const current = copy?.title === title;
-      async function copyText() {
-        setCopy({ title, pending: true });
-        try {
-          await ctx.host.writeClipboardText(value);
-          setCopy({ title, message: title + " copied." });
-        } catch {
-          if (collapsible) setExpanded(true);
-          setCopy({ title, failed: true, message: "Copy failed. Select and copy the " + title.toLowerCase() + " manually." });
-        }
-      }
-      const text = h("pre", { tabIndex: 0, "aria-label": title,
-        onFocus: event => window.getSelection()?.selectAllChildren(event.currentTarget),
-        style: { margin: 0, padding: 10, background: subtle, borderRadius: 8, fontSize: 13,
-          whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "all" } }, value);
-      return h("div", { style: { ...stack, gap: 6 } },
-        !collapsible && text,
-        ctx.host.writeClipboardText && h("div", { style: row },
-          h("button", { type: "button", style: field, disabled: busy || copy?.pending, onClick: copyText },
-            "Copy " + title.toLowerCase()),
-          h("span", { role: "status", ref: current ? feedbackRef : null,
-            style: { fontSize: 14, flex: "1 1 160px", color: current && copy.failed ? "var(--text-danger, inherit)" : "inherit" } },
-            current && copy.message)),
-        collapsible && ctx.host.writeClipboardText && h("div", null,
-          h("button", { type: "button", "aria-expanded": expanded, onClick: () => setExpanded(!expanded),
-            style: { ...muted, padding: "4px 0", border: 0, background: "transparent" } },
-            expanded ? "Hide full command" : "Show full command")),
-        collapsible && expanded && text);
+  function Command({ value, title }) {
+    const [message, report] = useState("");
+    async function copy() {
+      try { await ctx.host.writeClipboardText(value); report("Copied"); }
+      catch { report("Copy failed. Select and copy the command manually."); }
     }
-    return h("div", { style: stack },
-      h("h2", { style: heading, tabIndex: -1, ref: titleRef },
-        (passed ? "Test access to " : "Authorize access to ") + destination(connection)),
-      h("details", { open: !passed },
-        h("summary", null, "Setup instructions"),
-        h("div", { style: stack },
-          h("h3", null, "1. Sign in from this computer"),
-          h("p", null, "Run this in a local terminal with your operator login. ",
-            h("strong", null, "Verify any new host fingerprint with the administrator before accepting it. Stop if it changed.")),
-          command("Login command", commands.login),
-          h("h3", { style: { borderTop: line, paddingTop: 12 } }, "2. Grant access on the server"),
-          h("p", null, "Check the permissions below. Run the setup command in Bash on the server to append one restricted key to ~/.ssh/authorized_keys. Wait for “Key added”, then test here."),
-          h("div", { style: { ...stack, gap: 4, background: subtle, borderRadius: 8, padding: 12 } },
-            h("strong", null, destination(connection)),
-            h("code", null, connection.launcher),
-            h("span", { style: muted }, "Agent ID → Linux account"),
-            ...connection.pairs.map(p => h("code", { key: p.id }, p.id + " → " + p.account))),
-          command("Setup command", commands.install, true),
-          h("details", null, h("summary", null, "Prefer to edit authorized_keys yourself?"),
-            command("Restricted entry", commands.entry)))));
+    return h("div", { style: { ...row, background: subtle, borderRadius: 8, padding: 10 } },
+      h("pre", { tabIndex: 0, style: { flex: "1 1 250px", userSelect: "all" } }, value),
+      ctx.host.writeClipboardText && h("button", { type: "button", style: field, "aria-label": "Copy " + title, onClick: copy }, "Copy"),
+      message && h("span", { role: "status", style: muted }, message));
   }
 
-  function Page() {
-    const [name, setName] = useState("");
-    const [saved, setSaved] = useState(savedConnections);
-    const [storageError, setStorageError] = useState(false);
-    const [connection, select] = useState(null);
-    const [draft, setDraft] = useState(null);
-    const pane = ctx.react.useRef(null);
-    const alias = connection ? destination(connection) : name;
+  function AddHost({ saved, add, close }) {
+    const [peers, show] = useState(null);
+    const [manual, choose] = useState(null);
+    const [busy, working] = useState(false);
+    const [error, report] = useState("");
+    const input = useRef(null);
+    useEffect(() => {
+      let active = true;
+      remote.discover(ctx.host).then(results => {
+        if (active) show(results);
+      }, failure => {
+        if (active) { show([]); report(failure.message); }
+      });
+      return () => { active = false; };
+    }, []);
+    const known = peer => saved.some(c => c.id === peer.id);
+    const tagged = peers?.filter(peer => !known(peer));
+    async function run(action) {
+      if (busy) return;
+      working(true); report("");
+      try { await action(); } catch (failure) { report(failure.message); }
+      finally { working(false); }
+    }
+    const option = peer => h("div", { key: peer.id, style: spread },
+      h("div", null, h("strong", null, peer.name), h("p", { style: muted },
+        "Tailscale ID " + peer.id + (peer.online === false ? " · Last seen offline" : "") + " · Unverified")),
+      control("Request access", () => run(async () => add(await remote.requestAccess(ctx.host, peer))), busy, primary));
+    return h("section", { style: card },
+      h("div", { style: spread }, h("h2", { style: heading }, "Add a host"), guide),
+      h("p", null, "Connect both devices to Tailscale. On the Linux host, run this once as the operator."),
+      h(Command, { value: "buzz-server desktop enable", title: "enable command" }),
+      h("form", { style: { ...row, alignItems: "end" }, autoComplete: "off", onSubmit: event => {
+        event.preventDefault();
+        choose(null);
+        run(async () => {
+          const peer = await remote.resolvePeer(ctx.host, input.current.value.trim());
+          if (known(peer)) throw Error(peer.name + " is already saved. Open its card instead.");
+          choose(peer);
+        });
+      } },
+      h("label", { style: { ...stack, flex: "1 1 200px", gap: 6 } }, "Tailscale name or IPv4 address",
+        h("input", { ref: input, style: field, placeholder: "e.g. studio", required: true, disabled: busy,
+          spellCheck: false, onChange: () => { choose(null); report(""); } })),
+      h("button", { type: "submit", style: field, disabled: busy }, "Find host")),
+      manual && option(manual),
+      error && h("p", { role: "alert" }, error),
+      !manual && (tagged?.length ? h("div", { style: { ...stack, paddingTop: 12, borderTop: line } },
+        h("h3", null, "Tagged hosts"),
+        h("p", { style: muted }, "Your tailnet marks these devices with tag:buzz-server. Confirm access on the host before managing agents."),
+        ...tagged.map(option)) :
+        h("p", { style: muted }, peers ? "No other hosts with tag:buzz-server. You can use the host name without a tag." : "Looking for tagged hosts…")),
+      h("div", { style: row }, busy && h("span", { role: "status" }, "Contacting Tailscale…"),
+        !!close && control("Cancel", close, busy)));
+  }
+
+  function Approval({ connection, check, cancel, busy }) {
+    const { name, desktop, client, code, expires } = connection;
+    const [now, tick] = useState(Date.now);
+    useEffect(() => {
+      const timer = setInterval(() => tick(Date.now()), 1000);
+      return () => clearInterval(timer);
+    }, []);
+    const left = Math.max(0, Math.ceil(expires - now / 1000));
+    const title = useRef(null);
+    ctx.react.useLayoutEffect(() => { title.current.focus(); }, []);
+    return h("div", { style: card },
+      h("h2", { style: heading, ref: title, tabIndex: -1 }, "Approve this Desktop on " + name),
+      h("div", { style: spread },
+        h("code", { style: { fontSize: 24, letterSpacing: "0.08em", fontWeight: 650 } }, code),
+        badge(left ? Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") + " left" : "Approval window ended")),
+      left ? h(ctx.react.Fragment, null,
+        h("p", null, "Run this in a trusted operator terminal on ", h("strong", null, name), "."),
+        h(Command, { value: "buzz-server desktop approve " + code, title: "approval command" }),
+        h("div", { style: { ...stack, gap: 4 } },
+          h("p", null, "Tailscale device · ", h("strong", null, desktop), connection.desktopId && " (" + connection.desktopId + ")"),
+          h("p", null, "Desktop ID · ", h("code", null, client))),
+        h("p", null, "Match the host, device, Desktop ID and code before choosing accounts. Approval includes running and deleting agents.")) :
+        h("p", null, "If you haven’t approved this request yet, cancel it and request access again."),
+      h("p", null, h("strong", null, "Check approval only after the terminal says “Approved”."), " Cancel if anything differs."),
+      h("div", { style: row }, control("Check approval", check, busy, primary), control("Cancel request", cancel, busy)));
+  }
+
+  // Keep each host's requests, drafts and inventory inside its keyed component.
+  // A delayed response can update only its own tile. Switching closes the editor.
+  function Host({ connection, selected, select, remove }) {
+    const [pending, waiting] = useState(!!connection.code);
+    const [problem, classify] = useState("");
+    const [stale, markStale] = useState(false);
+    const [forgetting, askForget] = useState(false);
+    const [checked, stamp] = useState("");
+    const running = useRef(false);
+    const view = useRef(0);
     const [target, setTarget] = useState(null);
     const [agents, setAgents] = useState([]);
     const [unavailable, setUnavailable] = useState(null);
@@ -351,51 +540,86 @@ export function apply(ctx) {
     const [profile, setProfile] = useState(null);
     const [confirmation, confirm] = useState(null);
     const [grant, setGrant] = useState(null);
-    const creationResult = ctx.react.useRef(null);
-    ctx.react.useEffect(() => {
+    const creationResult = useRef(null);
+    useEffect(() => {
       if (!busy && notice) creationResult.current?.scrollIntoView?.({ block: "nearest" });
     }, [busy, notice]);
-    const signing = ctx.react.useRef(null);
-    ctx.react.useEffect(() => () => signing.current?.abort(), []);
+    const signing = useRef(null);
+
     const canSign = agent => agent.configuration.full_ownership_supported === true &&
       typeof ctx.host.prepareRemoteAgentAuthorization === "function";
     const button = (name, click, disabled = false) => h("button", {
       type: "button", style: field, disabled: busy || disabled, onClick: click,
     }, name);
-    function reset() {
-      setCreateOpen(false); setNoticeFor(null);
-      setTarget(null); setAgents([]); setUnavailable(null); setEdit(null); setGrant(null); setProfile(null); confirm(null);
+
+    const alias = target?.name || connection.name;
+    const send = (action, fields) => remote.exchange(ctx.host, { ...connection, name: alias }, action, fields);
+    function clearEditors() {
+      setEdit(null); setGrant(null); setProfile(null); confirm(null); askForget(false);
     }
+    ctx.react.useLayoutEffect(() => {
+      if (!selected) {
+        clearEditors(); setCreateOpen(false); setNoticeFor(null);
+      }
+      return () => {
+        view.current++;
+        signing.current?.abort();
+      };
+    }, [selected]);
     async function run(work, destination = null, progress = "Contacting " + alias + "…") {
-      if (busy) return;
+      if (running.current) return;
+      running.current = true;
       setBusy(true); setNoticeFor(destination); setNotice(progress);
-      try { await work(); } catch (error) { setNotice(error.message); }
-      finally { setBusy(false); }
+      try { await work(); }
+      catch (error) {
+        if (["desktop_denied", "desktop_host", "desktop_unverified", "desktop_offline", "desktop_unreachable",
+             "desktop_stale", "desktop_policy", "desktop_incompatible", "desktop_restart", "desktop_missing"].includes(error.code)) {
+          clearEditors(); markStale(true); setNoticeFor(null);
+        }
+        classify(error.code);
+        setNotice(error.message);
+      }
+      finally { running.current = false; setBusy(false); }
     }
-    const send = (action, fields) => exchange(ctx.host, connection || name, action, fields);
-    async function refresh() {
-      const result = await send("list");
-      setAgents(result.agents); setUnavailable(result.unavailable);
-      confirm(null); setEdit(null); setGrant(null); setProfile(null);
+    async function refresh(info = target) {
+      try {
+        const result = await send("list");
+        // IDs also appear in copyable operator commands. Accept only the exact
+        // bindings validated on probe, including for the recovery instructions.
+        if (!Array.isArray(result?.agents) || !result.unavailable || typeof result.unavailable !== "object" ||
+            Array.isArray(result.unavailable) || Object.keys(result.unavailable).some(id => !Object.hasOwn(info.grants, id)) ||
+            result.agents.some(agent => typeof agent?.id !== "string" || !Object.hasOwn(info.grants, agent.id) ||
+              info.grants[agent.id] !== agent.service_account?.name))
+          throw new DesktopError("desktop_incompatible");
+        setAgents(result.agents); setUnavailable(result.unavailable);
+        stamp(new Date().toLocaleTimeString());
+        markStale(false);
+      } catch (error) {
+        markStale(true);
+        throw error;
+      } finally { clearEditors(); }
     }
     const probe = () => run(async () => {
-      reset();
-      let info;
       try {
-        info = await send("probe");
-      } finally {
-        if (connection) {
-          const lastTest = info ? "passed" : "failed";
-          remember(savedConnections().map(c => c.key === connection.key ? { ...c, lastTest } : c));
-        }
+        const info = await send("probe");
+        setTarget(info);
+        waiting(false);
+        await refresh(info);
+        setNotice(refreshed);
+      } catch (error) {
+        markStale(true);
+        throw error;
       }
-      setTarget(info);
-      setNotice("Connected to Buzz Server " + info.version + ". This test doesn’t check whether agents can reply.");
     });
+    useEffect(() => {
+      // Pending requests require explicit local confirmation, even after a restart.
+      if (!connection.code) probe();
+    }, []);
     function ref({ id, identity, revision }) { return { id, identity, revision }; }
     function act(action, agent, fields = {}, consent = null) {
       // Creation belongs to this draft, not to the new (initially collapsed) row.
       const destination = action === "create" ? agent : agent.id;
+      const opened = view.current;
       return run(async () => {
         if (action === "owner-enroll" && consent) {
           const controller = new AbortController();
@@ -416,6 +640,10 @@ export function apply(ctx) {
           fields = { ...fields, prompt_revision, previous_prompt_revision };
         }
         const result = await send(action, { ...(agent.identity ? ref(agent) : { id: agent.id }), ...fields });
+        if ((action === "profile-show" || action === "owner-request") && opened !== view.current) {
+          setNotice("");
+          return;
+        }
         if (action === "profile-show") {
           setEdit(null); setProfile({ agent, ...result.profile });
           setNotice("Loaded the configured public profile for " + agent.id + ".");
@@ -426,8 +654,8 @@ export function apply(ctx) {
           setGrant({ agent, result }); setNotice("Verify the agent and owner public keys before signing."); return;
         }
         setEdit(null); setProfile(null); confirm(null); setGrant(null);
-        await refresh();
-        setNotice(action === "create" ? "Created and stopped. Complete provider setup in an operator terminal." :
+        try { await refresh(); } catch { throw Error("Change confirmed on " + alias + ". Refresh to see the new state."); }
+        setNotice(action === "create" ? "Created and stopped. On " + alias + ", run buzz-server inference configure " + agent.id + " before starting." :
           action === "owner-enroll" ? "Ownership installed. Start the agent to publish its profile." :
           action === "owner-clear" ? "Grant cleared locally. Start the agent to publish. Copies remain usable." :
           action === "delete" ? "Removed from management. Private state and history were retained." :
@@ -442,7 +670,7 @@ export function apply(ctx) {
         event.preventDefault();
         act("profile-set", agent, { profile: Object.fromEntries(new FormData(event.currentTarget)) });
       } },
-      h("h3", null, "Edit public profile"),
+      h("h3", null, "Edit public profile for " + agent.id + " on " + alias),
       input("name", "Display name"),
       label("Description", h("textarea", { style: field, name: "about", defaultValue: profile.about })),
       input("avatar", "Avatar HTTPS URL", "url"),
@@ -464,6 +692,7 @@ export function apply(ctx) {
           "Current snapshot " + (deployment.prompt_revision ?? "none") +
           " · Previous snapshot " + (deployment.previous_prompt_revision ?? "none")),
         h("p", null, "An approved snapshot overrides the configured prompt. Changing it restarts a running worker. Keep credentials out of prompts."),
+        h("strong", null, "Activate on " + alias + " · " + agent.id),
         label("New prompt snapshot", h("textarea", { style: field, rows: 5, required: true, name: "prompt", spellCheck: false })),
         h("div", { style: row },
           h("button", { style: field, type: "submit", disabled: busy }, "Approve and activate"),
@@ -486,7 +715,7 @@ export function apply(ctx) {
           form.get("keys").trim().split(/\s+/) : [] };
         act(agent.identity ? "configure" : "create", agent, { definition });
       } },
-      h("h3", null, (agent.identity ? "Replace configuration for " : "Create ") + agent.id),
+      h("h3", null, (agent.identity ? "Replace configuration for " : "Create ") + agent.id + " on " + alias),
       agent.identity && h("p", null, "Supply the complete profile and prompt. A running agent will restart. An approved prompt snapshot stays active."),
       agent.identity ? h("p", null, "Harness stays " + harnessNames[agent.configuration.harness] + ".") :
         label("Harness (alternatives to Goose require preinstalled host tools)", h("select", { name: "harness", style: field },
@@ -504,6 +733,7 @@ export function apply(ctx) {
       input("keys", "Additional public keys, separated by spaces (allowlist only)", false),
       h("p", null, "Buzz ACP automatically approves tool requests offering allow_once, even with dont-ask. Trust the tools and account access before running unattended."),
       h("p", null, "Provider credentials stay on the host. The principal key sets sender policy. Public owner signing is optional after creation."),
+      h("strong", null, "Target · " + alias + " / " + agent.id + " · " + target.grants[agent.id]),
       createOpen && noticeFor === agent && feedback,
       h("div", { style: row }, h("button", { type: "submit", style: field, disabled: busy },
         agent.identity ? "Replace configuration" : "Create stopped agent"), button("Cancel", () => {
@@ -545,7 +775,7 @@ export function apply(ctx) {
       const permanent = result.conditions === "kind=0";
       const deadline = Number(result.conditions.split("<")[1]);
       return h("div", { style: card },
-      h("strong", null, "Profile-only ownership"),
+      h("strong", null, "Profile-only ownership · " + agent.id + " on " + alias),
       canSign(agent) ? button("Full ownership", () => act("owner-request", agent, { full: true })) :
         h("p", null, "Full ownership requires a compatible Desktop, CLI and worker. Upgrade them to sign in Desktop."),
       h("p", null, "Sign the request on your own device. Switching to profile-only cannot revoke an earlier full grant."),
@@ -581,9 +811,16 @@ export function apply(ctx) {
     const feedback = notice && notice !== refreshed && h("div", {
       "aria-hidden": true, ref: creating ? creationResult : null,
       style: { ...muted, padding: "10px 12px", background: subtle, borderRadius: 8 } }, notice);
+    const actions = { start: "Start", stop: "Stop", "prompt-clear": "Use configured prompt",
+      "prompt-rollback": "Restore previous prompt", "worker-upgrade": "Upgrade worker", "worker-rollback": "Roll back worker" };
+    const promptRef = useRef(null);
+    ctx.react.useLayoutEffect(() => { promptRef.current?.focus(); }, [confirmation]);
     const agentCard = agent => h("details", { key: agent.id, className: "agent",
       onToggle: event => {
-        if (!event.currentTarget.open && noticeFor === agent.id) setNoticeFor(null);
+        if (!event.currentTarget.open) {
+          if (noticeFor === agent.id) setNoticeFor(null);
+          if (confirmation?.agent === agent) confirm(null);
+        }
       } },
       h("summary", null,
         h("span", { style: { ...spread, flex: 1, minWidth: 0 } },
@@ -599,13 +836,23 @@ export function apply(ctx) {
           "Interrupted profile change. Retry the same profile at the operator terminal with buzz-server profile set " +
           agent.id + " --file PROFILE.json or use Configure to replace the complete configuration. Start again when ready."),
         h("div", { style: spread },
-          h("div", { style: row }, button("Start", () => act("start", agent), agent.desired === "running" && agent.runtime_started),
-            button("Stop", () => act("stop", agent))),
+          h("div", { style: row }, button("Start", () => confirm({ agent, action: "start" }), agent.desired === "running" && agent.runtime_started),
+            button("Stop", () => confirm({ agent, action: "stop" }), agent.desired === "stopped" && agent.service_state === "inactive")),
           h("div", { style: row },
             button("Edit profile", () => act("profile-show", agent), !!agent.configuration.profile_change_pending),
             button("Configure", () => { setProfile(null); setEdit(agent); }),
             button("Owner signing", () => act("owner-request", agent, canSign(agent) ? { full: true } : {}), agent.desired !== "stopped"))),
-        h("p", { style: muted }, "Some actions need separate operator authorization."),
+        h("p", { style: muted }, "If authorization is needed, use the operator terminal on " + alias + ", then refresh."),
+        confirmation?.agent === agent && h("div", { tabIndex: -1, ref: promptRef,
+          style: { ...row, padding: 12, borderRadius: 8, background: subtle } },
+          h("strong", null, confirmation.action === "delete" ?
+            "Stop and remove " + agent.id + " from " + alias + "? Its private state and account will be retained." :
+            confirmation.action === "owner-clear" ? "Clear the local grant for " + agent.id + " on " + alias + "? Copies remain usable." :
+            actions[confirmation.action] + " · " + agent.id + " on " + alias + "?"),
+          control("Confirm", () => {
+            const { action } = confirmation;
+            confirm(null); act(action, agent);
+          }, busy, primary), button("Cancel", () => confirm(null))),
         profile?.agent === agent && profileEditor(agent),
         grant?.agent === agent && ownership(grant), edit === agent && editor(agent),
         h("details", null, h("summary", null, "Agent details"),
@@ -617,7 +864,7 @@ export function apply(ctx) {
         promptControls(agent),
         h("details", null, h("summary", null, "Provider and worker"),
           h("p", null, "While stopped, use the operator’s own terminal for provider setup or renewal. Never enter credentials here."),
-          h("code", null, "buzz-server inference configure " + agent.id),
+          h(Command, { value: "buzz-server inference configure " + agent.id, title: "setup command for " + agent.id }),
           ["codex", "claude-code"].includes(agent.configuration.harness) &&
             h("p", null, "Review buzz_thread reply permissions in docs/harnesses.md before starting. Recheck the tool path after switching workers."),
           h("p", null, "Selected worker " + (agent.deployment.selected_worker?.version ?? "version unrecorded")),
@@ -625,154 +872,80 @@ export function apply(ctx) {
             button("Upgrade worker", () => confirm({ agent, action: "worker-upgrade" })),
             button("Roll back worker", () => confirm({ agent, action: "worker-rollback" }), !agent.deployment.worker_rollback_available),
             button("Clear owner grant", () => confirm({ agent, action: "owner-clear" }), agent.desired !== "stopped"))),
-        confirmation?.agent !== agent ? h("div", { style: { ...row, borderTop: line, paddingTop: 12 } },
+        h("div", { style: { ...row, borderTop: line, paddingTop: 12 } },
           h("button", { type: "button", disabled: busy, style: { ...field, color: "var(--text-danger, inherit)" },
-            onClick: () => confirm({ agent, action: "delete" }) }, "Remove " + agent.id)) :
-        h("div", { style: { ...row, padding: 12, borderRadius: 8, background: "var(--affordance-warning, " + subtle + ")" } },
-          confirmation.action === "owner-clear" ? "Remove the local grant? The next start publishes a profile without it. Copies remain usable." :
-          confirmation.action === "delete" ? "Stop and remove " + agent.id + " from " + alias + "? Its private state and account will be retained." :
-            "Apply " + confirmation.action + " to " + agent.id + "?",
-          button("Confirm", () => act(confirmation.action, agent)), button("Cancel", () => confirm(null)))));
-    const page = (...children) => h("main", { ref: pane, className: "buzz-remote", style: { ...stack, gap: 24,
-      padding: "clamp(16px, 4%, 32px)", maxWidth: 820, margin: "0 auto", boxSizing: "border-box",
-      overflowY: "auto", overflowWrap: "anywhere", maxHeight: "100%", fontSize: 15, lineHeight: 1.45 } },
-      h("style", null, pageStyles), h("h1", { style: { ...heading, fontSize: 26 } }, "Remote agents"),
-      h("div", { role: "status", className: "sr-only" }, notice),
-      storageError && h("p", { role: "alert" }, "Desktop couldn’t save this change. Keep the key filename and connection details before leaving."),
-      ...children);
-    function back() {
-      reset(); setNotice(""); select(null); setDraft(null);
-    }
-    function remember(list) {
-      setSaved(list);
-      try {
-        localStorage.setItem(savedKey, JSON.stringify(list));
-        setStorageError(false);
-      } catch {
-        setStorageError(true);
-      }
-    }
-    const actionButton = (title, click) => h("button", { type: "button", style: primary,
-      disabled: busy, onClick: click }, title);
-    const columns = { display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,180px),1fr))" };
-    if (!target && draft) {
-      const update = change => { setDraft({ ...draft, ...change }); setNotice(""); };
-      const input = (title, value, placeholder, change) => label(title, h("input", {
-        style: field, spellCheck: false, disabled: busy, value, placeholder,
-        onChange: event => change(event.target.value),
-      }));
-      const launcher = "/home/" + (draft.login || "operator") + "/.local/bin/buzz-server";
-      return page(h("section", { style: card },
-        h("h2", { style: heading }, "Set up a restricted SSH key"),
-        h("div", { style: columns },
-          input("Server address", draft.address, "lab.example.org", address => update({ address })),
-          input("Operator login", draft.login, "operator", login => update({ login })),
-          input("SSH port", draft.port, "22", port => update({ port }))),
-        h("div", { style: { ...stack, gap: 4 } },
-          input("Buzz Server launcher", draft.launcher, launcher, value => update({ launcher: value })),
-          h("p", { style: muted }, "Check the path on the server as the operator with ", h("code", null, "command -v buzz-server"), ".")),
-        h("h3", null, "Which agents can this computer manage?"),
-        h("p", { style: muted }, "Use an existing dedicated Linux account for each agent. Access includes creating, reconfiguring and deleting the agent, and running its harness with that account’s permissions."),
-        ...draft.pairs.map((pair, index) => {
-          const change = patch => update({ pairs: draft.pairs.map(p => p === pair ? { ...p, ...patch } : p) });
-          return h("div", { key: index, style: { ...columns, alignItems: "end" } },
-            input("Agent ID", pair.id, "assistant", id => change({ id })),
-            input("Service account", pair.account, "buzz-assistant", account => change({ account })),
-            draft.pairs.length > 1 && button("Remove row", () => update({ pairs: draft.pairs.filter(p => p !== pair) })));
-        }),
-        h("div", null, button("Add another agent", () => update({ pairs: [...draft.pairs, { id: "", account: "" }] }),
-          draft.pairs.length >= 32)),
-        h("p", null, "OpenSSH will create a separate Ed25519 key without a passphrase in ~/.ssh on this computer. Protect this login. Desktop saves the connection and public key locally. You’ll authorize it on the server next."),
-        feedback,
-        h("div", { style: row }, actionButton("Generate key", () => run(async () => {
-          const created = await generateConnection(ctx.host, { ...draft, launcher: draft.launcher || launcher });
-          setNotice(""); select(created); setDraft(null);
-          remember([...savedConnections(), created]);
-        }, null, "Generating a local key…")), button("Cancel", back))));
-    }
-    if (!target && connection) {
-      return page(h("section", { style: card },
-        h(Authorization, { connection, pane, busy }),
-        feedback,
-        h("div", { style: row }, actionButton("Test connection", probe), button("Back", back)),
-        h("details", null, h("summary", null, "Local key and removal"),
-          h("div", { style: stack },
-            h("code", null, "~/.ssh/" + connection.key),
-            h("p", null, "Forgetting removes the saved connection only. To revoke access, remove the matching public key line on the server. Delete the local key and its .pub file separately."),
-            h("div", null, button("Forget connection", () => {
-              back(); remember(savedConnections().filter(c => c.key !== connection.key));
-            }))))));
-    }
-    if (!target) return page(
-      saved.length > 0 && h("section", { style: stack },
-        h("h2", { style: heading }, "Saved connections"),
-        ...saved.map(c => h("div", { key: c.key, style: spread },
-          h("div", null, h("strong", null, destination(c)),
-            h("p", { style: muted }, c.pairs.map(p => p.id).join(", ") + " · key …" + c.key.slice(-8))),
-          h("div", { style: row },
-            badge(c.lastTest === "passed" ? "Last test passed" : c.lastTest === "failed" ? "Last test failed" : "Not yet tested"),
-            button(c.lastTest === "passed" ? "Open" : "Resume setup", () => { select(c); setNotice(""); }))))),
-      h("section", { style: { ...card, background: subtle } },
-        h("h2", { style: heading }, "Connect a server"),
-        h("p", null, "Choose a server and the agents this computer can manage. You’ll need an operator login and OpenSSH."),
-        h("div", { style: row },
-          actionButton("Set up SSH key", () => {
-            setNotice(""); setDraft({ address: "", login: "", port: "22", launcher: "", pairs: [{ id: "", account: "" }] });
-          }),
-          h("a", { style: { ...muted, textDecoration: "underline" },
-            href: "https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#alternative-using-an-ssh-config-entry",
-            target: "_blank", rel: "noopener noreferrer" }, "Manual setup guide"))),
-      h("div", { style: { ...row, ...muted, gap: 16 } },
-        h("span", { style: { flex: 1, borderTop: line } }), "or", h("span", { style: { flex: 1, borderTop: line } })),
-      h("section", { style: stack },
-        h("h2", { style: heading }, "Use an existing SSH connection"),
-        h("p", { id: "buzz-connection-help", style: muted }, "Enter the name after Host in this computer’s SSH config. For example, if the entry starts with Host buzz-lab, enter buzz-lab."),
-        h("form", { style: { ...row, alignItems: "flex-end" }, autoComplete: "off", onSubmit: event => {
-          event.preventDefault();
-          if (alias) probe();
-        } }, h("label", { style: { ...stack, gap: 6, flex: "1 1 220px" } }, "Buzz Server connection",
-          h("input", { value: alias, disabled: busy, placeholder: "e.g. buzz-lab", spellCheck: false,
-            "aria-describedby": "buzz-connection-help", style: field,
-            onChange: event => { setName(event.target.value); setNotice(""); } })),
-          h("button", { type: "submit", style: primary, disabled: busy || !alias }, "Test connection")),
-        feedback));
+            onClick: () => confirm({ agent, action: "delete" }) }, "Remove " + agent.id))));
 
-    const grants = Object.entries(target.grants);
-    const available = unavailable ? grants.filter(([id]) => !Object.hasOwn(unavailable, id) &&
-      !agents.some(agent => agent.id === id)) : [];
-    const permissions = grants.length ? h("div", { style: stack },
-      "These permissions allow changes and deletion. They don’t tell you which agents exist.",
-      h("ul", { style: { margin: 0, paddingLeft: 20 } }, ...grants.map(([id, account]) =>
-        h("li", { key: id }, id + " · service account: " + account)))) :
-      "No agents authorized. Ask the server operator to grant this computer access to an agent.";
-    const server = h("section", { style: { ...card, background: subtle, gap: 8 } },
-      h("div", { style: spread },
-        h("h2", { style: { ...heading, display: "flex", alignItems: "center", gap: 10 } },
+    const count = agents.length + (agents.length === 1 ? " agent" : " agents");
+    const state = pending ? "Awaiting approval" : busy ? "Checking…" : stale ? ({
+      desktop_offline: "Offline", desktop_denied: "Access denied", desktop_host: "Host changed",
+      desktop_missing: "Check Tailscale", desktop_policy: "Policy denied", desktop_incompatible: "Update needed",
+      desktop_unverified: "Unverified", desktop_unreachable: "Unreachable", desktop_restart: "Restart required",
+    }[problem] || "Check access") : target ? "Verified" : "Connecting…";
+    const shortName = alias.split(".")[0];
+    const tile = h("div", { className: selected ? "tile selected" : "tile" },
+      h("button", { type: "button", "aria-label": alias, "aria-expanded": selected, onClick: select,
+        "aria-describedby": "remote-" + connection.client, style: { ...stack, gap: 8 } },
+        h("span", { style: spread },
           h("svg", { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
-            strokeWidth: 1.8, "aria-hidden": true, style: { flexShrink: 0 } },
+            strokeWidth: 1.8, "aria-hidden": true },
             h("rect", { x: 2, y: 3, width: 20, height: 7, rx: 2 }),
             h("rect", { x: 2, y: 14, width: 20, height: 7, rx: 2 }),
-            h("path", { d: "M6 6.5h2M6 17.5h2" })), "Server: " + alias),
-        button("Change server", back)),
-      h("details", null, h("summary", null, "Access details"),
-        h("div", { style: stack }, unavailable && permissions,
-          connection && h("code", null, "~/.ssh/" + connection.key),
-          h("strong", null, "How to remove this computer’s access"),
-          "Ask the server operator to verify this computer’s dedicated public key and remove only its entry from authorized_keys. This blocks new connections with that key. Running agents, other keys and open sessions are unaffected. Closing this page does not revoke access.")));
-    const refreshButton = h("button", { type: "button", style: unavailable ? field : primary, disabled: busy,
-      onClick: () => run(async () => { await refresh(); setNotice(refreshed); }) }, "Refresh agents");
-    if (!unavailable) return page(server, h("section", { style: stack },
-      h("h2", { style: heading }, "Access on " + alias), feedback, permissions,
-      !!grants.length && h("p", { style: muted }, "Refresh to see which agents exist and which you can create."),
-      h("div", { style: row }, refreshButton)));
+            h("path", { d: "M6 6.5h2M6 17.5h2" })),
+          badge(state, pending || busy ? null : stale ? "warning" : target && "success")),
+        h("span", null, h("strong", { style: { fontSize: 19 } }, shortName),
+          h("span", { style: muted }, alias.slice(shortName.length))),
+        h("span", { id: "remote-" + connection.client, style: { ...muted, ...spread, gap: 4 } },
+          h("span", { className: "sr-only" }, state),
+          checked ? h(ctx.react.Fragment, null,
+            h("span", null, (stale || busy ? "Last seen · " : "") + count),
+            h("span", null, "Updated " + checked)) :
+          pending ? "Waiting for the operator" : "No inventory yet")),
+      h("button", { type: "button", disabled: busy, onClick: pending ? select : probe, style: spread,
+        "aria-label": (pending ? "Finish pairing " : stale ? "Retry " : "Refresh ") + alias },
+        pending ? "Finish pairing" : stale ? "Retry" : "Refresh", h("span", { "aria-hidden": true }, pending ? "→" : "↻")));
+    if (!selected) return tile;
 
-    return page(server,
+    const access = h("details", { style: { ...card, gap: 0, padding: "6px 14px", background: subtle } },
+      h("summary", null, "Access details"),
+      h("div", { style: stack },
+        h("div", null, "Tailscale host · ", h("code", null, alias + " / " + connection.id)),
+        h("div", null, "This Desktop · ", h("code", null, connection.desktop + " / " + connection.client)),
+        target && !stale && h("div", { style: stack },
+          "Buzz Server " + target.version + " · Verified access includes creation, changes and deletion.",
+          h("ul", { style: { margin: 0, paddingLeft: 20 } }, ...Object.entries(target.grants).map(([id, account]) =>
+            h("li", { key: id }, id + " · service account: " + account))),
+          h("p", { style: muted }, "Access and service status don’t show whether an agent can reply. Send a mention in Buzz to check.")),
+        h("strong", null, "Revoke this Desktop on " + alias),
+        h(Command, { value: "buzz-server desktop revoke " + connection.client, title: "revocation command" }),
+        h("p", null, "Forgetting here removes the local connection only. The host grant and running agents stay in place."),
+        h("div", { style: row }, forgetting ?
+          h(ctx.react.Fragment, null, "Forget " + alias + " on this Desktop?",
+            button("Confirm", () => run(async () => { await remote.forgetHost(connection); remove(); })),
+            button("Cancel", () => askForget(false))) : button("Forget host", () => askForget(true)))));
+    const panel = (...children) => h(ctx.react.Fragment, null, tile,
+      h("section", { style: { ...stack, gridColumn: "1 / -1", order: 1, gap: 16 }, "aria-label": "Manage " + alias },
+        h("div", { role: "status", className: "sr-only" }, notice), ...children));
+
+    if (pending) return panel(
+      h(Approval, { connection, check: probe, busy, cancel: () => run(async () => {
+        await remote.cancelAccess(ctx.host, connection);
+        remove();
+      }) }), feedback, access);
+    if (stale || !target || !unavailable) return panel(
+      h("h2", { style: heading }, alias), feedback,
+      stale && !busy && h("div", { style: stack },
+        h("p", null, "Check management in the host terminal, then choose Retry. Running agents can continue independently."),
+        h(Command, { value: "buzz-server desktop status", title: "status command" })), access);
+    const grants = Object.entries(target.grants);
+    const available = grants.filter(([id]) => !Object.hasOwn(unavailable, id) && !agents.some(agent => agent.id === id));
+    return panel(access,
       h("section", { style: stack },
-        h("div", { style: spread }, h("h2", { style: heading }, "Agents"), refreshButton),
+        h("h2", { style: heading }, "Agents on " + alias),
         !creating && !agents.some(agent => agent.id === noticeFor) && feedback,
         !agents.length && !Object.keys(unavailable).length && h("div", { style: card },
           h("strong", null, "No existing agents are visible to this computer."),
-          h("p", { style: muted }, "Expecting an agent? Refresh agents or ask the operator to check this computer’s access.")),
+          h("p", { style: muted }, "Expecting an agent? Refresh the host or ask the operator to check this computer’s access.")),
         ...agents.map(agentCard),
         ...Object.entries(unavailable).map(([id, phase]) => h("div", { key: id, style: card },
           h("div", { style: spread }, h("strong", { style: { fontSize: 17 } }, id),
@@ -793,6 +966,42 @@ export function apply(ctx) {
               })),
             edit && !edit.identity && edit.id === id && editor(edit))))),
       creating && (!createOpen || noticeFor !== edit) && feedback);
+  }
+
+  function Page() {
+    const [{ saved, current }, update] = useState({ saved: null, current: null });
+    const open = client => update(state => ({ ...state, current: client }));
+    const [failure, report] = useState("");
+    const [attempt, retry] = useState(0);
+    useEffect(() => {
+      let active = true;
+      remote.savedHosts().then(hosts => {
+        if (active) { update({ saved: hosts, current: hosts[0]?.client }); }
+      }, error => { if (active) report(error.message); });
+      return () => { active = false; };
+    }, [attempt]);
+    const adding = saved && !current;
+    return h("main", { className: "buzz-remote", style: { ...stack, gap: 20, alignContent: "start",
+      padding: "clamp(16px, 4%, 32px)", width: "100%", maxWidth: 900, margin: "0 auto", boxSizing: "border-box",
+      overflowY: "auto", overflowWrap: "anywhere", maxHeight: "100%", fontSize: 15, lineHeight: 1.45 } },
+      h("style", null, pageStyles),
+      h("div", { style: spread },
+        h("h1", { style: { ...heading, fontSize: 26 } }, "Remote agents"),
+        saved && !adding && control("Add host", () => open(null), false, primary)),
+      failure ? h("div", { role: "alert", style: row }, failure,
+        control("Retry", () => { report(""); retry(attempt + 1); })) :
+      !saved ? h("p", { role: "status" }, "Opening saved hosts…") :
+      h("div", { style: { display: "grid", gap: 14,
+        gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,215px),1fr))" } },
+        ...saved.map(connection => h(Host, { key: connection.client, connection, selected: current === connection.client,
+          select: () => open(connection.client),
+          remove: () => update(state => {
+            const next = state.saved.filter(host => host.client !== connection.client);
+            return { saved: next, current: state.current === connection.client ? next[0]?.client : state.current };
+          }) })),
+        adding && h("div", { style: { gridColumn: "1 / -1" } },
+          h(AddHost, { saved, close: saved.length && (() => open(saved[0].client)),
+            add: connection => update(state => ({ saved: [...state.saved, connection], current: state.current || connection.client })) }))));
   }
   ctx.pages.register({ id: "main", title: "Remote agents", primary: true, component: Page });
 }

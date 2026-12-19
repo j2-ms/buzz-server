@@ -6,6 +6,15 @@ use the system CA bundle. The CLI installs in user-local directories without
 sudo or a systemd session. Runtime requirements depend on the
 [chosen account route](service-accounts.md).
 
+## v0.10.0 Desktop changes
+
+The optional Remote agents plugin now uses Tailscale. The restricted SSH
+command and key setup are removed. Follow [the upgrade checklist](desktop.md#before-upgrading-from-09)
+before replacing either component. The CLI and bootstrap version are
+`0.10.0`. No management listener starts on install or update.
+For an already enabled v0.10 host, run `buzz-server desktop restart` after
+updating the CLI. Run `buzz-server desktop disable` before uninstalling.
+
 ## First install
 
 Use the [public-release instructions in README](../README.md#run-an-agent-from-your-operator-login).

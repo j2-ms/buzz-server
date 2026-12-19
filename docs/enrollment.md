@@ -81,7 +81,7 @@ Never approve an unexpected key, host or scope.
    uncertain, refresh and check the local status before retrying.
 
 Desktop [signs for this agent](https://github.com/block/buzz-app/blob/v1.0.19/src/features/host/service.ts#L507-L567)
-using the signed-in identity. The plugin sends the signed proof over SSH
+using the signed-in identity. The plugin sends the signed proof over Tailscale
 only when the returned owner matches the configured owner. Never give
 your private key to the plugin or the server. If you see only the
 profile-only request, check the Desktop, plugin, CLI and worker versions.
