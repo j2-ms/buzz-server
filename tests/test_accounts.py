@@ -276,6 +276,8 @@ class AccountTests(unittest.TestCase):
         with self.assertRaises(Error) as failure:
             command.control("stop")
         self.assertEqual(failure.exception.code, "account_command_failed")
+        self.assertIn("State is retained", str(failure.exception))
+        self.assertIn("If authorization expired", str(failure.exception))
         self.assertIn("/usr/bin/sudo --validate", str(failure.exception))
         self.assertNotIn("SYNTHETIC-PRIVATE", str(failure.exception))
         self.run.assert_called_once()

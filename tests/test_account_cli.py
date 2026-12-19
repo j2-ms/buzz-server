@@ -984,6 +984,22 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertIs(result["buzz_response_verified"], False)
         self.run.assert_not_called()
 
+    def test_retired_management_unit_warning_is_read_only_and_plain_text_only(self):
+        self.create()
+        self.units.mkdir(exist_ok=True)
+        old = self.units / "buzz-remote-agents.service"
+        old.write_bytes(b"fixture")
+        with patch("buzz_server.account_process.run", return_value=SimpleNamespace(returncode=0, stdout=b"systemd")):
+            for command in (["status", "assistant"], ["doctor", "--account", "fixture"]):
+                self.call(*command)  # JSON success must keep stderr empty.
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(cli.main(["--state-dir", str(self.store.root), "--unit-dir", str(self.units),
+                                               *command]), 0)
+                self.assertIn(old.name, err.getvalue())
+                self.assertIn("desktop.md#already-upgraded", err.getvalue())
+        self.assertEqual(old.read_bytes(), b"fixture")
+
     def test_dedicated_doctor_plain_failure_preserves_guidance(self):
         out, err = io.StringIO(), io.StringIO()
         argv = ["--state-dir", str(self.store.root), "--unit-dir", str(self.units), "doctor", "--account", "fixture"]

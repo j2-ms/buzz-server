@@ -656,6 +656,10 @@ def main(argv=None):
             print(json.dumps({"schema_version": 1, "operation": operation, "ok": True, "data": data}, sort_keys=True))
         else:
             print(render(operation, data))
+            if operation in ("doctor", "status") and os.path.lexists(Path(args.unit_dir) / release.RETIRED_UNIT):
+                print(f"Warning: {release.RETIRED_UNIT} is still installed and may keep restarting. "
+                      "Follow https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#already-upgraded",
+                      file=sys.stderr)
         return 0
     except KeyboardInterrupt:
         code, message = "interrupted", "Operation interrupted. No successful setup or Buzz reply is claimed."

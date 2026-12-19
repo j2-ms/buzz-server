@@ -59,7 +59,9 @@ For SSH follow the same server-side procedure, using the dedicated public
 key file or a trusted backup if local settings are gone. A missing CLI command
 does not revoke a key.
 
-For a source build, an old process may still be listening. Inspect
+For a source build, an old process may still be listening or the user
+manager may keep restarting it. Plain-text `doctor` and `status` warn if
+the unit file remains in the configured unit directory. Inspect
 `systemctl --user cat buzz-remote-agents.service` as the operator. Verify
 the original launcher, directories and `desktop serve` command. If the
 unit is unfamiliar or overridden, stop and ask the administrator to identify

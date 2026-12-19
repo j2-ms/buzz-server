@@ -36,10 +36,10 @@ class Commands:
                        capture_output=False, timeout=None)
         except OSError:
             raise Error("account_command_failed",
-                        "Could not run /usr/bin/sudo --validate. Check sudo availability with the host administrator.") from None
+                        "Could not run /usr/bin/sudo --validate. State is retained. Check sudo with the host administrator.") from None
         if auth.returncode:
             raise Error("account_command_failed",
-                        "Sudo validation failed. Run /usr/bin/sudo --validate in this operator terminal before retrying.")
+                        "Sudo validation failed. State is retained. Run /usr/bin/sudo --validate in this operator terminal.")
         self.bindings.revalidate(self.binding)
 
     def progress(self, message):
@@ -60,8 +60,9 @@ class Commands:
         if result.returncode and not (allow_missing and b"\nLoadState=not-found\n" in b"\n" + result.stdout):
             if argv[0] == "/usr/bin/sudo":
                 raise Error("account_command_failed",
-                            "The sudo command failed. Check status and run /usr/bin/sudo --validate in the same "
-                            "operator terminal before retrying. If denied, contact the host administrator.")
+                            "The command run through sudo failed. State is retained. Check agent status and "
+                            "the failed operation before retrying. If authorization expired, run "
+                            "/usr/bin/sudo --validate in the same operator terminal. If denied, contact the administrator.")
             raise Error("account_command_failed", "The authorized system command did not succeed. State is retained; inspect locally and retry.")
         return result.stdout
 
