@@ -270,6 +270,16 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(call.kwargs["cwd"], "/")
             self.assertEqual(call.kwargs["umask"], 0o077)
 
+    def test_noninteractive_sudo_failure_explains_recovery_without_raw_output(self):
+        command = Commands(self.bindings, self.reserve())
+        self.run.return_value = SimpleNamespace(returncode=1, stdout=b"", stderr=b"SYNTHETIC-PRIVATE")
+        with self.assertRaises(Error) as failure:
+            command.control("stop")
+        self.assertEqual(failure.exception.code, "account_command_failed")
+        self.assertIn("/usr/bin/sudo --validate", str(failure.exception))
+        self.assertNotIn("SYNTHETIC-PRIVATE", str(failure.exception))
+        self.run.assert_called_once()
+
     def test_failed_authentication_never_runs_effect(self):
         binding = self.reserve()
         for failure in (SimpleNamespace(returncode=1, stdout=b""), OSError(), KeyboardInterrupt()):

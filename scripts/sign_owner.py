@@ -36,9 +36,9 @@ def checked_request(raw):
             and response.get("ok") is True):
         data = response.get("data")
     else:
-        data = response  # The Desktop page displays the request directly.
+        data = response  # Also accept the request object without its CLI envelope.
     if not isinstance(data, dict) or set(data) != {"identity", "owner", "conditions", "digest", "notice"}:
-        raise InvalidRequest("Unexpected request fields. Use --json owner request or the Desktop signing request.")
+        raise InvalidRequest("Unexpected request fields. Use buzz-server --json owner request ID.")
     for field in ("identity", "owner"):
         if not isinstance(data[field], str) or not re.fullmatch("[0-9a-f]{64}", data[field]):
             raise InvalidRequest(f"Invalid public key in request field '{field}'. Generate a new request.")
@@ -160,7 +160,7 @@ def save_grant(path, tag):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("request", type=Path, help="Saved --json owner request output or Desktop signing request JSON")
+    parser.add_argument("request", type=Path, help="Saved buzz-server --json owner request output")
     parser.add_argument("output", help="New private tag file in a trusted directory")
     args = parser.parse_args()
     if os.getuid() == 0:

@@ -2,7 +2,7 @@ name: Verify
 
 on:
   pull_request:
-    branches: [main, 'codex/desktop-management', 'codex/alternate-harnesses']
+    branches: [main, 'codex/alternate-harnesses']
   push:
     branches: [main]
 
@@ -34,11 +34,6 @@ jobs:
         run: |
           test "$(id -u)" != 0
           (ulimit -v 524288; ulimit -t 120; timeout 180s /usr/bin/python3 -B -m unittest discover -s tests -v)
-      - name: Test Desktop transport and two isolated loopback hosts
-        run: |
-          ulimit -t 60
-          timeout 30s node --test tests/desktop.test.mjs
-          timeout 90s /usr/bin/python3 -IB scripts/acceptance_desktop.py --disposable
       - name: Check systemd credential delivery on the disposable runner
         env:
           BUZZ_SERVER_TEST_SYSTEM_CREDENTIALS: "1"
@@ -85,7 +80,7 @@ jobs:
                 --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" "${extra[@]}" || failed=1
           done
           exit "$failed"
-      - name: Check signed profiles and two client sessions in pinned Buzz Desktop
+      - name: Check CLI owner enrollment, signed replies and profile display in pinned Buzz Desktop
         if: github.event_name == 'pull_request'
         timeout-minutes: 6
         run: |

@@ -46,6 +46,19 @@ class ReleaseTests(unittest.TestCase):
     def install(self, artifact=None):
         return release.install(artifact or self.a, self.prefix, self.state, self.units)
 
+    def test_uninstall_preserves_installation_until_old_management_unit_removed(self):
+        self.install()
+        self.units.mkdir(exist_ok=True)
+        unit = self.units / 'buzz-remote-agents.service'
+        unit.write_bytes(b'fixture')
+        with self.assertRaises(Error) as failure:
+            release.uninstall(self.prefix)
+        self.assertEqual(failure.exception.code, 'desktop_installed')
+        self.assertEqual(unit.read_bytes(), b'fixture')
+        self.assertTrue((self.prefix / 'active').exists())
+        unit.unlink()
+        release.uninstall(self.prefix)
+
     def test_default_user_command_lifecycle_and_collision(self):
         home = self.base / 'home'
         home.mkdir(mode=0o700)

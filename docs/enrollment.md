@@ -12,8 +12,8 @@ relays. The agent remains the author.
 
 | Scope | How to sign | What the signature covers |
 | --- | --- | --- |
-| **Full ownership** | Default in Remote agents on supported versions | All event kinds, permanently. Desktop can accept signed mentions as instructions from the owner. |
-| **Profile-only** | Offline signer, using a request from Desktop or the CLI | Kind-0 profiles, permanently or until a cutoff. The signature cannot directly authorize a chat message. |
+| **Full ownership** | Import an external identity proof from a compatible Buzz Desktop | All event kinds, permanently. Desktop can accept signed mentions as instructions from the owner. |
+| **Profile-only** | Offline signer, using a CLI request | Kind-0 profiles, permanently or until a cutoff. The signature cannot directly authorize a chat message. |
 
 **Only choose full ownership if you trust the host with this authority.**
 Anyone who controls the agent key and has the grant could direct your
@@ -52,6 +52,7 @@ new scope over the existing one. You can keep the same agent ID, key,
 configuration and private state. No prior clear or deletion is necessary.
 Earlier grants retain their signed conditions.
 
+If you used Remote agents, [retire its access before updating](desktop.md).
 From the operator login, update an older installation and stop the agent.
 Replace `assistant` with your agent ID.
 
@@ -61,8 +62,8 @@ buzz-server stop assistant
 buzz-server worker upgrade assistant  # dedicated accounts only
 ```
 
-For full ownership use Buzz Server v0.9.0 or later. If you use Remote agents,
-update its [Desktop plugin](desktop.md) too. Updating the CLI leaves older
+For full ownership use Buzz Server v0.9.0 or later.
+Updating the CLI leaves older
 dedicated workers in place. Upgrade the worker before choosing full
 ownership. Workers before v0.8.2 can fail to start with an expired grant.
 A newly created agent starts stopped.
@@ -71,30 +72,26 @@ Check both public keys before signing. Compare the owner with your Buzz
 profile and the agent with the key you recorded independently at creation.
 Never approve an unexpected key, host or scope.
 
-## Full ownership through Desktop
+## Install a Desktop proof from the CLI
 
-1. Sign in to Buzz Desktop as the configured owner. Open **Remote agents**,
-   connect to the host and refresh. For the stopped agent, choose **Owner signing**.
-2. Review the keys and the warning for **Full ownership**. Only if you
-   agree, check the acknowledgment and choose **Sign and install full ownership**.
-3. [Start and verify](#start-and-verify) the agent. If installation is
-   uncertain, refresh and check the local status before retrying.
+This works for both account routes without a management plugin. The
+[external identity form in Buzz Desktop v1.0.19](https://github.com/block/buzz-app/blob/v1.0.19/src/app/ExternalIdentityAuthorization.tsx)
+is the verification target. [v1.0.21](https://github.com/block/buzz-app/blob/v1.0.21/src/app/ExternalIdentityAuthorization.tsx)
+has the same form. Other builds can differ. The Buzz 0.5.30 command-line
+tools on the host do not provide this signing UI. If the form is absent,
+use a compatible owner device, choose profile-only or stay unenrolled.
 
-Desktop [signs for this agent](https://github.com/block/buzz-app/blob/v1.0.19/src/features/host/service.ts#L507-L567)
-using the signed-in identity. The plugin sends the signed proof over Tailscale
-only when the returned owner matches the configured owner. Never give
-your private key to the plugin or the server. If you see only the
-profile-only request, check the Desktop, plugin, CLI and worker versions.
-
-### Install a Desktop proof from the CLI
-
-For same-account agents or when the plugin cannot sign, use **Authorize
-external identity** in Desktop's security settings if available. Supply the
-verified agent public key in hex. Save the signed JSON array in a private
-file named `full-grant.json`, transfer it securely to the operator and
-restrict it to mode 0600.
-The unrestricted proof has an empty conditions string. Explicitly select
-full ownership to install it while stopped.
+1. On the owner's device sign in as the configured owner and open
+   **Settings → Security → Authorize external identity**. Enter the verified
+   64-character agent public key in hex. Choose **Authorize identity**,
+   check the displayed identity and review the permanent authority before
+   choosing **Authorize this key**.
+2. Use **Copy ownership proof**. Save only the JSON array
+   `["auth","OWNER_HEX","","SIGNATURE_HEX"]` in a private file. The empty
+   conditions string means unrestricted authority. Transfer just that file
+   securely to the operator as `full-grant.json` with mode 0600. Keep the
+   owner's private key on the owner's device.
+3. With the agent stopped, explicitly request full ownership on the host.
 
 ```sh
 buzz-server owner enroll assistant --full --file full-grant.json
@@ -106,11 +103,7 @@ Continue to [Start and verify](#start-and-verify).
 
 ### Prepare the request
 
-In **Owner signing**, choose **Profile-only**. For a temporary grant,
-choose a local cutoff, click **Request temporary grant** and check the UTC
-time. Save the displayed JSON on the owner's device as `request.json`.
-
-Alternatively use the CLI. For a dedicated agent, keep the usual operator
+Run this on the host. For a dedicated agent, keep the usual operator
 sudo authentication current before running a JSON command.
 
 ```sh
@@ -159,9 +152,7 @@ without reconstructing and checking its meaning.
 
 ### Install the signed profile grant
 
-Paste the signed JSON array into the matching **Profile-only** request in
-Remote agents and choose **Install grant**. Alternatively, while stopped,
-run this command from the operator login.
+Run this from the operator login while the agent is stopped.
 
 ```sh
 buzz-server owner enroll assistant --file grant.json
@@ -176,7 +167,7 @@ If installation is interrupted, check status and retry or explicitly
 clear the grant while stopped.
 
 Complete [provider setup and relay admission](quickstart.md#configure-goose)
-as needed. Choose **Start** and refresh in Desktop or run
+as needed. Then run
 
 ```sh
 buzz-server start assistant
@@ -225,5 +216,8 @@ synthetic profiles through the loopback relay fixture and reads the signed
 events into Buzz Desktop v1.0.19's channel member dialog under jsdom.
 It covers initial enrollment, in-place enrollment, an unattested control
 and each enrolled agent after a profile edit. It also checks a temporary
-grant before and at its cutoff. These synthetic checks cannot establish
+grant before and at its cutoff. A second test exports a synthetic native
+signature through the upstream external identity form and imports the
+displayed JSON through `owner enroll --full` for a dedicated fixture.
+These synthetic checks cannot establish
 access to your native Desktop signing key or your relay's actual policy.

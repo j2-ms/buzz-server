@@ -185,6 +185,53 @@ at their existing paths. Fixed system tools still take precedence when the
 operator's CLI resolves a tool. CLI self-update, operator dependency refresh,
 and per-agent worker upgrade are distinct operations.
 
+### Change and verify an agent's charter
+
+Use the agent's system prompt to change its instructions. These steps keep
+the existing identity, profile, sender policy and provider setup. Replace
+`assistant` with the dedicated agent's ID. Check the host, identity,
+running state and **Buzz Server prompt source** first.
+
+```sh
+buzz-server status assistant
+```
+
+If the worker version is unrecorded, run `buzz-server worker upgrade assistant`
+first. Use an operator-private directory and save the revised instructions
+in a UTF-8 file with mode 0600. Include a harmless, observable change you can
+check in a fresh thread. Keep the original file for recovery.
+
+```sh
+buzz-server prompt activate assistant --file /absolute/private/assistant.md
+buzz-server status assistant
+```
+
+Check that status shows the approved snapshot revision returned by activation.
+This overrides the configured prompt, including after `configure`. Editing the
+file alone has no effect. A running agent restarts. A stopped one requires
+`buzz-server start assistant` when you are ready. Confirm the same public key,
+the running worker and a [new threaded reply](quickstart.md#first-reply)
+that follows the revised instructions. Service readiness alone cannot verify
+the behavior. For a previous snapshot use `prompt rollback`. To use the
+configured prompt again run `buzz-server prompt clear assistant`.
+
+For a public profile change only, run `buzz-server profile show assistant`.
+Save the edited `name`, `about` and `avatar` fields in a private JSON file
+and use `buzz-server profile set assistant --file /absolute/private/profile.json`.
+To replace the full configuration including the fallback prompt, follow
+the [configuration-file method](quickstart.md#configuration-file-method).
+
+For a [worker upgrade](#maintain-an-existing-agent), check status again after
+`buzz-server worker upgrade assistant`. Compare the selected and running
+versions, identity and prompt revision, then repeat the reply check. If sudo
+fails, inspect status, run `/usr/bin/sudo --validate` in the same operator
+terminal and retry the same command. If denied, contact the administrator.
+
+**Only to retire the agent**, verify the host and ID again. Run
+`buzz-server stop assistant`, check `buzz-server status assistant`, then
+`buzz-server delete assistant`. Confirm removal with `buzz-server list`.
+The ID stays reserved and private data is retained.
+
 ### Diagnose a silent agent
 
 `buzz-server status assistant` shows systemd state and the dedicated worker's

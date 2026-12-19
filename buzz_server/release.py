@@ -394,10 +394,10 @@ def uninstall(prefix):
         store = Store(m['state'])
         supervisor = Systemd(store, m['units'])
         with store.lock():
-            from .desktop_service import UNIT
-            desktop = Path(m['units']) / UNIT
+            # An old listener may still be running from a retained payload.
+            desktop = Path(m['units']) / 'buzz-remote-agents.service'
             if desktop.exists() or desktop.is_symlink():
-                raise Error('desktop_installed', 'Run buzz-server desktop disable before uninstalling the CLI.')
+                raise Error('desktop_installed', 'Retire the old management unit before uninstalling. See docs/desktop.md.')
             from .account_lifecycle import require_detached
             require_detached(store)
             units = Path(m['units'])

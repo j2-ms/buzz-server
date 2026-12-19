@@ -170,11 +170,8 @@ buzz-server create assistant --account buzz-assistant --harness codex
 buzz-server inference configure assistant
 ```
 
-In Desktop, select **Test connection**, then **Refresh agents** and open **Create an agent** for a granted account.
-Select the harness before creating the agent. The choices reflect CLI support.
-The host checks entry points during creation. Older hosts offer only Goose.
-Configure retains the original harness even when an older client submits
-the edit. Use the operator terminal for native login and renewal.
+The host checks entry points during creation. Keep the same harness when
+reconfiguring. Use the operator terminal for native login and renewal.
 
 For automation, omit `--harness` and use [scripted creation](quickstart.md)
 with `--account` and `--config`. Replace both entries as shown below.

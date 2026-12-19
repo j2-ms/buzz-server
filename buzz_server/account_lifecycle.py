@@ -494,7 +494,7 @@ class Lifecycle:
             self.stop(doc)
             return self.view(doc)
         if op == "configure":
-            candidate, prompt = self.configuration(doc, args.config, getattr(args, "prepared", None))
+            candidate, prompt = self.configuration(doc, args.config)
             if "enrolled_owner" in doc and doc["enrolled_owner"] != candidate["owner"]:
                 raise Error("owner_enrolled", "Stop the agent and clear the existing grant before changing its principal.")
             if "sender_policy" in candidate and not self.deployment.supports_sender_policy(doc):

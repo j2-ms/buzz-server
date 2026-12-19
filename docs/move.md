@@ -35,8 +35,7 @@ once for this attempt. Keep it on the destination until rollback is complete.
 The read-only check uses existing operator sudo to inspect paths as the target.
 It checks operator records, target vacancy and the system manager. It reserves
 nothing. Keep other operators from creating anything in that account or ID.
-Withhold the Desktop grant for the destination until acceptance completes.
-An ordinary Desktop or console create cannot adopt a staged identity. If
+An ordinary CLI create cannot adopt a staged identity. If
 an early attempt reserved the intended ID and account without accepting
 a key, retry `move accept` with the original files. Once the restore has
 begun, every retry must continue through the identity-checked restore path.

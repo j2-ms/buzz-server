@@ -92,13 +92,11 @@ def scenario(source, operator, target, tools, relay, owner, outsider, interrupt)
         for name in ("identity.key", "work/recovery-note.txt"):
             atomic(directory / name, (source.fence / "target" / name).read_bytes())
         if interrupt:
-            definition = {"relay_url": relay.url, "owner": outsider[1], "prompt": "Synthetic",
-                          "profile": {"name": "Wrong create", "about": "", "avatar": ""}}
-            request = {"protocol": 1, "action": "create", "id": "assistant", "definition": definition}
-            refused = operator.desktop_request(json.dumps(request).encode(), success=False)
+            refused = operator.call("create", "assistant", "--account", "fixture",
+                                    "--config", str(operator.config), success=False)
             require(refused["code"] == "account_command_failed")
             require(not (directory / "definition.json").exists() and not (directory / "user-prompt.txt").exists())
-            print("PASS premature Desktop create refused before recovery", flush=True)
+            print("PASS premature CLI create refused before recovery", flush=True)
         status = call("accept", "assistant", "--account", "fixture", "--backup", str(backup), *challenge)
         require(status["provider_setup_required"] and status["desired"] == "stopped")
         doc = store.load("assistant")

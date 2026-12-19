@@ -229,42 +229,8 @@ class DedicatedCliTests(unittest.TestCase):
             return response["data"] if success else response["error"]
         return out.getvalue()
 
-    def desktop_request(self, raw, success=True):
-        from buzz_server.desktop import dispatch, parse
-        try:
-            with self.store.lock():
-                binding = self.bindings.expected("assistant", self.entry)
-                result = dispatch(self.store, {"assistant": binding}, parse(raw))
-        except Error as error:
-            if success:
-                raise
-            return {"code": error.code}
-        self.assertTrue(success)
-        return result
-
     def create(self):
         return self.call("create", "assistant", "--account", "fixture", "--config", str(self.config))
-
-    @patch("buzz_server.runtime.check_system_tool")
-    def test_desktop_selects_dedicated_codex_then_keeps_it_during_edits(self, check):
-        def request(action, success=True, **data):
-            raw = json.dumps({"protocol": 1, "action": action, **data}).encode()
-            return self.desktop_request(raw, success)
-
-        self.assertIn("codex", request("probe")["harnesses"])
-        check.assert_not_called()
-        definition = {"relay_url": "wss://relay.example.test", "owner": "ab" * 32,
-                      "profile": {"name": "Fixture", "avatar": "", "about": ""},
-                      "prompt": "SYNTHETIC-PRIVATE-PROMPT"}
-        agent = request("create", id="assistant", definition={**definition, "harness": "codex"})
-        self.assertEqual(agent["configuration"]["harness"], "codex")
-        ref = {k: agent[k] for k in ("id", "identity", "revision")}
-        rejected = request("configure", False, **ref, definition={**definition, "harness": "goose"})
-        self.assertEqual(rejected["code"], "harness_mismatch")
-        edited = request("configure", **ref, definition=definition)
-        self.assertEqual(edited["identity"], ref["identity"])
-        self.assertEqual(edited["configuration"]["harness"], "codex")
-        self.assertEqual(self.call("status", "assistant")["configuration"]["provider"], "codex-managed")
 
     def test_profile_is_public_only_and_preserves_runtime_and_policy(self):
         original = read_json(self.config)
@@ -384,54 +350,6 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(self.call(*command)["revision"], 2)
         self.assertEqual(self.call("profile", "show", "assistant")["profile"]["name"], "Updated")
         self.assertTrue(self.call("start", "assistant")["runtime_started"])
-
-    def test_restricted_desktop_and_cli_share_a_single_lifecycle(self):
-        def request(action, success=True, **data):
-            raw = json.dumps({"protocol": 1, "action": action, **data}).encode()
-            return self.desktop_request(raw, success)
-
-        with self.store.lock():
-            before = set(self.store.root.rglob("*"))
-        self.assertFalse(request("probe")["buzz_response_verified"])
-        self.assertEqual(before, set(self.store.root.rglob("*")))
-        self.run.assert_not_called()
-        self.assertEqual(request("list"), {"agents": [], "unavailable": {}})
-        definition = {"relay_url": "wss://relay.example.test", "owner": "ab" * 32,
-                      "profile": {"name": "Fixture", "avatar": "", "about": ""},
-                      "prompt": "SYNTHETIC-PRIVATE-PROMPT"}
-        for fields in ({"prompt_file": "/etc/passwd"}, {"harness": {}}, {"provider": {}}, {"prompt": ""}):
-            self.assertEqual(request("create", False, id="assistant", definition={**definition, **fields})["code"],
-                             "desktop_request")
-        self.assertEqual(request("create", False, id="other", definition=definition)["code"], "desktop_denied")
-        self.assertFalse(self.bindings.path("assistant").exists())
-        agent = request("create", id="assistant", definition=definition)
-        self.assertEqual(self.call("status", "assistant")["identity"], agent["identity"])
-        ref = {k: agent[k] for k in ("id", "identity", "revision")}
-        self.assertEqual(request("start", **ref)["service_state"], "active")
-        self.assertEqual(request("list")["agents"], self.call("list")["agents"])
-        definition["profile"]["name"] = "Renamed"
-        edited = request("configure", **ref, definition=definition)
-        self.assertEqual(edited["identity"], ref["identity"])
-        self.assertEqual(self.call("show", "assistant")["revision"], edited["revision"])
-        self.assertEqual(request("delete", False, **ref)["code"], "desktop_stale")
-        self.assertEqual(request("profile-show", False, **ref)["code"], "desktop_stale")
-        ref["revision"] = edited["revision"]
-        self.assertEqual(request("profile-show", **ref), {**ref, "profile": definition["profile"]})
-        public = {**definition["profile"], "name": "Second client"}
-        self.assertEqual(request("profile-set", False, **ref, profile={**public, "prompt": "SYNTHETIC-PRIVATE"})["code"],
-                         "invalid_config")
-        updated = request("profile-set", **ref, profile=public)
-        self.assertTrue(updated["runtime_started"])
-        self.assertEqual(updated["identity"], ref["identity"])
-        self.assertEqual(request("profile-set", False, **ref, profile=definition["profile"])["code"], "desktop_stale")
-        ref["revision"] = updated["revision"]
-        self.assertEqual(self.call("profile", "show", "assistant"), {**ref, "profile": public})
-        self.assertEqual(request("stop", **ref)["desired"], "stopped")
-        self.call("start", "assistant")
-        self.assertTrue(request("delete", **ref)["worker_stopped"])
-        self.assertEqual(request("list"), {"agents": [], "unavailable": {"assistant": "deleted"}})
-        self.assertEqual(self.call("list"), {"agents": []})
-        self.assertEqual(self.private_state, b"SYNTHETIC-PRIVATE-STATE")
 
     def upgrade_fixture(self):
         packages = ({"name": "buzz", "version": "desktop-v1.2.3", "sha256": "ab" * 32},
@@ -929,6 +847,18 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertFalse(self.bindings.path("assistant").exists())
         self.run.assert_not_called()
 
+    def test_account_remap_at_reservation_refuses_without_writing_binding(self):
+        # Change NSS after the CLI rechecks selection but before reserve resolves it.
+        def remap(kind):
+            self.entry.pw_uid += 1
+
+        with patch.object(cli, "check_harness", side_effect=remap):
+            error = self.call("create", "assistant", "--account", "fixture", "--config", str(self.config),
+                              success=False)
+        self.assertEqual(error["code"], "account_binding")
+        self.assertFalse(self.bindings.path("assistant").exists())
+        self.run.assert_not_called()
+
     def test_guided_account_remap_before_commit_refuses_without_subprocess(self):
         answers = iter(["", "", "", "ab" * 32, "wss://relay.example.test", "prompt", "yes"])
         def answer(_):
@@ -1230,11 +1160,6 @@ class DedicatedCliTests(unittest.TestCase):
         self.run.reset_mock()
         self.assertEqual(self.call(*create, "ef" * 32, success=False)["code"], "identity_mismatch")
         self.assertEqual(self.call(*create[:-1], success=False)["code"], "identity_mismatch")
-        config = read_json(self.config)
-        definition = {key: config[key] for key in ("relay_url", "owner", "profile")}
-        definition["prompt"] = "SYNTHETIC-PRIVATE-PROMPT"
-        raw = json.dumps({"protocol": 1, "action": "create", "id": "assistant", "definition": definition}).encode()
-        self.assertEqual(self.desktop_request(raw, success=False)["code"], "identity_mismatch")
         self.assertEqual(read_json(manifest), interrupted)
         self.run.assert_not_called()
 
