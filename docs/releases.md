@@ -289,6 +289,46 @@ conversion, not a host migration. The source installer remains for development;
 it does not provide immutable payloads or release update support. Do not run it
 over a release prefix.
 
+## Desktop plugin releases
+
+The CLI keeps `vX.Y.Z` and GitHub **Latest**. A plugin-only change needs
+neither a CLI version bump nor a GitHub Release. If publishing separate
+plugin release notes on GitHub, set `make_latest: false` so CLI installation
+and updates still find the server assets.
+
+**Before the first release**, restrict creation of `desktop-v*` tags to the
+release maintainer and prevent tag changes and deletion. Protect `desktop`
+against force pushes and deletion; allow the release workflow to create and
+fast-forward it. Do not develop on this branch. The tag is the release
+decision: its workflow can write repository contents. GitHub's protected-ref
+flag only indicates that a rule applies; check the actual permissions.
+
+1. Prefer the reviewed tip of `main` containing the [workflow](../.github/workflows/desktop-release.yml).
+   Wait for **Verify** on that exact `main` push and complete release acceptance.
+   If Verify was cancelled, rerun it for that commit before tagging.
+   Document compatible CLI versions. If both components must change together,
+   publish the CLI first and use the same commit for both tags.
+2. Push one new stable `desktop-vX.Y.Z` tag at that commit. The workflow
+   creates `desktop` or advances it without a merge. Check the run and confirm
+   `git ls-remote origin refs/heads/desktop` reports the approved commit.
+   Wait for each promotion to finish before pushing another tag: a newer
+   pending run can replace an older one.
+3. In Buzz Desktop, use `https://github.com/j2-ms/buzz-server.git`, branch
+   `desktop`, folder `desktop` to follow releases. Select a specific plugin
+   tag instead to stay on that version.
+
+If Verify was still running, rerun the failed promotion after it passes.
+If the push fails, check the remote ref first, then Git's error and the branch
+rules. The built-in `GITHUB_TOKEN` may be refused if the tagged workflow files
+no longer match those at a branch tip. For a workflow-permission refusal,
+compare `.github/workflows/` with current `main`. If they differ, review and
+verify the current tip for a new, higher tag rather than moving the old tag.
+If they match, stop and investigate before granting any additional access.
+
+For a divergent branch or an untagged tip, stop and investigate. To roll back,
+revert the plugin change through review on `main` and release a higher version;
+never rewrite a release tag or force the branch.
+
 ## Maintainer build and publishing gate
 
 ```sh
@@ -317,8 +357,7 @@ Verify public anonymous download, a fresh Ubuntu install, upstream interfaces,
 first-use setup and a real signed reply separately. The
 [verification guide](testing.md#what-the-tests-prove) describes the v0.3.0
 first-reply trial and what it covered.
-Do not create a draft/prerelease as an updater test channel. No workflow,
-repository setting or alternate hosting channel is introduced.
+Do not create a draft/prerelease as an updater test channel.
 
 The builder writes a deterministic, uncompressed zipapp with an embedded version
 and `buzz-server.pyz.sha256`. Version selection is explicit and numeric. Publish
@@ -328,5 +367,6 @@ authorized maintainer actions: create the matching stable `vX.Y.Z` release in
 `install-buzz-server.py`, and verify GitHub's asset metadata
 contains the same SHA-256 digest and size. Missing or invalid GitHub digests are
 rejected by the updater. No alternate endpoints or update servers are supported.
-No publishing, tagging, service changes or live provider/relay calls occur in the
-builder or unit tests. See [verification](testing.md) for outstanding gates.
+Release tests use disposable local Git repositories. Neither the builder nor the
+unit tests publish to GitHub, change live services or call providers or relays.
+See [verification](testing.md) for outstanding gates.
