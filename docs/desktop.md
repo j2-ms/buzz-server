@@ -1,156 +1,152 @@
 # Manage dedicated agents from Buzz Desktop
 
-The optional [Remote agents plugin](../desktop) targets [Buzz Desktop
-v1.0.19](https://github.com/block/buzz-app/tree/v1.0.19).
-The [page and process APIs](https://github.com/block/buzz-app/blob/v1.0.19/docs/plugin-authoring-guide.md)
-let the plugin run OpenSSH (`ssh` and `ssh-keygen`). The supported agent
-hooks do not inject a run target into the built-in local creation form or
-provide a general terminal for provider login. The plugin therefore uses its
-own **Remote agents** page and leaves interactive sign-in to the operator.
-It never starts a local copy. The CLI works independently of the plugin.
+Open **Remote agents**, choose a host and manage its agents. Pair each
+Desktop once per host. You can manage `assistant` on two machines without
+sharing their identities, drafts or permissions. Closing Desktop leaves the
+agents running. The standalone CLI works without Tailscale.
 
-## Install the plugin
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/remote-agents-dark.png">
+  <img src="images/remote-agents.png" width="650" alt="Remote agents preview with studio verified, workhorse unreachable and orion awaiting approval">
+</picture>
 
-Use the [Buzz Server source](https://github.com/j2-ms/buzz-server) for the
-revision you want to run. On GitHub, select the matching branch or tag, then
-**Code → Download ZIP** and extract it. For a pull request, select its head
-branch. If you already have that checkout, use it directly.
+*Preview rendered from the plugin with synthetic data and theme colors.*
 
-Review the `desktop/` folder containing `manifest.json` and `plugin.js` from
-the same revision. In Buzz Desktop, open **Settings → Plugins → Manage
-plugins → Add a plugin → Browse**. Select that folder and review the
-permissions. Keep the folder in place. For an older installation, use
-**Update** in plugin settings to approve the added `ssh-keygen` permission.
-Reload alone cannot add it.
+## Before upgrading from 0.9
 
-Use a trusted Desktop with OpenSSH on its executable path. The plugin runs
-with the user's trust. The forced command limits what the SSH key can do.
-It doesn't restrict other access the computer may already have.
+**Breaking change in v0.10.0.** The plugin and CLI have retired restricted
+SSH management. You can keep using ordinary SSH and Tailscale SSH to
+administer the host. No SSH settings are changed automatically.
 
-## Set up a connection in Desktop
+1. In the old plugin, open **Local key and removal**. Record the Desktop
+   key filename and public key, or identify the dedicated key you supplied
+   manually. Keep an independent operator login open.
+2. On each host, match the full public key and forced command in the
+   operator's `~/.ssh/authorized_keys`. Remove **only** the matching
+   `restrict,command="…buzz-server --json desktop --grant …"` line.
+   Check for outstanding sessions. Confirm the old plugin's connection
+   test now fails and your normal login still works. Forgetting settings,
+   disabling the plugin or installing a new CLI does not revoke an old key.
+3. Forget that connection in the old plugin and retire only its dedicated
+   key files and config entry if no longer used. Upgrade the [CLI](releases.md)
+   and plugin together. Saved SSH settings and private keys are never imported.
 
-1. As the unprivileged operator on the server, run `command -v buzz-server`.
-   Check the absolute path it prints against the **Buzz Server launcher**
-   field below. If there's no output, [find the launcher](releases.md#find-the-launcher)
-   before generating the key.
-2. Choose **Remote agents → Set up SSH key**. Enter the hostname or IPv4
-   address, port and operator login. Set the launcher path if the suggested
-   one differs. Add each agent ID with its own existing dedicated Linux
-   account. This grants full lifecycle control, including deletion and
-   running the harness with that account’s access.
-3. Choose **Generate key**. OpenSSH creates a separate Ed25519 key without a
-   passphrase under this computer’s `~/.ssh`. Protect the desktop login and
-   key files. Desktop saves the server, login, launcher, grants, key filename,
-   public key and last test result locally. It never reads the private key.
-4. Copy the login command into a terminal on this computer. Use your normal
-   operator login and independently verify any new host fingerprint before
-   accepting it. Stop on a mismatch.
-5. Check the destination, launcher and agent accounts. Choose **Show full
-   command** to review the script. In Bash on the server, run the setup
-   command to append the restricted entry to `~/.ssh/authorized_keys`.
-   Wait for **Key added**. If copying fails, select the displayed command
-   and copy it manually before pasting. Alternatively, give the operator
-   just the **Restricted entry** to add. Never install the bare `.pub` file.
-6. Select **Test connection**. Desktop bypasses SSH configuration, uses only
-   the dedicated key with strict host verification and checks the exact
-   grants. If permissions differ, verify the entry with the operator.
-   A successful test confirms your permissions. Choose **Refresh agents**
-   to see which agents exist. To check whether an agent can reply, send
-   it a mention and [verify its reply](quickstart.md#first-reply).
+## Set up two hosts
 
-To continue later, choose **Saved connections → Resume setup**. After a
-successful test, choose **Open** and test again to reconnect. The saved
-result describes the previous test only.
+**Prepare each server.** Use the installed v0.10 release launcher under your
+unprivileged operator login. The source-only installer has no stable release
+binding. Have a working systemd user manager, including linger for unattended
+operation after logout or reboot. Prepare one [dedicated Linux account](service-accounts.md)
+per agent. Same-account agents remain CLI-only.
 
-Once the test passes, skip the alternative setup below and
-[manage agents](#manage-the-same-agent-from-two-clients). Read the
-[privilege and removal notes](#privileges-and-removal) before changing agents.
+Join both hosts and the Desktop to your existing tailnet. The host needs
+kernel networking on `tailscale0`, a Tailscale IPv4 address and
+`/usr/bin/tailscale`. Check `tailscale status` on both ends. Limit tailnet
+access to **TCP 47638** on each host to the intended management devices.
+Check the host firewall too. No public port, port forwarding, Serve, Funnel,
+admin token or changes to Tailscale SSH are needed. Use one operator listener
+per host.
 
-## Alternative using an SSH config entry
+**On each host**, run the following as the operator. Substitute your own
+dedicated account for `buzz-assistant`.
 
-Choose this route if you manage your own restricted key and SSH configuration.
-If you already have both, go directly to step 3.
+```sh
+buzz-server doctor --account buzz-assistant
+buzz-server desktop enable
+buzz-server desktop status
+```
 
-Use one operator login for the host's [dedicated agents](service-accounts.md).
-Prepare an existing account per agent and check it with `doctor --account`.
-Use the standard CLI installation and state paths, or specify the matching
-absolute paths in the forced command. Keep the operator's interactive key
-separate. Do not give Desktop an unrestricted login.
+Enable installs and starts only the operator's `buzz-remote-agents.service`.
+Peers allowed by tailnet policy can request access. No Desktop has permission
+until you approve it. Note the host name and Tailscale ID printed by status.
 
-1. Create a separate SSH key for each Desktop. On the host the operator
-   authorizes its **public** key with one restricted entry in the operator's
-   `authorized_keys`. Here the only permitted ID is `assistant` and its
-   only permitted service account is `buzz-assistant`. Replace the absolute
-   launcher path and public key. Repeat `--grant ID=ACCOUNT` inside the
-   command for additional authorized pairs.
+**Install the plugin.** Use the [matching source revision](https://github.com/j2-ms/buzz-server)
+or extract its **Code → Download ZIP** archive. In Buzz Desktop open
+**Settings → Plugins → Manage plugins → Add a plugin → Browse**. Select
+the [desktop folder](../desktop) containing both files and keep it in place.
+Use **Update** for a previous install and approve the changed process
+permission. Reload alone cannot change permissions. The Desktop needs
+`tailscale` on its executable path. Use a trusted login and trusted plugins.
 
-   ```text
-   restrict,command="/home/operator/.local/bin/buzz-server --json desktop --grant assistant=buzz-assistant" ssh-ed25519 PUBLIC_KEY
-   ```
+**Pair from Desktop.**
 
-   Use ordinary OpenSSH forced commands with no environment overrides,
-   forwarding, PTY or user startup scripts for these keys. Protect the
-   operator's login files and launcher. A grant permits **full lifecycle**
-   including deletion, changing the principal, prompt and relay, and
-   running the harness with the dedicated account's access. Only grant
-   this to operators trusted with that agent and its provider access.
-   Never share the account with another agent. Removing the line denies
-   new sessions. Check outstanding operations separately.
-2. On the Desktop machine, add a new connection to `%USERPROFILE%\.ssh\config`
-   on Windows or `~/.ssh/config` on macOS and Linux. Do not overwrite an
-   existing connection. The name after `Host` is the connection name you
-   will enter in Desktop. Verify the
-   host key fingerprint out of band with the administrator and install
-   the verified host key in the client's known hosts file. Use a protected
-   desktop key accessible to OpenSSH without prompting. Use an alias with
-   no shell hooks, proxy commands, multiplexing or additional identities.
+1. Open **Remote agents → Add host**. On first use the form is already open.
+   Pick a host marked with `tag:buzz-server` or enter its short name, full
+   MagicDNS name or Tailscale IPv4 address and choose **Find host**. Only
+   visible peers qualify. Check the displayed identity. Discovery reads
+   local status without connecting to every peer. Tags are optional hints.
+   [Tagging changes a device's identity](https://tailscale.com/docs/features/tags)
+   and can affect its access. Prefer the name field if your policy doesn't
+   already use server tags.
+2. Choose **Request access**. Copy the displayed `buzz-server desktop approve CODE`
+   command into a trusted operator terminal on that host within five minutes.
+   Match the host, requesting Tailscale device, Desktop ID and single-use code.
+   Stop if any detail differs. Never approve an unsolicited request.
+3. Select existing agents by number. For a new one enter a pair such as
+   `assistant=buzz-assistant`. Separate multiple choices with spaces.
+   Review the final list before confirming. A grant permits **full lifecycle
+   access**, including deletion, changing the principal, relay and prompt,
+   and running the harness with the account's access. Only approve trusted
+   operators. For unattended use after verifying the request, specify the
+   pairs explicitly with repeated `--grant ID=ACCOUNT` and `--yes`.
+4. Only after the terminal confirms **Approved**, choose **Check approval**.
+   A successful probe establishes access. Desktop separately loads authorized
+   inventory. Zero agents can mean the operator granted an unused ID.
+   For cancellation choose **Cancel request**. An unreachable host may keep
+   the request until expiry. If approval raced cancellation, check status
+   and revoke that client. After expiry request a fresh code.
+5. Repeat for the other host. For a second Desktop repeat pairing independently,
+   even under the same tailnet user. On reopening, verified connections
+   reconnect automatically. **Finish pairing** resumes an incomplete setup.
 
-   ```sshconfig
-   Host buzz-lab
-       HostName lab.example.org
-       User operator
-       IdentityFile ~/.ssh/buzz-lab
-       IdentitiesOnly yes
-       StrictHostKeyChecking yes
-   ```
+## Switch hosts and recover
 
-3. [Install the plugin](#install-the-plugin) and choose **Remote agents**.
-   Under **Use an existing SSH connection**, enter
-   `buzz-lab` in **Buzz Server connection** and select **Test connection**.
-   Check the allowed IDs and service accounts under **Access on buzz-lab**.
-   These are permissions, not a list of existing agents. **Change server**
-   clears the current view and returns to setup without revoking access.
-   Open **Access details** under the server name for removal instructions.
-   SSH must authenticate the pinned host and restricted key. Only
-   the literal command `buzz-server-desktop-v1` is accepted. The CLI
-   returns protocol 1, version and permitted bindings. A successful probe
-   does not create a store, inspect units, run sudo or test any reply.
-   A host-key error requires an independent fingerprint check. For access
-   denial check the key and grants. For a missing or incompatible CLI
-   verify the launcher path, plugin and CLI versions.
+Choose a card to switch hosts. The last successful inventory time and count
+belong to that host. Switching closes its editor. A delayed result cannot
+apply to the other host. **Refresh** rechecks access and inventory. Stale
+counts are labeled and editing is unavailable until the host responds.
+**Access details** shows the verified permissions and the revocation command.
 
-## Privileges and removal
+| What you see | Next step |
+| --- | --- |
+| Cannot start Tailscale or disconnected | Check the CLI path and plugin permission. Connect the Desktop to Tailscale and reopen the page. |
+| No matching host | Check `tailscale status` for peer visibility, spelling and policy. Use a full name for duplicates. |
+| Policy denied or unreachable | Check TCP 47638, the host's `buzz-server desktop status` and `systemctl --user status buzz-remote-agents.service`. A timeout alone cannot distinguish a dropped packet from policy blocking. Keep using the healthy host. |
+| Host changed or unverified | Stop. Compare status with the operator. A rename with the same stable node ID can refresh. For a different node or a lost approval, revoke the old client where possible, forget locally and pair again. |
+| Host busy | Another operation may be running. Wait briefly and retry. If pairing stays busy, check pending requests and unused approvals with `buzz-server desktop clients`. |
+| Access denied | Check the Desktop ID and grants. Revoke and pair again for a different device, changed account binding or new permissions. |
+| Update or restart required | Match the plugin and CLI versions. Run `buzz-server desktop restart` after a CLI update. |
+| Privilege or lifecycle failure | Use the local CLI to inspect the result. Finish the operation in the operator terminal, then refresh. |
 
-**Privilege boundary.** The CLI runs unprivileged. The same existing
-noninteractive sudo authorization must cover each fixed effect for any
-mutation. Ordinary terminal-scoped sudo timestamps do not carry over to a
-new SSH session. Where that authority is unavailable, use the operator's
-interactive CLI for those steps. Never weaken local policy, forward a
-password or add a sudo grant for Desktop. Provider setup always uses the
-operator's own terminal. Testing the connection and listing agents work without sudo.
+The service retries after a failure and rebinds when Tailscale returns.
+To recover manually use `buzz-server desktop restart`. Management outages
+leave separate agent services alone. If a change loses its reply, check
+`buzz-server list` and `buzz-server status ID` before retrying. Complete an
+interrupted create or delete locally with the original inputs. A stale
+revision requires a fresh review. Never assume a timeout rolled back a change.
 
-**Remove this computer’s access.** For a generated connection, **Local key
-and removal** shows the key filename, also used as the public key comment.
-**Forget connection** removes only the saved settings. On the server, match the dedicated public
-key with the operator and remove only that line from the operator’s
-`~/.ssh/authorized_keys`. Keep other clients’ keys and your own login intact.
-Check that a new connection from this computer is denied. Existing sessions
-can continue and agents stay running. Removing the local connection name or
-closing Desktop does not revoke the server grant.
+**Privileges.** Pairing, probing and listing need no sudo. The existing
+dedicated-account boundary still applies to changes and target reads.
+A user service cannot use an interactive terminal's sudo timestamp. When
+the fixed tools lack existing noninteractive authorization, perform the
+action from your normal operator terminal. Never forward a password or
+weaken sudo policy for the plugin. Provider sign-in stays in that terminal.
+
+## Revoke or remove access
+
+- Run `buzz-server desktop clients` and match the Desktop ID. Run
+  `buzz-server desktop revoke CLIENT` on that host. Revocation works offline,
+  waits for operations already inside the lifecycle lock and denies the next
+  request. Other clients, agent identities, private state and logins remain.
+- **Forget host** removes this computer's local credential and settings
+  only. Revoke on the host too, especially before replacing or sharing a device.
+- `buzz-server desktop disable` stops and removes only the managed user unit.
+  Do this before uninstalling. It retains approvals for re-enabling. For a clean
+  removal revoke every client as well. No Tailscale configuration is created.
 
 ## Manage the same agent from two clients
 
-- Choose **Refresh agents** to read the current host inventory. Open an
+- Choose **Refresh** on the host card to read the current host inventory. Open an
   agent’s row for its controls and **Agent details** for the public key.
   The service state does not prove the agent can reply. After refresh,
   **Access details** lists the
@@ -175,9 +171,8 @@ closing Desktop does not revoke the server grant.
   Follow [relay admission and first reply](quickstart.md#first-reply).
   Start from Desktop. Close the first Desktop and mention the agent in a
   joined channel on Mobile. Confirm a new threaded reply by this public key.
-  Mobile needs no SSH connection.
-- Use a second restricted key with the same grant. Test and refresh on the
-  second Desktop. Compare the public identity and revision with
+  Mobile needs no management connection.
+- Pair a second Desktop with the same grant. Refresh on the second Desktop. Compare the public identity and revision with
   `buzz-server show assistant`. Use **Edit profile** to read and change
   the display name, description or avatar without supplying a prompt.
   Compare with `buzz-server profile show assistant` at the operator terminal.
@@ -208,30 +203,67 @@ closing Desktop does not revoke the server grant.
   must be stopped and removed. The ID, account and private state remain
   reserved. Confirm absence in `buzz-server list` and no further replies.
 
-The current selection and agent inventory stay in memory. The plugin sends one bounded
-JSON request on SSH stdin for each operation. Only the static marker appears
-in the remote command. The CLI's v1 envelope and exit status carry the result.
-Timeouts and disconnects can leave outcomes uncertain. Refresh and check the
-CLI before retrying. Complete interrupted create or delete with the original
-inputs from an operator terminal.
+## How the connection works
+
+Buzz's [plugin API](https://github.com/block/buzz-app/blob/v1.0.21/docs/plugin-authoring-guide.md)
+requires fixed origins for HTTPS and credential slots. The plugin declares
+only the [process API](https://github.com/block/buzz-app/blob/v1.0.21/src/features/host/service.ts)
+for `tailscale`. It reads `status --json`, resolves the chosen stable node ID
+before every connection and uses [tailscale nc](https://tailscale.com/docs/reference/tailscale-cli#nc)
+with the validated tailnet IPv4 and fixed port. The dynamic host never
+becomes a shell command. The plugin keeps stdin open until the reply arrives.
+A host must be visible in local status even for manual lookup.
+
+The operator service binds both the IPv4 address and the Linux device. It
+checks the actual socket source using `tailscale whois --json IP:PORT`,
+including its assigned address and stable node ID. Localhost, a routed
+subnet, a username, a tag and client-supplied identity headers cannot
+authorize access. Tagged devices use the same per-installation approval.
+Tailscale supplies transport encryption and device authentication. The
+trusted operator terminal verifies the first pairing. Each installation
+generates a separate random 256-bit key for each host and sends it once
+over this connection. The code selects a pending record and cannot authenticate
+management requests. Each new connection uses a fresh challenge and HMAC-SHA256
+proofs for host, request and reply. Grants are checked again under the same
+lock as the operation. Only the bounded v1 Desktop operations are accepted.
+
+The private operator state file `desktop-clients.json` contains keys. Protect
+it like a credential and exclude it from agent moves. The WebView uses
+IndexedDB for non-extractable Web Crypto keys and host pins. This prevents
+ordinary key export through Web Crypto. It cannot protect against a compromised
+login, other code in the same app or copied profiles. Use separate OS logins
+and profiles on shared machines. A lost profile needs new approval.
+Inventory and private drafts are never saved by the plugin.
 
 ## Verification limits
 
-`scripts/acceptance_ssh.py --disposable` uses throwaway SSH identities and a
-loopback sshd to exercise host verification, key rejection, missing CLI and
-the non-mutating probe. It also generates a Desktop key, exercises the setup
-command in a temporary home, checks repeated installation and verifies access
-before and after removal. `tests/test_account_cli.py` uses a synthetic system
-manager and verifies CLI and Desktop lifecycle calls share state. Neither
-proves a Mobile reply or native Desktop deployment.
+[Automated checks](testing.md#desktop-management-and-owner-enrollment)
+exercise the UI, protocol, lifecycle and loopback services with synthetic
+identities. They do not establish installed Windows Desktop or actual
+Tailscale compatibility. The [two-client test](../scripts/acceptance_owner.py)
+uses the pinned Desktop test environment and synthetic authority. It checks
+the signed reply after closing the first page and sends the events directly
+to the Mobile widget test. No production provider or relay is involved.
 
-The disposable [two-client test](../scripts/acceptance_owner.py) mounts the
-plugin in the pinned Desktop test environment. A private test transport
-passes each request to the CLI against a synthetic dedicated manager.
-The fixture runs the pinned bridge with that identity and configuration.
-It delivers the owner mention after the first page closes and passes the
-signed events directly to the [Mobile widget test](../tests/mobile_readback.dart).
-The second page stops the bridge, observes a CLI restart, edits the public
-profile and exercises configuration, prompt and removal controls.
-The service manager, provider, ACP child and relay are synthetic.
-SSH and private systemd lifecycles run as separate checks.
+### Installed Windows acceptance checklist
+
+Use two disposable Ubuntu hosts and two separate Windows Desktop profiles.
+Keep administrative Tailscale SSH enabled throughout. Record OS, Desktop,
+Tailscale and CLI versions, revision and redacted results separately from CI.
+
+1. On both hosts enable the service with pre-existing fixture accounts.
+   Install the **same unmodified plugin** in both profiles. Discover one
+   tagged host and find the other manually. Test cancellation and expiry,
+   then pair, probe, list and compare each grant and empty inventory with the CLI.
+   Restart Desktop and repeat without entering names or recreating credentials.
+2. Before attempting writes, confirm an unpaired peer and a local service
+   account cannot list. Revoke one Desktop and verify only that client loses
+   access. Pair again. Verify a rename and refusal of a same-name replacement.
+3. Use an `assistant` with a different public identity on each host.
+   Check an authorized edit and a denied change. Delay a request and switch
+   hosts mid-edit and during a removal confirmation. Check both CLIs for
+   unintended changes. Test operator-terminal recovery without changing sudo.
+4. Close Desktop, interrupt management networking and restart the test host.
+   Verify service recovery, identity and retained private state. Verify local
+   CLI use during the outage. Revoke, disable, check the management port is
+   closed and check the administrative login still works.

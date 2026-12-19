@@ -118,13 +118,15 @@ class Bindings:
     def expected(self, ident, entry):
         return binding_for(self.store.root, ident, entry)
 
-    def reserve(self, ident, name):
+    def reserve(self, ident, name, *, expected=None):
         self.trusted_layout()
         path = self.path(ident)
         # Retained bindings deliberately reserve deleted IDs too.
         if path.exists() or path.is_symlink() or self.store.directory(ident).exists():
             raise Error("already_exists", "This ID has managed or retained data. Choose another ID.")
         binding = self.expected(ident, account(name))
+        if expected is not None and binding != expected:
+            refused()
         write_json(path, binding.document())
         return binding
 

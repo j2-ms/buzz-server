@@ -5,8 +5,7 @@
   "discovery": { "category": "agents" },
   "host": {
     "processes": [
-      { "id": "ssh", "program": "ssh" },
-      { "id": "ssh-keygen", "program": "ssh-keygen" }
+      { "id": "tailscale", "program": "tailscale" }
     ]
   }
 }

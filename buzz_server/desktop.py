@@ -1,18 +1,14 @@
-"""Fixed SSH command for a restricted key. Only dedicated agent grants apply."""
+"""Bounded Desktop protocol. Transport authentication lives in desktop_wire."""
 import json
-import os
-import re
-import sys
 from types import SimpleNamespace
 
 from . import __version__, account_lifecycle, config
-from .accounts import Bindings, account
+from .accounts import Bindings
 from .errors import Error
-from .storage import Store, agent_id
 
 
 def denied():
-    raise Error("desktop_denied", "Check the restricted SSH key and its operator grants.")
+    raise Error("desktop_denied", "Check Desktop approval and the dedicated accounts granted on this host.")
 
 
 def invalid():
@@ -97,80 +93,69 @@ def definition(data, *, previous="goose"):
     return candidate, prompt
 
 
-def serve(args):
-    if not args.json or os.environ.get("SSH_ORIGINAL_COMMAND") != "buzz-server-desktop-v1":
-        denied()
-    grants = {}
-    for grant in args.grant:
-        ident, _, name = grant.partition("=")
-        if (agent_id(ident) in grants or name in grants.values() or
-                not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name)):
-            denied()
-        grants[ident] = name
-    request = parse(sys.stdin.buffer.read(131073))
+def dispatch(store, grants, request):
+    """Execute one parsed request under the caller's operator store lock."""
     op = request["action"]
     if op == "probe":
-        # No store creation, manager operation, provider access or sudo.
-        return {"protocol": 1, "version": __version__, "grants": grants,
+        # No manager operation, provider access or sudo.
+        return {"protocol": 1, "version": __version__, "grants": {k: v.account for k, v in grants.items()},
                 "owner_lifetime": True, "harnesses": list(config.HARNESS_NAMES), "buzz_response_verified": False}
     ident = request.get("id")
     if op != "list" and (not isinstance(ident, str) or ident not in grants):
         denied()
-    store = Store(args.state_dir)
     bindings = Bindings(store)
-    with store.lock():
-        if op == "create":
-            from .cli import create_dedicated
-            prepared = definition(request["definition"])
-            create = SimpleNamespace(id=ident, account=grants[ident], config=None, json=True)
-            selected = bindings.expected(ident, account(create.account))
-            return create_dedicated(create, bindings, selected, prepared, None)
+    if op == "create":
+        from .cli import create_dedicated
+        prepared = definition(request["definition"])
+        selected = grants[ident]
+        create = SimpleNamespace(id=ident, account=selected.account, config=None, json=True)
+        return create_dedicated(create, bindings, selected, prepared, None)
 
-        agents = []
-        unavailable = {}
-        for name in grants if op == "list" else (ident,):
-            path = bindings.path(name)
-            if op == "list" and not path.exists() and not path.is_symlink():
-                continue
-            bound = bindings.load(name)
-            if bound.account != grants[name]:
-                denied()
-            doc = account_lifecycle.load(bindings, name)
-            if doc["phase"] != "ready" and op == "list":
-                unavailable[name] = doc["phase"]
-                continue
-            if doc["phase"] != "ready" and not (op == "delete" and doc["phase"] in {"deleting", "unit_removed"}):
-                raise Error("account_incomplete", "Finish the interrupted lifecycle from the operator terminal.")
-            lifecycle = account_lifecycle.Lifecycle(store, bound)
-            if op == "list":
-                try:
-                    agents.append(lifecycle.view(doc))
-                except Error as error:
-                    if error.code != "deployment_incomplete":
-                        raise
-                    unavailable[name] = error.code
-                continue
-            if request["identity"] != doc["identity"] or request["revision"] != doc["revision"]:
-                raise Error("desktop_stale", "Agent identity or configuration changed. Refresh before continuing.")
-            if doc.get("profile_change_pending") and op.startswith("profile-"):
-                raise Error("configuration_incomplete", "Recover the interrupted profile edit from the operator terminal.")
-            action, _, subcommand = op.partition("-")
-            command = SimpleNamespace(id=name, operation=action, json=True, config=None,
-                                      deployment_operation=subcommand, owner_operation=subcommand,
-                                      profile_operation=subcommand, profile=request.get("profile"),
-                                      full=request.get("full", False), expires=request.get("expires"),
-                                      owner_tag=request.get("tag"))
-            if action == "prompt":
-                # Prompt switches don't change the configuration revision. A
-                # rollback must still refer to the exact pair seen on refresh.
-                deployment = lifecycle.deployment.report(False)
-                if any(request[key] != deployment[key] for key in ("prompt_revision", "previous_prompt_revision")):
-                    raise Error("desktop_stale", "Prompt selection changed. Refresh before continuing.")
-                if subcommand == "activate":
-                    with lifecycle.deployment.prompt_source(request["prompt"].encode()) as source:
-                        command.file = source
-                        return lifecycle.execute(command, doc)
-            if op == "configure":
-                command.prepared = definition(request["definition"], previous=doc.get("harness", "goose"))
-            return lifecycle.execute(command, doc)
-        return {"agents": agents, "unavailable": unavailable}
+    agents = []
+    unavailable = {}
+    for name in grants if op == "list" else (ident,):
+        path = bindings.path(name)
+        if op == "list" and not path.exists() and not path.is_symlink():
+            continue
+        bound = bindings.load(name)
+        if bound != grants[name]:
+            denied()
+        doc = account_lifecycle.load(bindings, name)
+        if doc["phase"] != "ready" and op == "list":
+            unavailable[name] = doc["phase"]
+            continue
+        if doc["phase"] != "ready" and not (op == "delete" and doc["phase"] in {"deleting", "unit_removed"}):
+            raise Error("account_incomplete", "Finish the interrupted lifecycle from the operator terminal.")
+        lifecycle = account_lifecycle.Lifecycle(store, bound)
+        if op == "list":
+            try:
+                agents.append(lifecycle.view(doc))
+            except Error as error:
+                if error.code != "deployment_incomplete":
+                    raise
+                unavailable[name] = error.code
+            continue
+        if request["identity"] != doc["identity"] or request["revision"] != doc["revision"]:
+            raise Error("desktop_stale", "Agent identity or configuration changed. Refresh before continuing.")
+        if doc.get("profile_change_pending") and op.startswith("profile-"):
+            raise Error("configuration_incomplete", "Recover the interrupted profile edit from the operator terminal.")
+        action, _, subcommand = op.partition("-")
+        command = SimpleNamespace(id=name, operation=action, json=True, config=None,
+                                  deployment_operation=subcommand, owner_operation=subcommand,
+                                  profile_operation=subcommand, profile=request.get("profile"),
+                                  full=request.get("full", False), expires=request.get("expires"),
+                                  owner_tag=request.get("tag"))
+        if action == "prompt":
+            # Prompt switches don't change the configuration revision. A
+            # rollback must still refer to the exact pair seen on refresh.
+            deployment = lifecycle.deployment.report(False)
+            if any(request[key] != deployment[key] for key in ("prompt_revision", "previous_prompt_revision")):
+                raise Error("desktop_stale", "Prompt selection changed. Refresh before continuing.")
+            if subcommand == "activate":
+                with lifecycle.deployment.prompt_source(request["prompt"].encode()) as source:
+                    command.file = source
+                    return lifecycle.execute(command, doc)
+        if op == "configure":
+            command.prepared = definition(request["definition"], previous=doc.get("harness", "goose"))
+        return lifecycle.execute(command, doc)
+    return {"agents": agents, "unavailable": unavailable}

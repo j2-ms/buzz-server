@@ -6,7 +6,6 @@ Install its frozen dependencies with scripts disabled before running this test.
 """
 import argparse
 from hashlib import sha256
-import io
 import json
 import os
 from pathlib import Path
@@ -121,12 +120,10 @@ def desktop_sessions(app_process, root, tools, relay, agent, owner, outsider, ou
         if json.loads(payload) != {"protocol": 1, "action": action, **fields}:
             raise RuntimeError(f"Unexpected Desktop request at step {sequence} ({action})")
         if action == "closed":
-            # Test signal from the first page's unmount, never an SSH action.
+            # Test signal from the first page's unmount, never a management action.
             result = {}
         else:
-            with (patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "buzz-server-desktop-v1"}),
-                  patch("sys.stdin", io.TextIOWrapper(io.BytesIO(payload)))):
-                result = fixture.call("desktop", "--grant", "assistant=fixture")
+            result = fixture.desktop_request(payload)
         write_json(root / f"response-{sequence}", result)
         return result
 
@@ -193,6 +190,7 @@ def desktop_sessions(app_process, root, tools, relay, agent, owner, outsider, ou
         require(send("list")["agents"][0]["configuration"]["owner_grant"]["scope"] == "profile")
         print("PASS Desktop installed profile-only, full, then profile-only on the same identity", flush=True)
         fixture.call("start", "assistant")
+        send("probe")
         send("list")
         profile = send("profile-show", **ref)["profile"]
         fixture.assertEqual(profile, definition["profile"])
@@ -252,93 +250,118 @@ it.each(BUZZ_SERVER_CASES)("Buzz Server $stage", async ({ profile, manager, link
 DESKTOP_TEST = """
 import * as React from "react";
 import * as ipc from "node:fs";
-it("prepares a restricted key, resumes setup and tests only the saved key", async () => {
+function mountRemote(remote, host = {}) {
+  let page;
+  registerPage({ react: React, host, pages: { register(p) { page = p; } } }, remote);
+  return render(React.createElement(page.component));
+}
+
+it("finds an untagged host, waits for explicit approval across restarts and forgets only locally", async () => {
   const user = userEvent.setup();
   const click = async name => user.click(await screen.findByRole("button", { name }));
-  const enter = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-  const blob = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43);
-  const calls = [];
-  let key, page;
-  const host = { writeClipboardText: vi.fn(), async spawn(id, { args, onStdout, onStderr }) {
-    calls.push(id);
-    if (id === "ssh-keygen") {
-      if (args.includes("-y")) onStdout("ssh-ed25519 " + blob + " " + key);
-      else key = args.at(-1);
-    } else {
-      expect(args).toContain("-oIdentityFile=~/.ssh/" + key);
-      if (calls.filter(call => call === "ssh").length === 1) {
-        onStderr("Permission denied");
-        return { async end() {}, exited: Promise.resolve(255) };
-      }
-      onStdout(JSON.stringify({ schema_version: 1, operation: "desktop", ok: true,
-        data: { protocol: 1, version: "fixture", grants: { assistant: "buzz-assistant" }, buzz_response_verified: false } }));
-    }
-    return { async end() {}, exited: Promise.resolve(0) };
-  }};
-  apply({ react: React, host, pages: { register(p) { page = p; } } });
-  const first = render(React.createElement(page.component));
-  await click("Set up SSH key");
-  await click("Cancel");
-  expect(calls).toEqual([]);
-  await click("Set up SSH key");
-  enter("Server address", "lab.example.org");
-  enter("Operator login", "operator");
-  enter("Agent ID", "assistant");
-  enter("Service account", "buzz-assistant");
-  const pane = screen.getByRole("main");
-  pane.scrollTop = 278;
-  await click("Generate key");
-  expect(pane.scrollTop).toBe(0);
-  expect(screen.getByRole("heading", { name: "Authorize access to operator@lab.example.org" })).toHaveFocus();
-  expect(screen.getByText(/Verify any new host fingerprint/)).toBeVisible();
-  expect(screen.getByText("/home/operator/.local/bin/buzz-server")).toBeVisible();
-  expect(screen.getByText("assistant → buzz-assistant")).toBeVisible();
-  expect(screen.queryByLabelText("Setup command")).toBeNull();
-  const copyStatus = name => within(screen.getByRole("button", { name }).parentElement).getByRole("status");
-  await click("Copy login command");
-  expect(copyStatus("Copy login command")).toHaveTextContent("Login command copied.");
-  await click("Show full command");
-  const script = screen.getByLabelText("Setup command");
-  expect(script.tagName).toBe("PRE");
-  expect(script).toHaveStyle({ whiteSpace: "pre-wrap" });
-  await click("Hide full command");
-  host.writeClipboardText.mockRejectedValueOnce(new Error("synthetic clipboard failure"));
-  await click("Copy setup command");
-  expect(copyStatus("Copy setup command")).toHaveTextContent("Copy failed.");
-  expect(copyStatus("Copy login command")).toBeEmptyDOMElement();
-  expect(screen.getByLabelText("Setup command")).toBeVisible();
-  await click("Copy setup command");
-  expect(copyStatus("Copy setup command")).toHaveTextContent("Setup command copied.");
-  expect(host.writeClipboardText.mock.calls.at(-1)[0]).toBe(script.textContent);
-  expect(script.textContent).toContain('restrict,command="/home/operator/.local/bin/buzz-server --json desktop --grant assistant=buzz-assistant"');
-  expect(calls).toEqual(["ssh-keygen", "ssh-keygen"]);
+  const peer = { name: "studio.test", id: "server" };
+  const pending = { ...peer, client: "1234", code: "abcd1234abcd", desktop: "portable.test", desktopId: "deskNode",
+    expires: Math.floor(Date.now() / 1000) + 300 };
+  const remote = {
+    discover: async () => [],
+    savedHosts: async () => [],
+    resolvePeer: async (_, name) => { expect(name).toBe("studio"); return peer; },
+    requestAccess: async (_, found) => { expect(found).toBe(peer); return pending; },
+    exchange: vi.fn(async (_, connection, action) => {
+      expect(connection).toEqual(pending);
+      return action === "probe" ? { ...peer, grants: {} } : { agents: [], unavailable: {} };
+    }),
+    forgetHost: vi.fn(),
+  };
+  const host = { writeClipboardText: vi.fn() };
+  const first = mountRemote(remote, host);
+  await user.type(await screen.findByLabelText("Tailscale name or IPv4 address"), "studio");
+  await click("Find host");
+  expect(screen.getByText(/Unverified/)).toBeVisible();
+  await click("Request access");
+  expect(await screen.findByText("Approve this Desktop on studio.test")).toHaveFocus();
+  expect(screen.getByText(pending.desktop)).toBeVisible();
+  expect(screen.getByText(/deskNode/)).toBeVisible();
+  expect(screen.getByText(pending.code)).toBeVisible();
+  await click("Copy approval command");
+  expect(host.writeClipboardText).toHaveBeenCalledWith("buzz-server desktop approve " + pending.code);
+  expect(remote.exchange).not.toHaveBeenCalled();
   first.unmount();
-  const second = render(React.createElement(page.component));
-  expect(screen.getByText("Not yet tested")).toBeVisible();
-  await click("Resume setup");
-  expect(screen.getByText(/Verify any new host fingerprint/)).toBeVisible();
-  await click("Test connection");
-  await screen.findByText(/SSH access denied/, { selector: "div[aria-hidden=true]" });
-  await click("Back");
-  expect(screen.getByText("Last test failed")).toBeVisible();
-  await click("Resume setup");
-  await click("Test connection");
-  expect(await screen.findByText("Access on operator@lab.example.org")).toBeVisible();
-  await click("Change server");
-  second.unmount();
-  host.writeClipboardText = undefined;
-  const third = render(React.createElement(page.component));
-  expect(screen.getByText("Last test passed")).toBeVisible();
-  await click("Open");
-  expect(screen.getByText("Setup instructions").closest("details").open).toBe(false);
-  await user.click(screen.getByText("Setup instructions"));
-  expect(screen.getByLabelText("Setup command")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Copy setup command" })).toBeNull();
-  await user.click(screen.getByText("Local key and removal"));
-  await click("Forget connection");
-  expect(screen.queryByText("Saved connections")).toBeNull();
-  expect(calls).toEqual(["ssh-keygen", "ssh-keygen", "ssh", "ssh"]);
-  third.unmount();
+
+  const next = mountRemote({ ...remote, savedHosts: async () => [pending] });
+  await screen.findByText(pending.code);
+  expect(remote.exchange).not.toHaveBeenCalled();
+  await click("Check approval");
+  await screen.findByText(/No existing agents/);
+  expect(remote.exchange.mock.calls.map(call => call[2])).toEqual(["probe", "list"]);
+  await user.click(screen.getByText("Access details"));
+  expect(screen.getByText("buzz-server desktop revoke " + pending.client)).toBeVisible();
+  await click("Forget host");
+  await click("Confirm");
+  expect(remote.forgetHost).toHaveBeenCalledWith(pending);
+  expect(remote.exchange).toHaveBeenCalledTimes(2);
+  next.unmount();
+});
+
+it("allows cancellation after expiry and hides inventory outside the verified grant", async () => {
+  const user = userEvent.setup();
+  const expired = { name: "east", id: "a", client: "x", code: "abcd1234abcd", expires: 1 };
+  const saved = { name: "west", id: "b", client: "y" };
+  const remote = {
+    savedHosts: async () => [expired, saved],
+    cancelAccess: vi.fn(),
+    exchange: vi.fn(async (_, connection, action) => action === "probe" ? { grants: { allowed: "fixture" } } :
+      { agents: [{ id: "unknown", service_account: { name: "fixture" } }], unavailable: {} }),
+  };
+  const first = mountRemote(remote);
+  expect(await screen.findByText("Approval window ended")).toBeVisible();
+  expect(screen.queryByText(/desktop approve/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Cancel request" }));
+  expect(remote.cancelAccess).toHaveBeenCalledWith({}, expired);
+  expect(await screen.findByRole("button", { name: "Retry west" })).toBeEnabled();
+  expect(screen.queryByText("unknown")).toBeNull();
+  expect(remote.exchange.mock.calls.every(call => call[1].id === saved.id)).toBe(true);
+  first.unmount();
+});
+
+it("isolates edits and deletion across hosts with the same agent ID during delays and disconnects", async () => {
+  const user = userEvent.setup();
+  const click = async name => user.click(await screen.findByRole("button", { name }));
+  const east = { name: "east", id: "a", client: "x" };
+  const west = { name: "west", id: "b", client: "y" };
+  const agent = { id: "assistant", revision: 1, desired: "stopped", service_state: "inactive",
+    service_account: { name: "fixture" }, deployment: {}, diagnostics: {},
+    configuration: { harness: "goose", prompt_source: "agent_configuration" } };
+  let release, offline = false;
+  const send = vi.fn(async (_, connection, action) => {
+    if (offline && connection.id === east.id) throw Object.assign(Error("Network lost"), { code: "desktop_unreachable" });
+    if (action === "probe") return { name: connection.name, grants: { assistant: "fixture" } };
+    if (action === "list") return { agents: [{ ...agent, identity: "key-" + connection.name }], unavailable: {} };
+    if (action === "profile-show") return new Promise(done => { release = done; });
+    throw Error("Unexpected mutation");
+  });
+  const first = mountRemote({ savedHosts: async () => [east, west], exchange: send });
+  await user.click(await screen.findByText("assistant"));
+  await click("Edit profile");
+  await click("west");
+  await user.click(await screen.findByText("assistant"));
+  await click("Remove assistant");
+  expect(screen.getByText(/Stop and remove assistant from west/)).toBeVisible();
+  release({ profile: { name: "East draft" } });
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Refresh east" })).toBeEnabled());
+  expect(screen.queryByDisplayValue("East draft")).toBeNull();
+  await click("east");
+  expect(screen.queryByText(/Stop and remove/)).toBeNull();
+  expect(screen.queryByDisplayValue("East draft")).toBeNull();
+  offline = true;
+  await click("Refresh east");
+  expect(await screen.findByText(/Last seen · 1 agent/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Retry east" })).toBeEnabled();
+  await click("west");
+  expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  expect(screen.getByText("key-west")).toBeTruthy();
+  expect(send.mock.calls.every(call => ["list", "probe", "profile-show"].includes(call[2]))).toBe(true);
+  first.unmount();
 });
 
 it("two independent Desktop pages manage the same host agent", async () => {
@@ -359,60 +382,28 @@ it("two independent Desktop pages manage the same host agent", async () => {
     expect(signal.aborted).toBe(false);
     return full;
   });
-  const host = { prepareRemoteAgentAuthorization: sign, async spawn(id, options) {
-    expect(id).toBe("ssh");
-    expect(options.args).not.toContain("SYNTHETIC-PRIVATE");
-    let finish;
-    return {
-      exited: new Promise(resolve => { finish = resolve; }),
-      async end(payload) {
-        try {
-          if (refuseFirstCreate && JSON.parse(payload).action === "create") {
-            refuseFirstCreate = false;
-            options.onStderr("Permission denied (publickey).");
-            finish(255);
-            return;
-          }
-          const data = await exchangeFixture(payload);
-          options.onStdout(JSON.stringify({ schema_version: 1, operation: "desktop", ok: true, data }));
-          finish(0);
-        } catch (error) {
-          finish(1);
-          throw error;
-        }
-      },
-      async kill() {},
-    };
-  }};
+  const host = { prepareRemoteAgentAuthorization: sign };
+  const remote = {
+    savedHosts: async () => [{ name: "fixture", id: "server", client: "1234" }],
+    async exchange(_, connection, action, fields) {
+      if (refuseFirstCreate && action === "create") {
+        refuseFirstCreate = false;
+        throw Error("Host action failed. Check existing sudo authorization in an operator terminal.");
+      }
+      return exchangeFixture(JSON.stringify({ protocol: 1, action, ...fields }));
+    },
+  };
   const user = userEvent.setup();
   const click = async name => user.click(await screen.findByRole("button", { name }));
   const findFeedback = (text, timeout = 1000) =>
     screen.findByText(text, { selector: "div[aria-hidden=true]" }, { timeout });
   const enter = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
   async function open() {
-    let page;
-    apply({ react: React, host, pages: { register(p) { page = p; } } });
-    const mounted = render(React.createElement(page.component));
-    expect(screen.getByRole("button", { name: "Set up SSH key" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Manual setup guide" }).href).toMatch(/desktop.md#alternative-using-an-ssh-config-entry$/);
-    const connection = screen.getByLabelText("Buzz Server connection");
-    expect(connection.placeholder).toBe("e.g. buzz-lab");
-    enter("Buzz Server connection", "user@host");
-    await click("Test connection");
-    await findFeedback(/not user@host/);
-    enter("Buzz Server connection", "fixture");
-    expect(screen.getByText(/if the entry starts with Host buzz-lab/i)).toBeTruthy();
-    await click("Test connection");
-    await findFeedback(/Connected to Buzz Server/, 25000);
-    await screen.findByText(/Access on fixture/, {}, { timeout: 20000 });
-    expect(screen.getByText("assistant · service account: fixture")).toBeTruthy();
-    expect(screen.queryByLabelText("Buzz Server connection")).toBeNull();
-    expect(screen.getByRole("button", { name: "Change server" })).toBeVisible();
+    const mounted = mountRemote(remote, host);
+    await screen.findByText("Agents on fixture", {}, { timeout: 25000 });
     await user.click(screen.getByText("Access details"));
-    expect(screen.getByText(/How to remove this computer’s access/)).toBeVisible();
+    expect(screen.getByText("assistant · service account: fixture")).toBeVisible();
     await user.click(screen.getByText("Access details"));
-    await click("Refresh agents");
-    await screen.findByText("Agent list refreshed.", {}, { timeout: 20000 });
     return mounted;
   }
   function fill(name) {
@@ -431,9 +422,9 @@ it("two independent Desktop pages manage the same host agent", async () => {
   const live = screen.getByRole("status");
   const form = screen.getByRole("button", { name: "Create stopped agent" }).closest("form");
   await click("Create stopped agent");
-  expect(await within(form).findByText(/SSH access denied/)).toBeVisible();
+  expect(await within(form).findByText(/Check existing sudo authorization/)).toBeVisible();
   expect(screen.getByRole("status")).toBe(live);
-  expect(live).toHaveTextContent(/SSH access denied/);
+  expect(live).toHaveTextContent(/Check existing sudo authorization/);
   expect(screen.getByLabelText("Display name")).toHaveValue("First");
   await click("Create stopped agent");
   expect(await findFeedback(/Created and stopped/)).toBeVisible();
@@ -474,6 +465,7 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await screen.findByText(/Full ownership · permanent/, {}, { timeout: 20000 });
   expect(sign).toHaveBeenCalledTimes(1);
   await click("Start");
+  await click("Confirm");
   await findFeedback(/Host confirmed start/, 20000);
   expect(screen.getByRole("status")).toBe(live);
   expect(live).toHaveTextContent(/Host confirmed start/);
@@ -486,12 +478,13 @@ it("two independent Desktop pages manage the same host agent", async () => {
   expect(screen.getByText(key)).toBeVisible();
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Stop");
+  await click("Confirm");
   await findFeedback(/Host confirmed stop/, 10000);
   await selectProfile();
   await screen.findByText(/Permanent grant · no expiry/);
   await installProfile();
   expect(sign).toHaveBeenCalledTimes(1);
-  await click("Refresh agents");
+  await click("Refresh fixture");
   await screen.findByText("Agent list refreshed.", {}, { timeout: 20000 });
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   await click("Edit profile");
@@ -521,6 +514,7 @@ it("two independent Desktop pages manage the same host agent", async () => {
   await click("Confirm");
   await findFeedback(/Host confirmed prompt-clear/);
   await click("Stop");
+  await click("Confirm");
   await findFeedback(/Host confirmed stop/, 10000);
   await click("Remove assistant");
   expect(screen.getByText(/Stop and remove assistant from fixture/)).toBeVisible();

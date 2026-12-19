@@ -45,9 +45,8 @@ def parser():
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
     from . import move
     move.add_commands(commands, Parser)
-    desktop = commands.add_parser("desktop", help="Serve one restricted SSH request on stdin with --json")
-    desktop.add_argument("--grant", action="append", required=True, metavar="ID=ACCOUNT",
-                         help="Allow management of this dedicated binding (repeatable)")
+    from . import desktop_access
+    desktop_access.register(commands, Parser)
     commands.add_parser("version", help="Show the embedded version offline")
     sub = commands.add_parser("install", help="Install this verified release artifact in a private prefix")
     sub.add_argument("--prefix", required=True)
@@ -179,16 +178,16 @@ def create_dedicated(args, bindings, selected, dedicated_guided, expected_identi
     path = bindings.path(args.id)
     if path.exists() or path.is_symlink():
         bound = bindings.load(args.id)
-        if bound.account != args.account:
+        if bound != selected:
             raise Error("account_binding", "This ID is bound to a different account; no action was authorized.")
     else:
-        bound = bindings.reserve(args.id, args.account)
+        bound = bindings.reserve(args.id, args.account, expected=selected)
     record = account_lifecycle.manifest_path(bindings, args.id)
     if record.exists() or record.is_symlink():
         doc = account_lifecycle.load(bindings, args.id)
         if doc["phase"] != "creating":
             raise Error("already_exists", "This ID has managed or retained data. Use configure or choose another ID.")
-        # A restore cannot be resumed by an ordinary create (including SSH).
+        # A restore cannot be resumed by an ordinary create (including Desktop).
         # Older incomplete records without an attempt ID need explicit proof
         # of intent whenever the public identity is already known.
         if doc["identity"] is not None and expected_identity != doc["identity"] and (
@@ -223,8 +222,8 @@ def execute(args):
         from . import move
         return move.execute(args)
     if args.operation == "desktop":
-        from .desktop import serve
-        return serve(args)
+        from . import desktop_access
+        return desktop_access.execute(args)
     if args.operation == "account-plan":
         plan = account_plan(args.account)
         if args.id:
@@ -528,6 +527,9 @@ def account_plan(name):
 
 
 def render(operation, data):
+    if operation == "desktop":
+        from .desktop_access import render
+        return render(data)
     if operation == "profile" and "profile" in data:
         # Escape untrusted terminal input, including embedded newlines.
         return json.dumps(data["profile"], sort_keys=True, indent=2)
@@ -648,7 +650,7 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if operation != "move" and (operation != "doctor" or not args.account):
+        if operation not in ("move", "desktop") and (operation != "doctor" or not args.account):
             release.before_command(prefix, operation, structured,
                                    sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(),
                                    args.state_dir, args.unit_dir, argv)
@@ -657,6 +659,12 @@ def main(argv=None):
             if prefix and ordinary:
                 m = release.manifest(prefix)
                 release.binding(m, args.state_dir, args.unit_dir)
+            daemon = operation == "desktop" and args.desktop_operation == "serve"
+            if not daemon:
+                data = execute(args)
+        # A long-lived listener must not hold the installation lock across
+        # upgrades. Each authenticated request takes a fresh release guard.
+        if daemon:
             data = execute(args)
         if structured:
             print(json.dumps({"schema_version": 1, "operation": operation, "ok": True, "data": data}, sort_keys=True))

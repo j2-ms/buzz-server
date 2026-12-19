@@ -8,8 +8,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -69,14 +71,72 @@ class Acceptance:
         self.systemctl("--force", "exit")
         manager.wait(timeout=15)
 
-    def run(self, *args, ok=True, env=None):
-        p = subprocess.run([str(self.binary), "--json", *args], env=env or self.env, capture_output=True, text=True, timeout=45)
+    def run(self, *args, ok=True, env=None, binary=None):
+        p = subprocess.run([str(binary or self.binary), "--json", *args], env=env or self.env, capture_output=True, text=True, timeout=45)
         if (p.returncode == 0) != ok:
             raise AssertionError(f"CLI expectation failed: {' '.join(args[:2])}: exit={p.returncode}; {p.stderr}")
         result = json.loads(p.stdout if ok else p.stderr)
         self.transcript.append({"command": list(args), "exit": p.returncode, "response": result})
         print(f"PASS {' '.join(args[:2])} exit={p.returncode}", flush=True)
         return result["data"] if ok else result["error"]
+
+    def remote(self, *args, ok=True):
+        return self.run(*args, binary=self.root / "remote/bin/buzz-server",
+                        env=dict(self.env, XDG_DATA_HOME=str(self.root / "remote-data")), ok=ok)
+
+    def desktop_trial(self):
+        """Exercise the real unit + launcher against synthetic Tailscale in a separate test release."""
+        sys.path.insert(0, str(SOURCE))
+        from buzz_server.release import build
+        source = self.root / "remote-source"
+        shutil.copytree(SOURCE / "buzz_server", source / "buzz_server", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copyfile(SOURCE / "entry.py", source / "entry.py")
+        archive = self.root / "remote.pyz"
+        port = self.root / "fixture/desktop-port"
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+            client.settimeout(5)
+            client.bind(("127.0.0.1", 0))
+            # Modify only the disposable copy. Real device binding on lo, no
+            # Tailscale CLI. Treat just this reserved socket as the test peer.
+            with (source / "buzz_server/desktop_service.py").open("a") as module:
+                module.write(f"""
+DEVICE = b"lo\\0"
+PORT = 0
+_listen = listener
+_peer = peer
+
+def local():
+    return dict(id="nFixture", name="host.test", ip="127.0.0.1")
+
+def listener(host):
+    sock = _listen(host)
+    if "NOTIFY_SOCKET" in os.environ:
+        Path({str(port)!r}).write_text(str(sock.getsockname()[1]))
+    return sock
+
+def peer(address, host):
+    if address == {client.getsockname()!r}:
+        return dict(id="nPeer", name="fixture.test", ip=address[0])
+    return _peer(address, host)
+""")
+            build(source, archive, "1.0.0")
+            subprocess.run([sys.executable, "-I", str(archive), "install", "--skip-dependencies",
+                            "--prefix", str(self.root / "remote")],
+                           env=dict(self.env, XDG_DATA_HOME=str(self.root / "remote-data")), check=True, timeout=15)
+            assert self.remote("desktop", "enable")["active"]
+            endpoint = ("127.0.0.1", int(port.read_text()))
+            with socket.create_connection(endpoint, timeout=5) as other, other.makefile("rb") as stream:
+                assert json.loads(stream.readline(1024)) == {"error": "desktop_denied"}
+            client.connect(endpoint)
+            hello = dict(v=1, host="nFixture", client="01" * 8, nonce=secrets.token_hex(16), key=secrets.token_hex(32))
+            client.sendall(json.dumps(hello).encode() + b"\n")
+            with client.makefile("rb") as stream:
+                assert set(json.loads(stream.readline(1024))) == {"code", "expires"}
+        assert self.remote("uninstall", ok=False)["code"] == "desktop_installed"
+        assert self.remote("desktop", "restart")["active"]
+        assert self.remote("desktop", "status")["clients"][0]["client"] == hello["client"]
+        self.remote("desktop", "revoke", hello["client"])
+        print("PASS Desktop service, local denial, pending pairing, restart and revocation on loopback", flush=True)
 
     def config(self, port):
         fixture = self.root / "fixture"
@@ -194,12 +254,25 @@ class Acceptance:
         check_profile("Reconfigured")
         self.run("logs", "disposable")
         # A running service comes back after an actual private-manager restart.
+        if self.releases:
+            before = self.systemctl("show", unit.name, "--property=MainPID", "--value").stdout
+            self.desktop_trial()
+            assert self.systemctl("show", unit.name, "--property=MainPID", "--value").stdout == before
+            self.systemctl("stop", "buzz-remote-agents.service")
         self.systemctl("stop", "buzz-server-disposable.service")
         self.exit_manager(manager)
         manager = self.manager()
         wait_until(lambda: self.systemctl("show", "--property=Version", "--value", check=False).returncode == 0, (manager, dbus))
         wait_until(lambda: self.run_quiet_status()["runtime_started"], (manager,))
         assert self.run("status", "disposable")["identity"] == identity
+        if self.releases:
+            wait_until(lambda: self.systemctl("is-active", "buzz-remote-agents.service", check=False).returncode == 0,
+                       (manager,))
+            assert self.remote("desktop", "status")["clients"] == []
+            self.remote("desktop", "disable")
+            assert not (units / "buzz-remote-agents.service").exists()
+            assert self.run("status", "disposable")["runtime_started"]
+            print("PASS Desktop service recovered with private user manager and disabled independently", flush=True)
         self.run("stop", "disposable")
         c["profile"]["about"] = "Edited while intentionally stopped"
         path.write_text(json.dumps(c))
@@ -296,7 +369,8 @@ class Acceptance:
         managers = [p for p in self.processes if isinstance(p.args, list) and p.args[0] == "/usr/lib/systemd/systemd" and p.poll() is None]
         if managers:
             try:
-                self.systemctl("stop", "buzz-server-disposable.service", "buzz-server-corrupt.service", check=False)
+                self.systemctl("stop", "buzz-server-disposable.service", "buzz-server-corrupt.service",
+                               "buzz-remote-agents.service", check=False)
             except (OSError, subprocess.SubprocessError):
                 pass
         for p in reversed(self.processes):
