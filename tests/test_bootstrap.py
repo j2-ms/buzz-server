@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import zipfile
 from unittest.mock import patch
 
 from buzz_server import release
@@ -49,6 +50,27 @@ class BootstrapTests(unittest.TestCase):
 
     def test_contract_matches_updater(self):
         self.assertEqual(bootstrap.candidate(self.metadata), release.candidate(self.metadata, '0.0.0'))
+        # Historical stable releases also contain an unrelated plugin archive.
+        mixed = dict(self.metadata, assets=[dict(name='buzz-server-desktop.zip'), *self.metadata['assets']])
+        self.assertEqual(bootstrap.candidate(mixed)['id'], 42)
+        self.assertEqual(release.candidate(mixed, '0.9.1')['id'], 42)
+        plugin = dict(self.metadata, tag_name='desktop-v1.0.0')
+        with self.assertRaises(bootstrap.Refused):
+            bootstrap.candidate(plugin)
+        with self.assertRaises(release.Error):
+            release.candidate(plugin, '0.0.0')
+
+    def test_cli_artifact_has_no_remote_management_entry_point(self):
+        with zipfile.ZipFile(self.artifact) as archive:
+            self.assertFalse(any(name.startswith('buzz_server/desktop') for name in archive.namelist()))
+        state = self.base / 'state'
+        for command in (['serve'], ['--grant', 'assistant=fixture']):
+            p = subprocess.run(['/usr/bin/python3', '-I', str(self.artifact), '--json', '--state-dir', str(state),
+                                'desktop', *command], input=b'', capture_output=True, timeout=5)
+            self.assertEqual(p.returncode, 1)
+            self.assertEqual(p.stdout, b'')
+            self.assertEqual(json.loads(p.stderr)['error']['code'], 'usage')
+            self.assertFalse(state.exists())
 
     def test_invalid_metadata_fails_closed(self):
         for key, value in [('tag_name', 'v1.0.0-rc1'), ('tag_name', 'v01.0.0'),

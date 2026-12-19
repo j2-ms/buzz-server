@@ -2,29 +2,51 @@
 
 Run the unit tests as described in [Contributing](../CONTRIBUTING.md#develop-and-verify).
 
-## Desktop management and owner enrollment
+## Retirement and operator trials
 
-Use the [Desktop test procedure](desktop.md#verification-limits) on a disposable
-Ubuntu runner. Run the standalone Node transport tests with
-`timeout 30s node --test tests/desktop.test.mjs` (Node 22+). Then run
-`timeout 90s /usr/bin/python3 -IB scripts/acceptance_desktop.py --disposable`.
-It runs the plugin against two loopback servers with isolated synthetic
-dedicated accounts and the same agent ID. Two storage fixtures use the same
-device identity. Tests cover cancellation, approval, probe, denied creation,
-CLI inventory parity, authorized edits, stale deletion and per-client revocation.
-The Tailscale CLI and IndexedDB are simulated. No real peers are queried.
-The release lifecycle trial also starts a user service from a disposable
-test archive with loopback in place of Tailscale. It checks local rejection,
-manager restart, removal and agent independence.
-The [owner display trial](enrollment.md) additionally uses the upstream
-Desktop test environment. Its two-client test compares plugin requests with
-a synthetic operator CLI transcript across two independent React mounts.
-It supplies a synthetic proof through the native signer interface, verifies
-explicit consent, switches profile-only to full and back on one identity,
-and tests the signed reply with the full grant installed. The real Desktop
-key store and a production relay are outside this trial.
-The CLI, pinned upstream profile verifier and Tailscale process adapter are exercised
-separately. This does not establish an end-to-end Mobile conversation.
+Before release use disposable Ubuntu hosts with synthetic data, a loopback
+relay and deterministic harness. Record CLI revision, OS, boot IDs and
+redacted results separately for each case. Use existing fixture accounts
+and ordinary operator sudo. Do not add privilege grants.
+
+1. Install the candidate on a fresh host. Check version, help, dedicated
+   preflight and creation. Confirm neither the SSH forced command nor
+   `desktop serve` is accepted and no management unit or listener exists.
+2. On a v0.9.x fixture with independent administrative SSH and a restricted
+   plugin key, follow the [migration guide](desktop.md) before installing
+   the candidate. Prove that only the plugin key loses access.
+3. On an isolated source-build fixture with the old service enabled, revoke
+   approved and pending clients and disable the service with the old CLI.
+   Test the [already upgraded recovery](desktop.md#already-upgraded) on a
+   separate copy. Confirm no approvals, active service or listening socket
+   remain. Never bring two copies of an agent online together.
+4. For each upgrade compare agent inventory, identity, signed grant,
+   active prompt, a private sentinel file and independent login before and
+   after. Reboot each disposable host, confirm the boot ID changed and
+   repeat the service, port, SSH and state checks. Verify the enabled agent
+   replies on loopback and an intentionally stopped agent stays inactive.
+
+For the **uncoached operator trial**, give an operator a dedicated test
+agent and the [published instructions](service-accounts.md#change-and-verify-an-agents-charter).
+Ask them to change its charter, identify the active prompt, verify the
+running result, upgrade its worker and remove it. Include a missing or
+expired sudo authorization and check whether the recovery message helps.
+Record failures, requests for help and any interventions separately from
+automated results. Never record private prompts or credentials.
+
+The automated release lifecycle test checks a fresh install, upgrade,
+private user-manager restart, absence of the management unit, an unrelated
+SSH file and retained private state. This does not exercise either legacy
+transport, an OS reboot or the human trial.
+
+## Owner enrollment and signed replies
+
+The [owner display trial](enrollment.md#verification-limits) uses the pinned
+upstream Desktop test environment. The native signer is synthetic. It checks
+explicit consent, exports the displayed proof and uses the CLI to switch
+profile-only to full and back on a single dedicated identity. A loopback
+worker with the imported full grant produces signed events for the Mobile
+test. No real owner key store, provider or production relay is involved.
 
 For source and release systemd acceptance, `scripts/acceptance.py --tools DIR`
 can copy the pinned Buzz pair into a temporary private tool directory after

@@ -2,6 +2,11 @@
 
 Agent host management for [Buzz](https://github.com/block/buzz). Run agents on a Linux host without Buzz Desktop. Bring a Buzz relay and a model supported by [Goose](https://github.com/aaif-goose/goose).
 
+**Before upgrading from v0.9.x or a source build with Remote agents,**
+[revoke the plugin's SSH keys or revoke clients and disable the old service](docs/desktop.md).
+Do this on every affected host before accepting an update. The new CLI
+has no `desktop` commands or management listener.
+
 ## Run an agent from your operator login
 
 Choose how to run the agent. In both cases, install and run the CLI from your
@@ -61,21 +66,15 @@ See the [release guide](docs/releases.md) for installer verification, automation
 and recovery, and [Contributing](CONTRIBUTING.md) and [Vision](VISION.md) for
 development and future scope.
 
-## Desktop and signed ownership
+## Manage agents on the host
 
-Manage dedicated agents on several Linux hosts from **Remote agents** in
-Buzz Desktop. On each host on your tailnet, run `buzz-server desktop enable`
-as the operator. [Add the hosts and approve each Desktop](docs/desktop.md)
-once. Switch hosts in the plugin, even when another host is offline.
-The standalone CLI needs neither Tailscale nor Desktop.
+Use your ordinary operator terminal for [charter changes, worker upgrades
+and retirement](docs/service-accounts.md#change-and-verify-an-agents-charter).
+Buzz Desktop and Mobile can still address agents through Buzz.
 
-**Upgrading from 0.9?** v0.10 removes SSH management. [Revoke old Desktop keys](docs/desktop.md#before-upgrading-from-09)
-before upgrading. Administrative SSH stays under your control.
-
-Desktop can sign for **full ownership**,
-which lets the agent direct your Buzz coding agents. For a narrower
-**profile-only** grant, use the offline signer. Read the
-[owner enrollment guide](docs/enrollment.md) before signing either grant.
+Optional [owner enrollment](docs/enrollment.md) is separate from host access.
+You can import a full ownership proof from a compatible Buzz Desktop or sign
+a profile-only grant offline. Review the authority each grants before signing.
 See the [platform and runtime decisions](docs/qualification.md)
 for current managed support.
 

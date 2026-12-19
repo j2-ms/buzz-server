@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import stat
 import tempfile
-import time
 from typing import NoReturn
 
 from .errors import Error
@@ -89,21 +88,10 @@ class Store:
         self.agents = private_dir(self.root / "agents")
 
     @contextlib.contextmanager
-    def lock(self, *, wait=None):
+    def lock(self):
         fd = os.open(self.root / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
-            if wait is None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            else:
-                deadline = time.monotonic() + wait
-                while True:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if time.monotonic() >= deadline:
-                            raise Error("state_busy", "Another operation is in progress. Retry shortly.") from None
-                        time.sleep(0.05)
+            fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
             os.close(fd)

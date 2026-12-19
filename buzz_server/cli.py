@@ -45,8 +45,6 @@ def parser():
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
     from . import move
     move.add_commands(commands, Parser)
-    from . import desktop_access
-    desktop_access.register(commands, Parser)
     commands.add_parser("version", help="Show the embedded version offline")
     sub = commands.add_parser("install", help="Install this verified release artifact in a private prefix")
     sub.add_argument("--prefix", required=True)
@@ -187,7 +185,7 @@ def create_dedicated(args, bindings, selected, dedicated_guided, expected_identi
         doc = account_lifecycle.load(bindings, args.id)
         if doc["phase"] != "creating":
             raise Error("already_exists", "This ID has managed or retained data. Use configure or choose another ID.")
-        # A restore cannot be resumed by an ordinary create (including Desktop).
+        # A restore cannot be resumed by an ordinary create.
         # Older incomplete records without an attempt ID need explicit proof
         # of intent whenever the public identity is already known.
         if doc["identity"] is not None and expected_identity != doc["identity"] and (
@@ -221,9 +219,6 @@ def execute(args):
     if args.operation == "move":
         from . import move
         return move.execute(args)
-    if args.operation == "desktop":
-        from . import desktop_access
-        return desktop_access.execute(args)
     if args.operation == "account-plan":
         plan = account_plan(args.account)
         if args.id:
@@ -527,9 +522,6 @@ def account_plan(name):
 
 
 def render(operation, data):
-    if operation == "desktop":
-        from .desktop_access import render
-        return render(data)
     if operation == "profile" and "profile" in data:
         # Escape untrusted terminal input, including embedded newlines.
         return json.dumps(data["profile"], sort_keys=True, indent=2)
@@ -650,7 +642,7 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if operation not in ("move", "desktop") and (operation != "doctor" or not args.account):
+        if operation != "move" and (operation != "doctor" or not args.account):
             release.before_command(prefix, operation, structured,
                                    sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(),
                                    args.state_dir, args.unit_dir, argv)
@@ -659,17 +651,15 @@ def main(argv=None):
             if prefix and ordinary:
                 m = release.manifest(prefix)
                 release.binding(m, args.state_dir, args.unit_dir)
-            daemon = operation == "desktop" and args.desktop_operation == "serve"
-            if not daemon:
-                data = execute(args)
-        # A long-lived listener must not hold the installation lock across
-        # upgrades. Each authenticated request takes a fresh release guard.
-        if daemon:
             data = execute(args)
         if structured:
             print(json.dumps({"schema_version": 1, "operation": operation, "ok": True, "data": data}, sort_keys=True))
         else:
             print(render(operation, data))
+            if operation in ("doctor", "status") and os.path.lexists(Path(args.unit_dir) / release.RETIRED_UNIT):
+                print(f"Warning: {release.RETIRED_UNIT} is still installed and may keep restarting. "
+                      "Follow https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#already-upgraded",
+                      file=sys.stderr)
         return 0
     except KeyboardInterrupt:
         code, message = "interrupted", "Operation interrupted. No successful setup or Buzz reply is claimed."

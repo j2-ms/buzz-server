@@ -23,6 +23,7 @@ from .errors import Error
 from .storage import Store, agent_id, atomic, private_dir, read_json, read_private, write_json
 from .supervisor import Systemd
 
+RETIRED_UNIT = 'buzz-remote-agents.service'
 ASSET = 'buzz-server.pyz'
 REPO = 'repos/j2-ms/buzz-server'
 MAX_SIZE = 8 * 1024 * 1024
@@ -394,10 +395,10 @@ def uninstall(prefix):
         store = Store(m['state'])
         supervisor = Systemd(store, m['units'])
         with store.lock():
-            from .desktop_service import UNIT
-            desktop = Path(m['units']) / UNIT
-            if desktop.exists() or desktop.is_symlink():
-                raise Error('desktop_installed', 'Run buzz-server desktop disable before uninstalling the CLI.')
+            # An old listener may still be running from a retained payload.
+            retired = Path(m['units']) / RETIRED_UNIT
+            if retired.exists() or retired.is_symlink():
+                raise Error('desktop_installed', 'Retire the old management unit before uninstalling. See docs/desktop.md.')
             from .account_lifecycle import require_detached
             require_detached(store)
             units = Path(m['units'])

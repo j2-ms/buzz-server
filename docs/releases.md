@@ -6,14 +6,12 @@ use the system CA bundle. The CLI installs in user-local directories without
 sudo or a systemd session. Runtime requirements depend on the
 [chosen account route](service-accounts.md).
 
-## v0.10.0 Desktop changes
+## Before upgrading
 
-The optional Remote agents plugin now uses Tailscale. The restricted SSH
-command and key setup are removed. Follow [the upgrade checklist](desktop.md#before-upgrading-from-09)
-before replacing either component. The CLI and bootstrap version are
-`0.10.0`. No management listener starts on install or update.
-For an already enabled v0.10 host, run `buzz-server desktop restart` after
-updating the CLI. Run `buzz-server desktop disable` before uninstalling.
+If you used the Remote agents plugin, [revoke management access](desktop.md)
+before accepting an update or reinstalling. The new CLI cannot revoke old
+SSH keys or stop a running listener. Existing agents and signed grants need
+no conversion. Keep using the same operator, prefix and state directories.
 
 ## First install
 
@@ -289,47 +287,12 @@ conversion, not a host migration. The source installer remains for development;
 it does not provide immutable payloads or release update support. Do not run it
 over a release prefix.
 
-## Desktop plugin releases
-
-The CLI keeps `vX.Y.Z` and GitHub **Latest**. A plugin-only change needs
-neither a CLI version bump nor a GitHub Release. If publishing separate
-plugin release notes on GitHub, set `make_latest: false` so CLI installation
-and updates still find the server assets.
-
-**Before the first release**, restrict creation of `desktop-v*` tags to the
-release maintainer and prevent tag changes and deletion. Protect `desktop`
-against force pushes and deletion; allow the release workflow to create and
-fast-forward it. Do not develop on this branch. The tag is the release
-decision: its workflow can write repository contents. GitHub's protected-ref
-flag only indicates that a rule applies; check the actual permissions.
-
-1. Prefer the reviewed tip of `main` containing the [workflow](../.github/workflows/desktop-release.yml).
-   Wait for **Verify** on that exact `main` push and complete release acceptance.
-   If Verify was cancelled, rerun it for that commit before tagging.
-   Document compatible CLI versions. If both components must change together,
-   publish the CLI first and use the same commit for both tags.
-2. Push one new stable `desktop-vX.Y.Z` tag at that commit. The workflow
-   creates `desktop` or advances it without a merge. Check the run and confirm
-   `git ls-remote origin refs/heads/desktop` reports the approved commit.
-   Wait for each promotion to finish before pushing another tag: a newer
-   pending run can replace an older one.
-3. In Buzz Desktop, use `https://github.com/j2-ms/buzz-server.git`, branch
-   `desktop`, folder `desktop` to follow releases. Select a specific plugin
-   tag instead to stay on that version.
-
-If Verify was still running, rerun the failed promotion after it passes.
-If the push fails, check the remote ref first, then Git's error and the branch
-rules. The built-in `GITHUB_TOKEN` may be refused if the tagged workflow files
-no longer match those at a branch tip. For a workflow-permission refusal,
-compare `.github/workflows/` with current `main`. If they differ, review and
-verify the current tip for a new, higher tag rather than moving the old tag.
-If they match, stop and investigate before granting any additional access.
-
-For a divergent branch or an untagged tip, stop and investigate. To roll back,
-revert the plugin change through review on `main` and release a higher version;
-never rewrite a release tag or force the branch.
-
 ## Maintainer build and publishing gate
+
+Do not publish the retired v0.10.0 Desktop candidate. Complete the
+[migration and operator trials](testing.md#retirement-and-operator-trials)
+before a CLI release. Confirm GitHub **Latest** points to the stable CLI
+release. Preserve historical assets.
 
 ```sh
 /usr/bin/python3 -B -m unittest discover -s tests -v

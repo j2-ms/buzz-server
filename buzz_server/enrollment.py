@@ -120,16 +120,11 @@ def manage(args, doc, supervisor, save, lifecycle=None):
             raise Error("target_report", "The target returned an invalid principal.")
     else:
         principal = doc["config"]["owner"]
-    if args.owner_operation == "request" and not full:
+    if args.owner_operation == "request":
         return signing_request(doc["identity"], principal, args.expires)
     if (doc["desired"] != "stopped" or
             not (supervisor.stopped() if dedicated else supervisor.stopped(doc["id"]))):
         raise Error("stop_required", "Explicitly stop and verify this agent before changing owner enrollment.")
-    if args.owner_operation == "request":
-        if principal == doc["identity"]:
-            raise Error("invalid_attestation", "Choose distinct owner and agent keys.")
-        # Desktop's native signer constructs the preimage from the agent key.
-        return {"identity": doc["identity"], "owner": principal, "conditions": ""}
     enrolling = args.owner_operation == "enroll"
     if enrolling:
         cutoff = verify_owner_tag(args.owner_tag, doc["identity"], principal, int(time.time()))
