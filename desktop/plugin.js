@@ -879,7 +879,7 @@ function registerPage(ctx, remote) {
     const count = agents.length + (agents.length === 1 ? " agent" : " agents");
     const state = pending ? "Awaiting approval" : busy ? "Checking…" : stale ? ({
       desktop_offline: "Offline", desktop_denied: "Access denied", desktop_host: "Host changed",
-      desktop_missing: "Check Tailscale", desktop_policy: "Policy denied", desktop_incompatible: "Update needed",
+      desktop_busy: "Host busy", desktop_missing: "Check Tailscale", desktop_policy: "Policy denied", desktop_incompatible: "Update needed",
       desktop_unverified: "Unverified", desktop_unreachable: "Unreachable", desktop_restart: "Restart required",
     }[problem] || "Check access") : target ? "Verified" : "Connecting…";
     const shortName = alias.split(".")[0];
@@ -934,7 +934,7 @@ function registerPage(ctx, remote) {
       }) }), feedback, access);
     if (stale || !target || !unavailable) return panel(
       h("h2", { style: heading }, alias), feedback,
-      stale && !busy && h("div", { style: stack },
+      stale && !busy && problem !== "desktop_busy" && h("div", { style: stack },
         h("p", null, "Check management in the host terminal, then choose Retry. Running agents can continue independently."),
         h(Command, { value: "buzz-server desktop status", title: "status command" })), access);
     const grants = Object.entries(target.grants);

@@ -113,6 +113,7 @@ counts are labeled and editing is unavailable until the host responds.
 | No matching host | Check `tailscale status` for peer visibility, spelling and policy. Use a full name for duplicates. |
 | Policy denied or unreachable | Check TCP 47638, the host's `buzz-server desktop status` and `systemctl --user status buzz-remote-agents.service`. A timeout alone cannot distinguish a dropped packet from policy blocking. Keep using the healthy host. |
 | Host changed or unverified | Stop. Compare status with the operator. A rename with the same stable node ID can refresh. For a different node or a lost approval, revoke the old client where possible, forget locally and pair again. |
+| Host busy | Another operation may be running. Wait briefly and retry. If pairing stays busy, check pending requests and unused approvals with `buzz-server desktop clients`. |
 | Access denied | Check the Desktop ID and grants. Revoke and pair again for a different device, changed account binding or new permissions. |
 | Update or restart required | Match the plugin and CLI versions. Run `buzz-server desktop restart` after a CLI update. |
 | Privilege or lifecycle failure | Use the local CLI to inspect the result. Finish the operation in the operator terminal, then refresh. |

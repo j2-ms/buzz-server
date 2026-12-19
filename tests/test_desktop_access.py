@@ -4,7 +4,7 @@ import json
 import os
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from buzz_server import desktop_access as access, desktop_wire as wire
 from buzz_server.errors import Error
@@ -133,6 +133,21 @@ class DesktopAccessTests(unittest.TestCase):
         path.chmod(0o644)
         with self.assertRaises(Error):
             wire.hello(self.store, self.host, self.device, self.start)
+
+    def test_busy_while_waiting_for_operator_never_looks_like_network_loss(self):
+        self.approve(self.pair())
+        item = access.records(self.store)[self.start["client"]]
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(json.dumps(self.start).encode() + b"\n")
+        with (patch.object(wire.service, "peer", return_value=self.device),
+              patch.object(wire, "LOCK_WAIT", 0.05), self.store.lock()):
+            wire.handle(self.args, sock, self.host, ("100.64.0.2", 1234))
+            self.assertEqual(json.loads(sock.sendall.call_args.args[0]), {"error": "desktop_busy"})
+            with self.assertRaises(Error) as refused:
+                wire.execute(self.args, self.store, self.host, self.start["client"], item,
+                             '{"action":"list","protocol":1}')
+            self.assertEqual(wire.error_code(refused.exception), "desktop_busy")
+        self.assertEqual(wire.hello(self.store, self.host, self.device, self.start), item)
 
     def test_invalid_frames_and_pair_limit(self):
         for data in (b"x", b"[]\n", b"{}\n"):

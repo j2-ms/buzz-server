@@ -244,6 +244,11 @@ test("distinguishes missing, offline, policy denial, interrupted, incompatible a
   host.diagnostic = "timeout PRIVATE";
   await assert.rejects(exchange(host, connection, "probe"), { code: "desktop_unreachable" });
   delete host.diagnostic;
+  host.failure = "desktop_busy";
+  await assert.rejects(exchange(host, connection, "probe"), { code: "desktop_busy" });
+  delete host.failure;
+  host.error = "desktop_busy";
+  await assert.rejects(exchange(host, connection, "probe"), /host is busy/);
   host.error = "account_command_failed";
   await assert.rejects(exchange(host, connection, "probe"), /sudo/);
   host.error = "desktop_stale";

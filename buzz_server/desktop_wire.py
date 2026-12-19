@@ -15,6 +15,14 @@ from .errors import Error
 from .storage import Store
 
 
+# Leave time to report contention inside Desktop's 15-second handshake.
+LOCK_WAIT = 1
+
+
+def error_code(error):
+    return "desktop_busy" if error.code in ("state_busy", "release_busy") else error.code
+
+
 def receive(stream, limit):
     line = stream.readline(limit + 1)
     if not line.endswith(b"\n") or len(line) > limit:
@@ -49,7 +57,7 @@ def hello(store, host, peer, value):
     if (set(value) - {"key"} != {"v", "host", "client", "nonce"}
             or not fixed(client, 16) or not fixed(value["nonce"], 32)):
         desktop.invalid()
-    with store.lock():
+    with store.lock(wait=LOCK_WAIT):
         if "key" in value:
             if not fixed(value["key"], 64):
                 desktop.invalid()
@@ -62,8 +70,8 @@ def hello(store, host, peer, value):
 
 def execute(args, store, host, client, item, body):
     prefix = release.location()
-    guard = release.locked(prefix, shared=True) if prefix else contextlib.nullcontext()
-    with guard, store.lock():
+    guard = release.locked(prefix, shared=True, wait=LOCK_WAIT) if prefix else contextlib.nullcontext()
+    with guard, store.lock(wait=LOCK_WAIT):
         # Network reads and lock acquisition have a shared deadline. Once
         # admitted, use the lifecycle's own subprocess deadlines and cleanup.
         signal.alarm(0)
@@ -111,7 +119,7 @@ def session(args, sock, host, peer):
     try:
         result.update(ok=True, data=execute(args, store, host, start["client"], item, body))
     except Error as error:
-        result.update(ok=False, error={"code": error.code})
+        result.update(ok=False, error={"code": error_code(error)})
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, RecursionError):
         result.update(ok=False, error={"code": "local_failure"})
     response = json.dumps(result, separators=(",", ":"))
@@ -123,8 +131,8 @@ def handle(args, sock, host, address):
     try:
         session(args, sock, host, service.peer(address, host))
     except Error as error:
-        code = error.code if error.code.startswith("desktop_") else "desktop_denied"
-        send(sock, {"error": code})
+        code = error_code(error)
+        send(sock, {"error": code if code.startswith("desktop_") else "desktop_denied"})
     except (ValueError, TypeError, KeyError, RecursionError):
         send(sock, {"error": "desktop_request"})
 
