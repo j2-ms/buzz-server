@@ -149,6 +149,26 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.call("send")["kuma"]["status"], "up")
         self.assertEqual(self.deliver.call_count, 3)
 
+    def test_backward_step_during_delivery_settles_a_newly_due_retry(self):
+        self.call(*self.setup)
+        self.states["private"] = test_fleet.STOPPED
+        self.deliver.side_effect = [True, False]
+        self.call("send", error="monitor_delivery")
+        original = self.deliver.call_args.args[2]
+        with patch("time.time", return_value=test_fleet.NOW + 55):
+            samples = self.call("preview")["signals"]
+
+        def acknowledge(*args):
+            clock.return_value = test_fleet.NOW + 58
+            return True
+
+        self.deliver.side_effect = acknowledge
+        with (patch("time.time", return_value=test_fleet.NOW + 62) as clock,
+              patch.object(monitor.signals, "scan", return_value=samples)):
+            result = self.call("send")
+        self.assertEqual(result["webhook"], [original])
+        self.assertEqual(result["incidents"]["pending"], 0)
+
     def test_guided_setup_and_hidden_input(self):
         argv = ["--unit-dir", str(self.units), "--state-dir", str(self.store.root), "monitor", "setup"]
         out, err = io.StringIO(), io.StringIO()

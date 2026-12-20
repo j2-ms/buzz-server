@@ -63,7 +63,7 @@ def plan(args, doc):
         issues.sort(key=lambda s: s["status"] != "critical")
         reason = issues[0]["reason"] if issues else "incident_unresolved" if pending else "no_alerts"
         heartbeat = {"status": "down" if pending or issues else "up", "msg": reason}
-    return history, {"action": args.action, "host": settings["host"], "signals": samples,
+    return history, {"action": args.action, "host": settings["host"], "planned_at": now, "signals": samples,
                      "kuma": heartbeat, "webhook": due if settings["webhook"] else None,
                      "incidents": events.summary(history),
                      "open_signals": [{"agent": agent, "signal": key} for agent, key in pending]}
@@ -86,7 +86,9 @@ def send(root, doc, history, report):
         config.save(root, doc)
     for event in report["webhook"] or ():
         success = transport.deliver(settings["webhook"], "webhook", event)
-        events.settle(history, event, success, max(last["scan"], int(time.time())))
+        # A retry may have become due between the scan and planning. Even
+        # if the clock steps back in flight, that delivery was already due.
+        events.settle(history, event, success, max(report["planned_at"], int(time.time())))
         last["failed"] |= not success
         config.save(root, doc)
     last["complete"] = True

@@ -78,12 +78,21 @@ There is no listener, privilege elevation, update check, credential
 renewal, synthetic model request or automatic worker repair. The oneshot
 has a 55-second systemd timeout. A scan exceeding 12 seconds reports stale
 coverage when it can. A run older than 150 seconds or in the future is
-stale in local status. If the clock moves behind an incident or delivery
-attempt, the collector reports stale coverage. Kuma continues to get down
+stale in local status. If the clock moves behind a recorded observation
+or delivery attempt, the collector reports stale coverage. Kuma continues to get down
 heartbeats. Affected events keep their IDs and retry order until the clock
 catches up. Check time synchronization and keep the journal intact.
 Only an independent receiver can notice silence
 while the host itself is down.
+
+If the clock was years ahead and cannot catch up, first correct the clock
+and confirm that your old checks cover the gap. Disable the timer. Record
+open incident IDs at the receiver and reconcile any missed notifications.
+Keep a private copy of the journal. Create a fresh Push token or choose a
+new host alias and run the complete `monitor setup --replace` command.
+Identical settings keep the old journal. Replacing changed settings loses
+queued deliveries and **old incidents will never send recovery events**.
+Close them manually at the receiver and repeat the cutover drill.
 
 ## Reading the evidence
 
@@ -153,6 +162,9 @@ a worker going down can produce this version 1 event.
   status and [reason codes](../buzz_server/monitor_signals.py) travel
   in the body. No account names, paths, version strings, provider errors,
   prompt text, message content or keys are included.
+- Webhooks are unsigned. Use a private, unguessable URL on a receiver
+  you control and protect that URL like a password. A receiver requiring
+  signed events cannot authenticate these messages that way.
 - `opened`, `changed` and `recovered` share an incident ID. Changes to
   status or reason matter. Repeated identical checks stay quiet. A
   reminder cannot downgrade a critical login failure. An `ok` observation
