@@ -399,6 +399,9 @@ def uninstall(prefix):
             retired = Path(m['units']) / RETIRED_UNIT
             if retired.exists() or retired.is_symlink():
                 raise Error('desktop_installed', 'Retire the old management unit before uninstalling. See docs/desktop.md.')
+            from .monitor_timer import installed
+            if installed(m['units']):
+                raise Error('monitor_installed', 'Run buzz-server monitor disable before uninstalling. Private settings will remain.')
             from .account_lifecycle import require_detached
             require_detached(store)
             units = Path(m['units'])

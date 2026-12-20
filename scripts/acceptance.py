@@ -5,6 +5,7 @@ Run only on an authorized disposable Linux environment. Does not contact the
 host's existing service manager, change accounts, or use existing user data.
 """
 import argparse
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -69,14 +70,59 @@ class Acceptance:
         self.systemctl("--force", "exit")
         manager.wait(timeout=15)
 
-    def run(self, *args, ok=True, env=None):
+    def run(self, *args, ok=True, env=None, private=()):
         p = subprocess.run([str(self.binary), "--json", *args], env=env or self.env, capture_output=True, text=True, timeout=45)
+        if any(token in p.stdout or token in p.stderr for token in private):
+            raise AssertionError("Private monitor URL exposed by the CLI")
         if (p.returncode == 0) != ok:
             raise AssertionError(f"CLI expectation failed: {' '.join(args[:2])}: exit={p.returncode}; {p.stderr}")
         result = json.loads(p.stdout if ok else p.stderr)
         self.transcript.append({"command": list(args), "exit": p.returncode, "response": result})
         print(f"PASS {' '.join(args[:2])} exit={p.returncode}", flush=True)
         return result["data"] if ok else result["error"]
+
+    def monitor_trial(self, manager, units):
+        sys.path.insert(0, str(SOURCE / "tests"))
+        from fixture_monitor import monitoring
+
+        service, timer = "buzz-server.monitor.service", "buzz-server.monitor.timer"
+        with monitoring(self.root) as receiver, receiver.existing_checker():
+            monitor = partial(self.run, "monitor", private=receiver.tokens)
+            preview = monitor("setup", "--host", "east", "--agent", "disposable=helper",
+                              "--kuma-file", str(receiver.kuma_file))
+            assert any(s["reason"] == "requested_stop" for s in preview["signals"])
+            assert preview["kuma"]["status"] == "up" and not receiver.pings["new"]
+            # A systemd-managed scan runs outside the CLI's login environment.
+            # Keep its systemctl reads on this disposable manager and bus too.
+            self.systemctl("set-environment", "SSL_CERT_FILE=" + str(receiver.cert),
+                           *[name + "=" + self.env[name] for name in (
+                               "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS")])
+            try:
+                monitor("enable", "--session")
+                wait_until(lambda: receiver.pings["new"], (manager,))
+                # HTTP receipt precedes the final journal write and lock release.
+                wait_until(lambda: self.systemctl("show", service, "--property=ActiveState", "--value")
+                           .stdout.strip() == b"inactive", (manager,))
+                report = monitor("status")
+                assert report["timer"] in ("active", "session"), "Timer state " + report["timer"]
+                assert report["collector"] == "recent", "Scheduled scan " + report["collector"]
+                assert report["last"]["heartbeat"] > 0, "Missing heartbeat acknowledgement"
+                if self.releases:
+                    error = self.run("uninstall", ok=False, private=receiver.tokens)
+                    assert error["code"] == "monitor_installed" and self.binary.is_file()
+                assert monitor("disable")["timer"] == "absent"
+            finally:
+                self.systemctl("unset-environment", "SSL_CERT_FILE")
+            prior = len(receiver.pings["old"])
+            for name in (timer, service):
+                assert not os.path.lexists(units / name)
+                assert self.systemctl("show", name, "--property=LoadState", "--value",
+                                      check=False).stdout.strip() == b"not-found"
+            assert not os.path.lexists(units / "default.target.wants" / timer)
+            assert receiver.missing["new"].wait(5)
+            wait_until(lambda: len(receiver.pings["old"]) > prior, (manager,))
+            assert [status for status, _ in receiver.pings["new"]] == ["up"]
+        print("PASS scheduled HTTPS heartbeat, timer removed, receiver detected loss while old checker continued", flush=True)
 
     def config(self, port):
         fixture = self.root / "fixture"
@@ -241,6 +287,7 @@ class Acceptance:
         wait_until(lambda: self.systemctl("show", "--property=Version", "--value", check=False).returncode == 0, (manager, dbus))
         stopped = self.run("status", "disposable")
         assert stopped["desired"] == "stopped" and stopped["service_state"] == "inactive" and not stopped["runtime_started"]
+        self.monitor_trial(manager, units)
         # Reconfigure the stopped managed fixture without invoking a wizard or
         # provider: the deterministic ACP fixture owns its model.
         path.write_text(json.dumps(c))
@@ -328,7 +375,8 @@ class Acceptance:
         managers = [p for p in self.processes if isinstance(p.args, list) and p.args[0] == "/usr/lib/systemd/systemd" and p.poll() is None]
         if managers:
             try:
-                self.systemctl("stop", "buzz-server-disposable.service", "buzz-server-corrupt.service", check=False)
+                self.systemctl("stop", "buzz-server.monitor.timer", "buzz-server.monitor.service",
+                               "buzz-server-disposable.service", "buzz-server-corrupt.service", check=False)
             except (OSError, subprocess.SubprocessError):
                 pass
         for p in reversed(self.processes):
