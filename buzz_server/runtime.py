@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import stat
@@ -18,7 +19,7 @@ from .storage import atomic, private_dir, read_private, write_json
 
 
 STARTUP_EXIT = {"profile_unconfirmed": 75, "local_runtime": 76, "local_setup": 77,
-                "local_setup_refused": 78, "profile_refused": 79}
+                "local_setup_refused": 78, "profile_refused": 79, "iron_unavailable": 80}
 
 
 def executable(path):
@@ -62,17 +63,41 @@ def check_system_tool(name):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o6022
                 or not os.access(path, os.X_OK)):
             raise ValueError()
+        return Path(os.path.normpath(target))
     except (OSError, ValueError):
         raise Error("prerequisite_missing", f"Check the system installation of {name} and its permissions. See docs/harnesses.md.") from None
+
+
+def node_version():
+    # Match /usr/bin/env node in the npm launchers. Reject an unsafe shadow
+    # of the system binary even when the next PATH entry would be usable.
+    path = "/usr/local/bin/node" if os.path.lexists("/usr/local/bin/node") else "/usr/bin/node"
+    check_system_tool(path)
+    return read_node_version(path)
+
+
+def read_node_version(path):
+    try:
+        result = subprocess.run([path, "--version"], cwd="/", env={"PATH": dependencies.SYSTEM_PATH},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=5, check=True)
+        match = re.fullmatch(rb"v([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\n?", result.stdout)
+        if match and (version := tuple(map(int, match.groups()))) >= (22, 19, 0):
+            return version
+    except (OSError, subprocess.SubprocessError):
+        pass
+    raise Error("prerequisite_missing", "Pi requires Node.js 22.19.0 or newer on the fixed system path. See docs/pi.md.")
 
 
 def check_harness(kind):
     if kind != "goose":
         check_system_tool(ADAPTERS[kind])
         check_system_tool(LOGIN[kind][0])
+        if kind == "pi":
+            node_version()
 
 
-def harness_context(store, doc, *, tools=None):
+def harness_context(store, doc, *, tools=None, iron=None):
     """Deterministic per-agent environment shared by setup and ACP; no ambient keys."""
     directory = store.directory(doc["id"])
     work = private_dir(directory / "work")
@@ -98,6 +123,8 @@ def harness_context(store, doc, *, tools=None):
             env["CODEX_PATH"] = LOGIN[kind][0]
             env["CODEX_HOME"] = str(private_dir(home / ".codex"))
         elif kind == "pi":
+            if os.path.lexists((tools or dependencies.bin_dir(store.root)) / "node"):
+                raise Error("prerequisite_missing", "Remove the unexpected Node.js override from the worker tools directory.")
             env["PI_ACP_PI_COMMAND"] = LOGIN[kind][0]
             env["PI_SKIP_VERSION_CHECK"] = "1"
             env["PI_CODING_AGENT_DIR"] = str(private_dir(private_dir(home / ".pi") / "agent"))
@@ -108,6 +135,9 @@ def harness_context(store, doc, *, tools=None):
             env["CLAUDE_AGENT_ACP_PROTOCOL"] = "v1"
             env["CLAUDE_CONFIG_DIR"] = str(private_dir(home / ".claude"))
             env["DISABLE_AUTOUPDATER"] = "1"
+    if iron is not None:
+        from . import iron_route
+        env.update(iron_route.environment(iron, kind))
     return env, work
 
 
@@ -181,7 +211,7 @@ def credential_prompt():
         raise Error("invalid_config", "The managed prompt credential is unavailable or invalid.") from None
 
 
-def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
+def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False, iron=None):
     directory = store.directory(doc["id"])
     c = doc["config"]
     require_current(c)
@@ -222,7 +252,7 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
     if policy["mode"] == "allowlist":
         flags.append("--respond-to-allowlist")
     help_check(acp, flags)
-    env, work = harness_context(store, doc, tools=tools)
+    env, work = harness_context(store, doc, tools=tools, iron=iron)
     if snapshot and not managed_prompt:
         atomic(prompt_path, prompt)
     # Deployed workers use the packaged empty config from the read-only payload.
@@ -231,6 +261,10 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False):
         atomic(acp_config, b"")
     env["BUZZ_PRIVATE_KEY"] = key
     env.update(authorization)
+    if kind == "pi":
+        # A background worker must not refresh Pi's remote model catalogue.
+        # The operator's interactive setup still uses the native catalogue.
+        env["PI_OFFLINE"] = "1"
     if kind == "codex":
         # Supply the thread tool via the adapter's session configuration. No
         # signing key or persistent edits to the provider's login settings.
@@ -291,7 +325,7 @@ def notify_startup(status, *, ready=False):
         pass
 
 
-def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False):
+def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False, iron=None):
     directory = store.directory(ident)
     child = None
     stopping = False
@@ -330,10 +364,12 @@ def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False):
             return STARTUP_EXIT["local_setup_refused"] if dedicated else 0
         event(directory, "worker_starting")
         try:
-            command, env, work = prepare(store, doc, tools=tools, managed_prompt=managed_prompt)
+            command, env, work = prepare(store, doc, tools=tools, managed_prompt=managed_prompt, iron=iron)
         except Error as error:
             if error.code in {"identity_mismatch", "invalid_config", "invalid_attestation", "obsolete_provider", "prerequisite_missing"}:
                 refusal = "local_setup_refused"
+            elif error.code in {"iron_trust", "iron_invalid", "iron_unavailable"}:
+                refusal = "iron_unavailable"
             raise
         if stopping:
             return 0

@@ -79,6 +79,7 @@ def smoke(kind, root, stage, bridge, node):
     # Keep all production paths unchanged. Substitute only the ephemeral
     # entry points and bypass root ownership checks for this scratch install.
     with (patch.dict(runtime.LOGIN, {kind: (str(cli), *setup)}),
+          patch.object(runtime, "node_version", side_effect=lambda: runtime.read_node_version(node)),
           patch.object(runtime, "check_system_tool")):
         env, cwd = runtime.harness_context(Store(root / kind),
                                            {"id": "fixture", "config": {"harness": {"kind": kind}}},

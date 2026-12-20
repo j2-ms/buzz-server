@@ -15,15 +15,17 @@ def fail(message="State is corrupt or unsafe; restore a trusted backup or inspec
     raise Error("unsafe_state", message)
 
 
-def private_dir(path, *, allow_readable=False):
+def private_dir(path, *, allow_readable=False, create=True):
     path = Path(path)
     # Reject symlink components, including pre-existing parent directories.
     for part in (path, *path.parents):
         if part.is_symlink():
             fail("Symlink directories are not supported; use a private real directory.")
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
     s = path.stat()
-    if s.st_uid != os.getuid() or stat.S_IMODE(s.st_mode) & (0o022 if allow_readable else 0o077):
+    if (not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid()
+            or stat.S_IMODE(s.st_mode) & (0o022 if allow_readable else 0o077)):
         if allow_readable:
             fail("The systemd unit directory must be owned by the service user and not group- or world-writable.")
         fail("State directories must be owned by the service user with mode 0700.")
@@ -83,9 +85,12 @@ def agent_id(value):
 
 
 class Store:
-    def __init__(self, root):
-        self.root = private_dir(Path(root).absolute())
-        self.agents = private_dir(self.root / "agents")
+    def __init__(self, root, *, create=True):
+        self.create_dirs = create
+        self.root = private_dir(Path(root).absolute(), create=create)
+        self.agents = self.root / "agents"
+        if create:
+            private_dir(self.agents)
 
     @contextlib.contextmanager
     def lock(self):
@@ -101,12 +106,16 @@ class Store:
 
     def load(self, ident):
         directory = self.directory(ident)
+        if not self.create_dirs:
+            private_dir(self.agents, create=False)
         if not (directory / "definition.json").exists():
             raise Error("not_found", "No managed agent with that ID. Use list; deleted data is retained separately.")
-        private_dir(directory)
+        private_dir(directory, create=self.create_dirs)
         doc = read_json(directory / "definition.json")
         from .config import validate_stored
-        if not isinstance(doc, dict) or set(doc) - {"owner_auth"} != {"version", "id", "identity", "config", "desired", "revision"}:
+        if not isinstance(doc, dict) or set(doc) - {"owner_auth", "hold"} != {"version", "id", "identity", "config", "desired", "revision"}:
+            fail()
+        if "hold" in doc and (doc["hold"] not in ("holding", "held", "releasing") or doc["desired"] != "stopped"):
             fail()
         if doc["version"] != 1 or doc["id"] != ident or doc["desired"] not in ("running", "stopped"):
             fail()

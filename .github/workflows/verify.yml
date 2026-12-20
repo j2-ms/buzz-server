@@ -61,7 +61,7 @@ jobs:
           echo "BUZZ_FIXTURE_TOOLS=$tools" >> "$GITHUB_ENV"
       - name: Exercise alternate adapters without credentials or external network
         if: github.event_name == 'pull_request'
-        timeout-minutes: 12
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           export PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
@@ -79,6 +79,21 @@ jobs:
               /usr/bin/python3 -IB "$PWD/scripts/acceptance_${kind}.py" --disposable --stage "$stage" \
                 --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" "${extra[@]}" || failed=1
           done
+          # Only the public test CA is installed. All fixture programs run
+          # unprivileged with no network except this unit's own loopback.
+          umask 077
+          curl --proto '=https' --proto-redir '=https' --max-time 60 -fsSL \
+            https://github.com/paradigmxyz/iron-proxy/releases/download/v0.65.0/iron-proxy_0.65.0_linux_amd64.tar.gz \
+            -o "$RUNNER_TEMP/iron.tar.gz"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Iron Trial' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' \
+            -keyout "$RUNNER_TEMP/iron.key" -out "$RUNNER_TEMP/iron.crt"
+          sudo -n /usr/bin/install -o 0 -g 0 -m 0644 "$RUNNER_TEMP/iron.crt" /etc/iron-trial.pem
+          sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+            -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=120 \
+            /usr/bin/python3 -IB "$PWD/scripts/acceptance_iron.py" --disposable --stage "$stage" \
+              --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" --ca /etc/iron-trial.pem \
+              --key "$RUNNER_TEMP/iron.key" --archive "$RUNNER_TEMP/iron.tar.gz" || failed=1
           exit "$failed"
       - name: Check CLI owner enrollment, signed replies and profile display in pinned Buzz Desktop
         if: github.event_name == 'pull_request'

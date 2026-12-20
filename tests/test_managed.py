@@ -101,6 +101,55 @@ class ManagedTests(unittest.TestCase):
     def wizard(self):
         return self.invoke("inference", "configure", "agent", structured=False)
 
+    def test_user_hold_requires_manager_absence_and_release_preserves_identity(self):
+        doc = self.create()
+        unit_dir = self.base / "units"
+        self.supervisor.unit_dir = unit_dir
+        unit_dir.mkdir()
+        unit = unit_dir / "synthetic.service"
+        unit.touch()
+        self.supervisor.remove.side_effect = lambda _: unit.unlink()
+        state = self.supervisor.inspect.return_value
+        state.update(LoadState="not-found", DropInPaths="", FragmentPath="", ControlGroup="/held")
+        with patch("buzz_server.hold.cgroup_empty", return_value=False):
+            self.assertIn("hold_unverified", self.invoke("hold", "agent")[1])
+        self.assertIn("agent_held", self.invoke("restart", "agent")[1])
+        state["ControlGroup"] = ""
+        self.assertTrue(json.loads(self.invoke("hold", "agent")[1])["data"]["hold"]["service_removed"])
+        self.assertIn("agent_held", self.invoke("start", "agent")[1])
+        self.supervisor.start.assert_not_called()
+        self.supervisor.install.side_effect = lambda _: state.update(LoadState="loaded", UnitFileState="enabled")
+        self.supervisor.stop.reset_mock()
+        self.supervisor.stop.side_effect = lambda _: state.update(UnitFileState="disabled")
+        self.assertEqual(self.invoke("release", "agent")[0], 0)
+        self.supervisor.stop.assert_called_once_with("agent")
+        self.assertEqual(Store(self.root).load("agent"), doc)
+        self.supervisor.start.assert_not_called()
+
+    def test_missing_unit_with_live_worker_never_authorizes_stop_by_name(self):
+        self.create()
+        self.supervisor.unit_dir = self.base / "units"
+        self.supervisor.inspect.return_value.update(ActiveState="active", MainPID="37", LoadState="not-found")
+        code, result = self.invoke("hold", "agent")
+        self.assertEqual(code, 1)
+        self.assertIn("systemctl --user status synthetic.service", result)
+        self.supervisor.stop.assert_not_called()
+        self.assertIn("agent_held", self.invoke("start", "agent")[1])
+
+    def test_status_recommends_retrying_the_interrupted_action_with_fragment_present(self):
+        doc = self.create()
+        self.supervisor.unit_dir = self.base / "units"
+        self.supervisor.unit_dir.mkdir()
+        (self.supervisor.unit_dir / "synthetic.service").touch()
+        self.supervisor.inspect.return_value.update(ActiveState="active", MainPID="37")
+        for phase, action in (("releasing", "release"), ("holding", "hold")):
+            Store(self.root).save({**doc, "hold": phase})
+            code, result = self.invoke("status", "agent")
+            self.assertEqual(code, 1)
+            self.assertIn(f"retry buzz-server {action} agent", result)
+            self.assertNotIn("systemctl", result)
+        self.supervisor.stop.assert_not_called()
+
     def test_clean_create_status_and_runtime_without_model_overrides(self):
         doc = self.create()
         self.assertEqual(doc["desired"], "stopped")

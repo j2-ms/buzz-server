@@ -1,6 +1,29 @@
 # Buzz Server
 
-Agent host management for [Buzz](https://github.com/block/buzz). Run agents on a Linux host without Buzz Desktop. Bring a Buzz relay and a model supported by [Goose](https://github.com/aaif-goose/goose).
+Run and manage [Buzz](https://github.com/block/buzz) agents on a Linux host
+without Buzz Desktop. Bring a relay and a model supported by your harness.
+New guided dedicated agents use [Pi](docs/pi.md). Same-account agents use
+[Goose](https://github.com/aaif-goose/goose).
+
+## Before you sign off
+
+```sh
+buzz-server fleet
+buzz-server fleet --attention
+buzz-server fleet assistant
+```
+
+See which services need attention now, which sign-ins are due through
+Monday and which agents were stopped on purpose. An unreadable agent
+gets its own row. [Fleet inspection](docs/fleet.md) stays local, with
+no sudo, updates, login attempts or model calls. Use `buzz-server --json fleet`
+for scripts. To put a sign-in on the list, use
+`buzz-server inference remind assistant 2027-02-01` with your own UTC date.
+The CLI uses your reminders and never reads login secrets.
+
+To keep one agent offline, run `buzz-server hold assistant`. This verifies
+the service is absent and its cgroup is empty. Keys and sign-ins
+remain. `buzz-server release assistant` restores the service **stopped**.
 
 **Before upgrading from v0.9.x or a source build with Remote agents,**
 [revoke the plugin's SSH keys or revoke clients and disable the old service](docs/desktop.md).
@@ -41,15 +64,21 @@ buzz-server doctor
 buzz-server create assistant
 ```
 
-**Dedicated account**
+**Dedicated account with host-installed Pi**
 
 ```sh
-buzz-server doctor --account buzz-assistant
+buzz-server doctor --account buzz-assistant --harness pi
 buzz-server create assistant --account buzz-assistant
 ```
 
+Install [Pi, pi-acp and Node](docs/pi.md) separately, or use
+`buzz-server create assistant --account buzz-assistant --harness goose`
+for bundled Goose after `buzz-server doctor --account buzz-assistant`.
+Existing agents and explicit harness choices keep their runtime.
+
 `create` asks for your Buzz public key, relay, and the agent's profile and prompt.
-For either route, configure Goose for the stopped agent.
+For [Iron Proxy](docs/iron.md), set up the protected route before first
+start and skip direct sign-in. Otherwise configure the stopped agent.
 
 ```sh
 buzz-server inference configure assistant
@@ -58,7 +87,7 @@ buzz-server inference configure assistant
 Follow the quickstart to
 [admit the key if required](docs/quickstart.md#admit-the-key-and-start), start the
 agent, then [add it to a channel and check a reply](docs/quickstart.md#first-reply).
-For a custom OpenAI-compatible endpoint, see [Goose provider setup](docs/quickstart.md#custom-openai-compatible-endpoint).
+For a custom OpenAI-compatible endpoint, see [provider setup](docs/quickstart.md#custom-openai-compatible-endpoint).
 
 See the [account guide](docs/service-accounts.md) for isolation, retained data,
 [worker upgrades and approved prompts](docs/service-accounts.md#maintain-an-existing-agent).

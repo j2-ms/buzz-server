@@ -85,11 +85,13 @@ class Completions(ChatCompletions):
         self.send([{**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
                    {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage}],
                   stream=True)
+        if finish == "stop":
+            model.completed.set()
 
 
 class Model(ThreadingHTTPServer):
-    def __init__(self):
-        super().__init__(("127.0.0.1", 0), Completions)
+    def __init__(self, port=0):
+        super().__init__(("127.0.0.1", port), Completions)
         self.key = secrets.token_hex(24)
         self.token = secrets.token_hex(16)
         self.command = None
@@ -97,12 +99,13 @@ class Model(ThreadingHTTPServer):
         self.requests = 0
         self.diagnostics = []
         self.rejected = threading.Event()
+        self.completed = threading.Event()
 
     def handle_error(self, *_):
         self.rejected.set()
 
 
-def prepare(root, tools, packages, node, relay, agent, owner, model):
+def prepare(root, tools, packages, node, relay, agent, owner, model, *, iron=None):
     bins = packages / "node_modules/.bin"
     store = Store(root / "state")
     directory = store.directory("trial")
@@ -116,28 +119,42 @@ def prepare(root, tools, packages, node, relay, agent, owner, model):
     # environment generation, bridge arguments and sender policy intact.
     with (patch.dict(runtime.ADAPTERS, {"pi": str(bins / "pi-acp")}),
           patch.dict(runtime.LOGIN, {"pi": (str(bins / "pi"),)}),
+          patch.object(runtime, "node_version", side_effect=lambda: runtime.read_node_version(node)),
           patch.object(runtime, "check_system_tool")):
-        cmd, env, work = runtime.prepare(store, {"id": "trial", "identity": agent[1], "config": definition}, tools=tools)
+        cmd, env, work = runtime.prepare(store, {"id": "trial", "identity": agent[1], "config": definition},
+                                         tools=tools, iron=iron)
     env["PATH"] = f"{tools}:{node.parent}:{bins}:/usr/bin:/bin"
     env["RUST_LOG"] = "buzz_acp=info,pool::prompt=info"
-    env["PI_OFFLINE"] = "1"
-    # https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md
-    home = Path(env["PI_CODING_AGENT_DIR"])
-    provider = {"baseUrl": f"http://127.0.0.1:{model.server_port}/v1", "api": "openai-completions",
-                "apiKey": model.key, "models": [{"id": MODEL}]}
-    settings = {"defaultProvider": "fixture", "defaultModel": MODEL, "retry": {"enabled": False}}
-    atomic(home / "models.json", json.dumps({"providers": {"fixture": provider}}).encode())
-    atomic(home / "settings.json", json.dumps(settings).encode())
+    require(env["PI_OFFLINE"] == "1")
+    write_models_json(Path(env["PI_CODING_AGENT_DIR"]), model)
     return cmd, env, work
 
 
-def trial(root, args):
+def write_models_json(home, model):
+    # https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md
+    provider = {"baseUrl": getattr(model, "base_url", f"http://127.0.0.1:{model.server_port}/v1"),
+                "api": "openai-completions", "apiKey": getattr(model, "proxy_key", model.key),
+                "models": [{"id": MODEL}]}
+    settings = {"defaultProvider": "fixture", "defaultModel": MODEL, "retry": {"enabled": False}}
+    atomic(home / "models.json", json.dumps({"providers": {"fixture": provider}}).encode())
+    atomic(home / "settings.json", json.dumps(settings).encode())
+
+
+def read_reply(relay, owner, agent_key, parent):
+    reply, = relay.readback(owner, {"kinds": [9], "authors": [agent_key]})
+    require(reply["kind"] == 9 and reply["pubkey"] == agent_key and reply["content"] == REPLY)
+    require([t for t in reply["tags"] if t[0] == "h"] == [["h", relay.channel]])
+    require([t for t in reply["tags"] if t[0] == "e"] == [["e", parent, "", "reply"]])
+    return reply
+
+
+def trial(root, args, *, model_factory=Model, iron=None, after_reply=None):
     tools = root / "tools"
     stage(args.tools, tools)
     (tools / "goose").unlink()
     agent, owner, outsider = identity.generate(), identity.generate(), identity.generate()
-    with serving(TrialRelay(root, agent[1], owner[1], outsider[1])) as relay, serving(Model()) as model:
-        cmd, env, work = prepare(root, tools, args.stage.resolve(), args.node, relay, agent, owner, model)
+    with serving(TrialRelay(root, agent[1], owner[1], outsider[1])) as relay, serving(model_factory()) as model:
+        cmd, env, work = prepare(root, tools, args.stage.resolve(), args.node, relay, agent, owner, model, iron=iron)
         print("PASS verified tools, isolated Pi home and loopback model", flush=True)
         bridge = subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -154,11 +171,10 @@ def trial(root, args):
             print("PASS verified and delivered a signed owner mention", flush=True)
             require(finished.wait(45) and "end_turn" in flags and bridge.poll() is None)
             require(model.requests == 2 and not model.rejected.is_set())
-            reply, = relay.readback(owner, {"kinds": [9], "authors": [agent[1]]})
-            require(reply["kind"] == 9 and reply["pubkey"] == agent[1] and reply["content"] == REPLY)
-            require([t for t in reply["tags"] if t[0] == "h"] == [["h", relay.channel]])
-            require([t for t in reply["tags"] if t[0] == "e"] == [["e", event["id"], "", "reply"]])
+            read_reply(relay, owner, agent[1], event["id"])
             print("PASS verified signed Pi reply under same agent, channel and parent", flush=True)
+            if after_reply:
+                after_reply(model, env, work)
         finally:
             if bridge.poll() is None:
                 bridge.terminate()

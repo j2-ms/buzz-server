@@ -1,0 +1,68 @@
+"""Pi prerequisite checks. Never start a session or inspect private settings."""
+import json
+from pathlib import Path
+import stat
+
+from . import runtime
+from .errors import Error
+
+
+WARNING = ("Pi can run shell commands and read or change files as the service account "
+           "without asking. Extensions can add tools. Buzz Server adds no sandbox.")
+PACKAGES = {
+    "pi": (runtime.LOGIN["pi"][0], "@earendil-works/pi-coding-agent", "dist/bundle/cli.js", "1.10.0"),
+    "pi_acp": (runtime.ADAPTERS["pi"], "pi-acp", "dist/index.js", "0.0.36"),
+}
+
+
+def permissions():
+    # Describe the effective grant. A particular session's native tools can
+    # change with settings, extensions or model choice. We don't load them.
+    return {"bridge_mode": "dont-ask", "approval": "unattended", "shell": True,
+            "file_access": "service_account", "extensions": "native", "active_tools": None}
+
+
+def package_version(entry, package, relative, expected):
+    """Bind the npm manifest to the exact system entry point."""
+    target = runtime.check_system_tool(entry)
+    try:
+        root = target.parents[len(Path(relative).parts) - 1]
+        manifest = root / "package.json"
+        info = manifest.lstat()
+        # Runtime checked every parent on the way to the executable, including
+        # this package directory. No links, pipes or writable metadata.
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                or info.st_size > 65536 or root / relative != target):
+            raise ValueError()
+        doc = json.loads(manifest.read_bytes())
+        if (not isinstance(doc, dict) or doc.get("name") != package or doc.get("version") != expected
+                or doc.get("bin") != {Path(entry).name: relative}):
+            raise ValueError()
+        return expected
+    except (IndexError, OSError, ValueError, RecursionError):
+        raise Error("prerequisite_missing", f"Cannot verify {package}@{expected} at {entry}. "
+                    "Check the system npm installation and its package.json. See docs/pi.md.") from None
+
+
+def preflight():
+    versions, missing = {}, []
+    for name, spec in PACKAGES.items():
+        try:
+            versions[name] = package_version(*spec)
+        except Error:
+            entry, package, _, expected = spec
+            missing.append(f"{package}@{expected} at {entry}")
+    try:
+        versions["node"] = ".".join(map(str, runtime.node_version()))
+    except Error:
+        missing.append("Node.js 22.19.0+ at /usr/local/bin/node or /usr/bin/node")
+    if missing:
+        raise Error("prerequisite_missing", "Ask the host administrator to check " + ", ".join(missing)
+                    + ". See docs/pi.md for the required npm layout and permissions.")
+    return {**versions, "managed_by": "host", "tool_permissions": permissions(), "provider_checked": False}
+
+
+def render(report):
+    return (f"Found Pi {report['pi']}, pi-acp {report['pi_acp']}, Node.js {report['node']}.\n"
+            "Checked host entry points, npm metadata and Node version. Live tool list unknown.\n"
+            f"{WARNING}")

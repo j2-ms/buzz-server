@@ -45,8 +45,8 @@ def receive(stream):
 class Relay(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, root, handler=None):
-        super().__init__(("127.0.0.1", 0), handler or Handler)
+    def __init__(self, root, handler=None, *, port=0):
+        super().__init__(("127.0.0.1", port), handler or Handler)
         self.root = root
         self.guard = threading.Lock()
         self.counts = {"profile_attempts": 0, "profile_posts": 0, "websockets": 0, "subscriptions": 0}

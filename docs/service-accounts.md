@@ -52,23 +52,31 @@ JSON/non-TTY fallback: its interactive validation must succeed too. If neither a
 reusable timestamp nor existing passwordless authorization is available, the
 dedicated-account route is unsupported.
 Do not pipe passwords, run the CLI as root, or add/relax grants to work around it.
-Doctor, account-plan, status/show/list and uninstall's system-manager removal
+Doctor, account-plan, fleet, status/show/list and uninstall's system-manager removal
 proof remain read-only and do not request sudo validation.
 
 Run `buzz-server doctor --account ACCOUNT` from the operator login to check the
-account layout and reachability of the system manager without sudo. It does not
-verify the account's effective administrative permissions; the host administrator
-must check local policy, including direct grants as well as group membership.
-Doctor does not check tools, provider credentials, relay admission or a live reply.
+account layout and reachability of the system manager without sudo. Add
+`--harness pi` to check the [host-installed Pi tools](pi.md#host-prerequisites)
+and review their unattended access. Without this flag, the dedicated check
+skips runtime tools. The administrator must verify the account's effective
+permissions, including direct grants and group membership. Doctor doesn't
+test provider credentials, relay admission or a live reply.
 `account-plan --account ACCOUNT` is a read-only account-selection aid.
 
-`create ID --account ACCOUNT` guides you through the normal agent questions.
-`create ID --account ACCOUNT --config /absolute/private.json` supports automation;
-put `--json` before the subcommand for the versioned stdout/stderr contract.
+For a new dedicated agent, choose the harness at creation.
+
+- `buzz-server create ID --account ACCOUNT` defaults to [Pi](pi.md).
+  Pi can execute shell commands and read or change files without asking.
+- `buzz-server create ID --account ACCOUNT --harness goose` uses the
+  worker's pinned Goose. See [host-installed harnesses](harnesses.md) for
+  other choices.
+- `buzz-server create ID --account ACCOUNT --config /absolute/private.json`
+  uses the harness and provider in the file. Put `--json` before the
+  subcommand for the versioned stdout/stderr contract.
+
 The prompt referenced by that JSON is read under the operator UID and transferred
-on private stdin. Tool and prompt paths in the target are chosen automatically;
-the default route uses staged pinned Goose. For a new agent using a different
-runtime, see the [alternate harness guide](harnesses.md).
+on private stdin. Buzz Server selects the target tool and prompt paths.
 Configure, inference setup, start, status, stop and delete then use the saved
 binding, without repeating the account argument. See the [quickstart](quickstart.md).
 
@@ -108,14 +116,15 @@ record operator logout, startup before login, an intentionally stopped agent and
 identity retention on Ubuntu 24.04 and 26.04 amd64 using Buzz Server v0.3.0.
 
 Create/install interruptions retain an operator binding and private retry journal.
-Retry the same create command with the same account/configuration. A retained
+Retry the same create command with the same account, harness and configuration.
+The new default doesn't change the harness saved by an earlier attempt. A retained
 binding reserves the ID. Stop/delete interruptions retain authority and state;
 retry the same command. Do not erase journals or guess at root-owned unit removal.
 `list` refuses incomplete lifecycles and directs you to retry them. Dedicated
 `logs` and `restart` are currently unavailable; use status and explicit stop/start.
 
 Delete verifies disabled autostart, stopped service and an empty cgroup before
-removing the system unit. It retains the target identity, Goose credentials,
+removing the system unit. It retains the target identity, harness credentials,
 home/work files, staged worker/tools, approved prompts and the private operator binding/removal
 proof. It removes neither the Linux account nor past Buzz messages. The target
 data location is beneath `HOME/.local/share/buzz-server-managed/NAMESPACE/ID`;
@@ -136,14 +145,16 @@ buzz-server worker upgrade assistant
 buzz-server worker rollback assistant
 ```
 
-`status` shows the selected worker and the worker systemd observed ready, with
-their Buzz and Goose versions. The worker version for an original installation
+`status` shows the selected worker and the worker systemd observed ready,
+including the bundled Buzz and Goose versions. Check the harness field to
+see which runtime the agent actually uses. Worker switches leave host-installed
+Pi, pi-acp and Node in place. The worker version for an original installation
 is unrecorded. `worker upgrade` compares local tool bytes to the hashes for the
 current CLI's exact platform pins. It fetches missing or unverifiable packages
 and stages a complete separate worker and tool set before stopping the service.
 Rollback uses the retained bundle and requires no download. An agent
 requested running is restarted. A stopped agent stays stopped. The switch
-preserves the agent identity, configuration, Goose setup and private state.
+preserves the agent identity, configuration, harness setup and private state.
 If startup fails, check `status` and use `worker rollback` to select the
 previous payload. Retry an interrupted upgrade with the CLI that staged it.
 An explicit `stop` cancels an unpublished switch or stops the installed unit.
@@ -174,8 +185,8 @@ the root-owned worker passes it directly to the adapter. The source file and its
 surrounding directory stay private to the operator. `status` shows revision IDs.
 To finish an interrupted activation, supply a file with the originally staged
 bytes. Use `stop` before starting a new activation if the source has changed.
-Goose can also load instructions from agent-writable configuration and its
-working directory.
+The harness can also load instructions from agent-writable configuration and
+its working directory.
 `prompt rollback` reselects the prior approved revision, and `prompt clear`
 returns to the prompt from the agent configuration. Clear the active prompt
 before rolling back to the original worker.
@@ -252,7 +263,8 @@ confirmation time for the running worker. A restart or reconfiguration makes
 that confirmation historical. The command takes no message or credential
 details. Routine status does not send messages or call providers.
 
-For recovery onto a clean host, see [Back up and restore a dedicated Goose agent](recovery.md).
+For Goose recovery onto a clean host, see [Back up and restore a dedicated Goose agent](recovery.md).
+That procedure doesn't cover Pi sessions or provider settings.
 
 ## Same-account alternative
 
@@ -270,5 +282,5 @@ uninstall remain available. Same-account unit refresh on start differs from the
 frozen dedicated worker/tool payload described above.
 
 For either route, follow the [quickstart](quickstart.md#create-and-configure)
-from preflight and creation through shared Goose setup, relay admission and a
+from preflight and creation through provider setup, relay admission and a
 first reply.

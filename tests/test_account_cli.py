@@ -232,6 +232,80 @@ class DedicatedCliTests(unittest.TestCase):
     def create(self):
         return self.call("create", "assistant", "--account", "fixture", "--config", str(self.config))
 
+    def test_hold_proves_absence_without_trusting_target_and_release_stays_stopped(self):
+        original = self.create()
+        self.call("start", "assistant")
+        self.requests.clear()
+        self.model.effects.clear()
+        held = self.call("hold", "assistant")
+        self.assertEqual(self.model.effects, ["disable", "stop", "unlink-unit", "reload"])
+        self.assertFalse(self.model.loaded or self.model.enabled or self.model.active)
+        self.assertTrue(held["hold"]["worker_cgroup_empty"])
+        self.assertFalse(held["hold"]["access_revoked"])
+        self.assertIn("external access remain", self.call("status", "assistant", structured=False))
+        self.assertEqual(self.call("hold", "assistant"), held)
+        self.assertEqual(self.call("fleet")["agents"][0]["hold"], held["hold"])
+        for op in ("start", "restart", "delete", "stop"):
+            self.assertEqual(self.call(op, "assistant", success=False)["code"], "agent_held")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.model.effects, ["disable", "stop", "unlink-unit", "reload"])
+        # An orphaned wants link can take effect when the service reappears.
+        self.model.enabled = True
+        released = self.call("release", "assistant")
+        self.assertEqual(self.model.effects[-2:], ["disable", "stop"])
+        self.assertNotIn("hold", released)
+        self.assertTrue(self.model.loaded)
+        self.assertFalse(self.model.enabled or self.model.active)
+        self.assertEqual(self.target_doc["desired"], "stopped")
+        self.assertEqual(self.call("start", "assistant")["identity"], original["identity"])
+
+    def test_hold_and_release_recover_after_interruption_and_refuse_foreign_fragments(self):
+        original = self.create()
+        self.call("start", "assistant")
+        self.model.fail = "unlink-unit"
+        self.call("hold", "assistant", success=False)
+        self.assertEqual(self.call("start", "assistant", success=False)["code"], "agent_held")
+        self.assertEqual(self.call("status", "assistant", success=False)["code"], "hold_unverified")
+        self.model.fail = None
+        self.assertTrue(self.call("hold", "assistant")["hold"]["managed_restart_blocked"])
+        self.model.files[self.model.unit_path] = b"foreign"
+        self.call("release", "assistant", success=False)
+        self.assertEqual(self.model.files.pop(self.model.unit_path), b"foreign")
+        self.model.fail = "publish"
+        self.call("release", "assistant", success=False)
+        self.assertEqual(self.call("start", "assistant", success=False)["code"], "agent_held")
+        self.model.fail = None
+        released = self.call("release", "assistant")
+        self.assertEqual(released["identity"], original["identity"])
+        self.assertEqual(released["desired"], "stopped")
+
+    def test_hold_refuses_remaining_processes_without_removing_the_unit(self):
+        self.create()
+        self.model.overrides["ControlGroup"] = "/synthetic"
+        with patch("buzz_server.account_supervisor.cgroup_empty", return_value=False):
+            self.assertEqual(self.call("hold", "assistant", success=False)["code"], "stop_unverified")
+        self.assertIn(self.model.unit_path, self.model.files)
+        self.assertEqual(self.call("start", "assistant", success=False)["code"], "agent_held")
+        self.model.overrides.clear()
+        self.assertTrue(self.call("hold", "assistant")["hold"]["managed_restart_blocked"])
+
+    def test_hold_restores_the_original_exec_worker_as_exec(self):
+        self.create()
+        self.model.overrides.update(Type="exec", NotifyAccess="none")
+        unit = AccountSystemd(self.model).content(legacy=True)
+        self.model.files[self.model.unit_path] = self.model.loaded_definition = unit
+        original = AccountSystemd.root_file
+
+        def legacy(supervisor, path, **options):
+            if self.model.files.get(path) == unit and options.get("exact", True):
+                return "exec"
+            return original(supervisor, path, **options)
+
+        with patch.object(AccountSystemd, "root_file", legacy):
+            self.call("hold", "assistant")
+            self.call("release", "assistant")
+        self.assertEqual(self.model.loaded_definition, unit)
+
     def test_profile_is_public_only_and_preserves_runtime_and_policy(self):
         original = read_json(self.config)
         write_json(self.config, {**original, "sender_policy": {"mode": "allowlist", "allowlist": ["ef" * 32]}})
@@ -364,8 +438,10 @@ class DedicatedCliTests(unittest.TestCase):
     def test_dedicated_codex_lifecycle_preserves_harness_and_identity(self):
         self.check_harness_lifecycle("codex", "Codex", "codex", "codex-acp")
 
-    def test_dedicated_pi_lifecycle_preserves_harness_and_identity(self):
+    @patch("buzz_server.runtime.node_version")
+    def test_dedicated_pi_lifecycle_preserves_harness_and_identity(self, node):
         self.check_harness_lifecycle("pi", "Pi", "pi", "pi-acp")
+        node.assert_called()
 
     def test_dedicated_claude_lifecycle_preserves_harness_and_identity(self):
         self.check_harness_lifecycle("claude-code", "Claude Code", "claude", "claude-agent-acp")
@@ -380,6 +456,9 @@ class DedicatedCliTests(unittest.TestCase):
         created = self.create()
         self.assertEqual(created["configuration"]["harness"], kind)
         self.assertEqual(created["configuration"]["provider"], kind + "-managed")
+        if kind == "pi":
+            self.assertEqual(created["configuration"]["tool_permissions"], cli.pi.permissions())
+            self.assertIn(cli.pi.WARNING, self.call("status", "assistant", structured=False))
         self.assertEqual(self.requests[-1][1]["config"]["harness"], alternate["harness"])
         self.assertEqual({entry.args[0] for entry in check.call_args_list},
                          {"/usr/local/bin/" + cli_name, alternate_command})
@@ -829,7 +908,7 @@ class DedicatedCliTests(unittest.TestCase):
             prompts.append(prompt)
             return answers.pop(0)
         with patch("builtins.input", side_effect=answer), patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True):
-            output = self.call("create", "assistant", "--account", "fixture", structured=False)
+            output = self.call("create", "assistant", "--account", "fixture", "--harness", "goose", structured=False)
         self.assertIn("Buzz identity: " + "cd" * 32, output)
         self.assertIn("created and left stopped", output)
         self.assertIn("inference configure assistant", output)
@@ -841,9 +920,55 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertFalse(answers)
         self.acquire.assert_not_called()
 
+    def test_default_dedicated_pi_is_verified_before_questions_and_never_silently_substituted(self):
+        with (patch("sys.stdin.isatty", return_value=True),
+              patch.object(cli.pi, "preflight", side_effect=Error("prerequisite_missing", "Pi unavailable")),
+              patch("builtins.input") as ask):
+            self.call("create", "assistant", "--account", "fixture", structured=False, success=False)
+            ask.assert_not_called()
+            self.assertFalse(self.bindings.path("assistant").exists())
+        report = {"pi": "1.10.0", "pi_acp": "0.0.36", "node": "24.24.0"}
+        with (patch("sys.stdin.isatty", return_value=True), patch.object(cli.pi, "preflight", return_value=report),
+              patch("buzz_server.runtime.node_version"), patch("buzz_server.runtime.check_system_tool"),
+              patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "", "yes"])):
+            output = self.call("create", "assistant", "--account", "fixture", structured=False)
+        self.assertIn("Pi 1.10.0", output)
+        self.assertIn(cli.pi.WARNING, output)
+        self.assertEqual(self.call("status", "assistant")["configuration"]["harness"], "pi")
+
+    def test_implicit_goose_retry_keeps_original_harness(self):
+        self.bindings.reserve("assistant", "fixture")
+        write_json(manifest_path(self.bindings, "assistant"), {"version": 1, "id": "assistant", "phase": "creating",
+                   "identity": None, "revision": 1, "desired": "stopped"})
+        with (patch("sys.stdin.isatty", return_value=True), patch.object(cli.pi, "preflight") as preflight,
+              patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "", "yes"])):
+            self.call("create", "assistant", "--account", "fixture", structured=False)
+        preflight.assert_not_called()
+        self.assertEqual(self.call("status", "assistant")["configuration"]["harness"], "goose")
+
+    def test_login_reminders_are_explicit_private_and_preserve_other_entries(self):
+        self.create()
+        path = self.store.root / "login-deadlines.json"
+        self.run.reset_mock()
+        write_json(path, {"other": "2027-01-08T23:59:59Z"})
+        command = ("inference", "remind", "assistant")
+        with patch.object(release, "before_command", side_effect=AssertionError("no update offer")):
+            self.assertIn("2027-01-08 00:00 UTC", self.call(*command, "2027-01-08", structured=False))
+            self.assertEqual(read_json(path)["assistant"], "2027-01-08T00:00:00Z")
+            saved = self.call(*command, "2027-01-08T09:00:00Z")
+            self.assertEqual(saved["login_deadline"], 1799398800)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(self.call(*command, "2027-02-30", success=False)["code"], "usage")
+            self.assertIsNone(self.call(*command, "--clear")["login_deadline"])
+            self.assertEqual(read_json(path), {"other": "2027-01-08T23:59:59Z"})
+            atomic(path, b"SYNTHETIC-PRIVATE")
+            self.assertEqual(self.call(*command, "--clear", success=False)["code"], "unsafe_state")
+            self.assertEqual(path.read_bytes(), b"SYNTHETIC-PRIVATE")
+        self.run.assert_not_called()
+
     def test_cancel_at_operator_key_leaves_no_agent_state(self):
         with patch("builtins.input", side_effect=["", "", "", "wrong", EOFError]), patch("sys.stdin.isatty", return_value=True):
-            self.call("create", "assistant", "--account", "fixture", structured=False, success=False)
+            self.call("create", "assistant", "--account", "fixture", "--harness", "goose", structured=False, success=False)
         self.assertFalse(self.bindings.path("assistant").exists())
         self.run.assert_not_called()
 
@@ -867,7 +992,7 @@ class DedicatedCliTests(unittest.TestCase):
                 self.entry.pw_uid += 1
             return value
         with patch("builtins.input", side_effect=answer), patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True):
-            self.call("create", "assistant", "--account", "fixture", structured=False, success=False)
+            self.call("create", "assistant", "--account", "fixture", "--harness", "goose", structured=False, success=False)
         self.run.assert_not_called()
         self.assertFalse(self.bindings.path("assistant").exists())
 
@@ -984,6 +1109,26 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertIs(result["buzz_response_verified"], False)
         self.run.assert_not_called()
 
+    def test_pi_preflight_is_explicit_and_keeps_credentials_private(self):
+        checks = ("doctor", "--account", "fixture", "--harness", "pi")
+        with (patch("buzz_server.account_process.run", return_value=SimpleNamespace(returncode=0, stdout=b"systemd")),
+              patch.object(cli.pi, "package_version", side_effect=lambda *args: args[-1]),
+              patch("buzz_server.runtime.node_version", return_value=(24, 10, 0)),
+              patch("buzz_server.release.before_command") as offer):
+            data = self.call(*checks)
+            self.assertEqual(data["pi"]["node"], "24.10.0")
+            self.assertFalse(data["credentials_checked"])
+            self.assertFalse(data["buzz_response_verified"])
+            self.assertEqual(data["pi"]["tool_permissions"]["approval"], "unattended")
+            self.assertIsNone(data["pi"]["tool_permissions"]["active_tools"])
+            plain = self.call(*checks, structured=False)
+            self.assertIn("Pi 1.10.0, pi-acp 0.0.36, Node.js 24.10.0", plain)
+            self.assertIn("without asking", plain)
+            self.assertIn("--harness pi", plain)
+            offer.assert_not_called()
+        self.run.assert_not_called()
+        self.assertEqual(self.call("doctor", "--harness", "pi", success=False)["code"], "usage")
+
     def test_retired_management_unit_warning_is_read_only_and_plain_text_only(self):
         self.create()
         self.units.mkdir(exist_ok=True)
@@ -1088,7 +1233,7 @@ class DedicatedCliTests(unittest.TestCase):
                     "revision": 1, "desired": "stopped"})
             return value
         with patch("builtins.input", side_effect=answer), patch("sys.stdin.isatty", return_value=True):
-            self.call("create", "assistant", "--account", "fixture", structured=False, success=False)
+            self.call("create", "assistant", "--account", "fixture", "--harness", "goose", structured=False, success=False)
         self.run.assert_not_called()
         self.assertEqual(read_json(manifest_path(self.bindings, "assistant"))["identity"], "ef" * 32)
 
