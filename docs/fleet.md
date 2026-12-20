@@ -22,6 +22,10 @@ again after the change settles.
 
 ## Decide what needs attention
 
+For **Recovery in progress**, use `buzz-server recover status ID` on that
+host. [Recovery](recover.md) keeps autostart off during the reply trial.
+An ordinary release or start stays blocked until recovery finishes.
+
 | Group | What to check |
 | --- | --- |
 | Act now | An unexpected stop, a requested stop with a service or autostart still present, a recent worker, relay or harness failure, or a past login reminder for an agent meant to run. |

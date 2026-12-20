@@ -43,7 +43,8 @@ def parser():
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
-    from . import fleet, iron, move
+    from . import fleet, iron, move, recovery
+    recovery.register(commands, Parser)
     fleet.register(commands, Parser)
     iron.register(commands, Parser)
     move.add_commands(commands, Parser)
@@ -263,6 +264,9 @@ def execute(args):
     if args.operation == "move":
         from . import move
         return move.execute(args)
+    if args.operation == "recover":
+        from . import recovery
+        return recovery.execute(args)
     if args.operation == "account-plan":
         plan = account_plan(args.account)
         if args.id:
@@ -345,6 +349,9 @@ def execute(args):
                      and not bindings.path(args.id).exists() and not bindings.path(args.id).is_symlink()
                      else store.lock())
     with account_guard:
+        if hasattr(args, "id") and args.id:
+            from . import recovery
+            recovery.guard(store, args)
         if args.operation == "create" and args.account:
             return create_dedicated(args, bindings, selected, dedicated_guided, expected_identity)
         if args.operation == "list":
@@ -577,6 +584,9 @@ def account_plan(name):
 
 
 def render(operation, data):
+    if operation == "recover":
+        from . import recovery
+        return recovery.render(data)
     if operation == "stop" and data.get("iron_pending"):
         return (f"{data['id']} stopped. The Iron change remains pending.\n"
                 f"Finish with buzz-server iron connect {data['id']} --resume.")
@@ -619,6 +629,11 @@ def render(operation, data):
         return ("Local preflight passed. The systemd user manager and local Buzz, buzz-acp, Goose and "
                 f"OpenSSL secp256k1 interfaces were verified.\nGoose executable: {data['goose_path']}\n{DOCTOR_SCOPE}")
     if "service_state" in data:
+        if data.get("recovery_active"):
+            ident = data["id"]
+            return (f"{ident} · Recovery in progress · system unit {data['service_state']}\n"
+                    f"Buzz identity: {data['identity']}\n"
+                    f"Read the verified step and next action with buzz-server recover status {ident}.")
         if "hold" in data or operation == "release":
             from . import hold
             return hold.render(data)
@@ -726,7 +741,7 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if (operation not in {"move", "fleet", "iron", "hold", "release"}
+        if (operation not in {"move", "recover", "fleet", "iron", "hold", "release"}
                 and (operation != "doctor" or not args.account)
                 and (operation != "inference" or args.inference_operation != "remind")):
             release.before_command(prefix, operation, structured,

@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Real Iron, Pi and Buzz with a disposable CA and a loopback HTTPS model."""
 import argparse
+from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -103,7 +104,8 @@ def outage(port, route, model, env, work):
     pi.require(model.connections == before and model.requests == 2 and not model.rejected.is_set())
 
 
-def trial(root, args):
+@contextmanager
+def gateway(root, args):
     with patch.object(Path, "home", return_value=root):
         binary = Path(iron.execute(args)["binary"])
     model = TLSModel(root, args)
@@ -145,15 +147,6 @@ def trial(root, args):
                 proxy.kill()
                 proxy.wait(timeout=5)
 
-    def after_reply(server, worker_env, work):
-        pi.require(server.requests == 2 and proxy.poll() is None)
-        home = Path(worker_env["PI_CODING_AGENT_DIR"])
-        pi.require(model.key not in (home / "models.json").read_text() and model.key not in json.dumps(worker_env))
-        print("PASS Iron brokered both Pi requests with a disposable credential", flush=True)
-        stop()
-        outage(port, route, model, worker_env, work)
-        print("PASS closed proxy prevented startup and Pi did not fall back on a 503", flush=True)
-
     try:
         deadline = time.monotonic() + 10
         while True:
@@ -163,13 +156,27 @@ def trial(root, args):
             except ConnectionRefusedError:
                 pi.require(time.monotonic() < deadline and proxy.poll() is None)
                 time.sleep(0.1)
+        yield model, route, port, proxy, stop
+    finally:
+        stop()
+        model.server_close()
+
+
+def trial(root, args):
+    with gateway(root, args) as (model, route, port, proxy, stop):
+        def after_reply(server, worker_env, work):
+            pi.require(server.requests == 2 and proxy.poll() is None)
+            home = Path(worker_env["PI_CODING_AGENT_DIR"])
+            pi.require(model.key not in (home / "models.json").read_text() and model.key not in json.dumps(worker_env))
+            print("PASS Iron brokered both Pi requests with a disposable credential", flush=True)
+            stop()
+            outage(port, route, model, worker_env, work)
+            print("PASS closed proxy prevented startup and Pi did not fall back on a 503", flush=True)
+
         print("PASS Iron denied an unlisted CONNECT destination", flush=True)
         plain_http(port, model)
         print("PASS plain HTTP retained only the placeholder", flush=True)
         pi.trial(root, args, model_factory=lambda: model, iron=route, after_reply=after_reply)
-    finally:
-        stop()
-        model.server_close()
 
 
 def main():

@@ -15,6 +15,54 @@ agent through both the CLI and systemd. Release must leave the same agent
 stopped. Both source and installed release modes passed on a disposable
 Ubuntu 24.04.5 amd64 guest with the real user manager and pinned Buzz pair.
 
+## Dedicated Pi recovery
+
+The [recovery tests](../tests/test_recovery.py) drive the CLI through
+two synthetic system managers, account bindings, configuration and
+separate private receipts. They deliberately interrupt unit removal,
+destination publication, configuration, trial start and enablement.
+Check that recovery refuses ordinary starts and worker changes, that
+an uncertain start is only observed and that a lost acknowledgement
+doesn't publish a second unit. The Iron case checks the actual unit
+arguments on both hosts, different proxy selections, the original
+prompt snapshot, mandatory audit confirmation and rollback after
+verified exclusion. It simulates the system authority and target reports.
+
+For the [Pi session and signed reply trial](../scripts/acceptance_recovery.py),
+use the same pinned package stage and verified Buzz pair as the adapter
+checks. In a disposable loopback-only environment with no more than two
+CPUs, 2 GiB and 256 tasks, run as an unprivileged test user.
+
+```sh
+timeout 180s /usr/bin/python3 -IB scripts/acceptance_recovery.py \
+  --disposable --stage "$stage" --tools "$tools" --node "$node"
+```
+
+For the protected trial add `--archive "$archive" --ca /etc/iron-trial.pem
+--key "$key"` using the [disposable Iron setup](iron.md#disposable-verification).
+The [verification workflow](../.github/workflows/verify.yml) runs this
+variant with a new gateway and disposable credential for each phase.
+
+Both trials passed on 2026-12-20 on isolated Ubuntu 24.04 amd64 using
+Buzz 0.5.30, Pi 1.10.0, pi-acp 0.0.36 and Node 24.24.0. Iron was 0.65.0.
+Pi wrote a saved session and a separate workspace token. A damaged transfer
+was refused. Losing the acknowledgement after target publication and
+retrying left the key file in place. Pi's native `--continue` supplied
+the original history to the local Chat Completions fixture and a shell
+tool read the workspace token. The session ID was unchanged. A real
+Pi ACP turn produced a signed reply checked by file and relay query.
+After the destination process group exited and its home was set aside,
+the original source signed a different fresh reply. Protected turns
+required TLS credential substitution by the current gateway.
+
+The fixture uses separate private directories under one non-root UID,
+a substituted NSS home, local relay and model fixtures and staged npm
+tools. It simulates host exclusion, transfer and fresh sign-in. It does
+not establish physical fencing, off-host transport security, production
+relay admission, external provider behavior or real firewall policy.
+Before a production move, rehearse [the procedure](recover.md) with a
+disposable agent and existing accounts on the intended host pair.
+
 ## Dedicated Pi reboot trial
 
 On 2026-12-20 a disposable Ubuntu 24.04.5 amd64 QEMU/KVM guest with two

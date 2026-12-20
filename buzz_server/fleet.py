@@ -31,6 +31,7 @@ REASONS = {
     "account_binding": "Account or binding changed",
     "unit_conflict": "Unit could not be verified",
     "account_incomplete": "Interrupted create or delete",
+    "recovery": "Recovery in progress",
     "deployment_incomplete": "Interrupted worker or prompt change",
     "configuration_incomplete": "Interrupted configuration change",
     "obsolete_config": "Obsolete configuration",
@@ -182,6 +183,8 @@ def dedicated(row, store, observe):
     if doc["phase"] == "deleted":
         return None
     row.update(desired=doc["desired"], harness=doc.get("harness", "goose"))
+    if "recovery" in doc:
+        row["reasons"].append("recovery")
     bound = bindings.load(ident)
     row["uid"] = bound.uid
     row["account"] = bound.account
@@ -293,7 +296,7 @@ def prioritize(row, deadline, now, through):
         reasons.append("transition")
     elif not row["runtime_started"]:
         reasons.append("readiness_unknown")
-    if row["autostart"] is not True:
+    if row["autostart"] is not True and "recovery" not in reasons:
         reasons.append("autostart")
 
     def recent(stage):
@@ -387,6 +390,8 @@ def signal(entry, now, *, detail=False):
 def next_step(row):
     reasons = row["reasons"]
     ident = row["id"]
+    if "recovery" in reasons:
+        return f"Read the private receipt with buzz-server recover status {ident}"
     if row["error"] == "account_incomplete":
         return "Check the original create or delete command before retrying."
     if row["error"] == "deployment_incomplete":
@@ -471,7 +476,7 @@ def render(data):
         notes = [REASONS[r] for r in row["reasons"]]
         if row["hold"]:
             notes.append("On hold. Managed restarts blocked. External access remains.")
-            if data["detail"]:
+            if data["detail"] and "recovery" not in row["reasons"]:
                 notes.append(f"Restore stopped with buzz-server release {row['id']}")
         if data["detail"]:
             notes.extend(detail(row, data))
