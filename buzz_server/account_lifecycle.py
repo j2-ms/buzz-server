@@ -101,9 +101,12 @@ def load(bindings, ident):
     optional = {"creation_id", "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
                 "enrolled_owner", "owner_expires", "profile_change_pending", "owner_full",
-                "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation", "recovery"}
+                "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation", "recovery", "retired"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
             or not iron_route.valid_manifest(value)
+            or "retired" in value and (not isinstance(value["retired"], str)
+                    or not re.fullmatch("[0-9a-f]{32}", value["retired"]) or value.get("hold") != "held"
+                    or "recovery" in value or value.get("harness") != "pi")
             or "recovery" in value and (not isinstance(value["recovery"], str)
                     or not re.fullmatch("[0-9a-f]{32}", value["recovery"]) or value.get("harness") != "pi"
                     or value["phase"] not in ("creating", "ready") or value["identity"] is None)
@@ -402,6 +405,7 @@ class Lifecycle:
                                                     else config.sender_summary(doc))},
                 "unit": self.binding.service, "service_scope": "system", "phase": doc["phase"],
                 **({"recovery_active": True} if "recovery" in doc else {}),
+                **({"retired": True} if "retired" in doc else {}),
                 "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
                 **({"iron": iron.report(doc, state)} if "iron" in doc else {})}
 
@@ -477,6 +481,16 @@ class Lifecycle:
 
     def execute(self, args, doc):
         op = args.operation
+        if "retired" in doc:
+            if op in {"show", "status"}:
+                return self.view(doc)
+            if op != "delete":
+                raise Error("agent_retired", "This copy was retired after recovery. It cannot start or be released.")
+            # Keep the removal journal. The ordinary deletion path verifies
+            # detachment again before removing the private target definition.
+            hold.system_state(self, doc)
+            doc.pop("retired")
+            doc.pop("hold")
         if op == "stop" and "iron_pending" in doc:
             return iron.stop_pending(doc, self)
         iron.guard(args, doc)

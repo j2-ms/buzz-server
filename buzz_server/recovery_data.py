@@ -9,7 +9,7 @@ from .errors import Error
 OPERATIONS = ("preview", "backup", "rehearse", "restore", "verify", "configuration", "reconcile")
 FAILURES = {
     "definition": "Check the Pi configuration, revision, prompt, identity and unsupported owner grants.",
-    "data": "Check target ownership, private modes, links, file limits and supported Pi sessions.",
+    "data": "Check target ownership, private modes, links and file limits. Forked or unsupported Pi sessions block backup.",
     "backup": "Check the private backup, transfer completeness, attempt and expected data digest.",
     "occupied": "Destination data already exists or differs from this attempt. Keep it intact and inspect offline.",
 }

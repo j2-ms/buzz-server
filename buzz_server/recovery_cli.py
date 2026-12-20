@@ -52,6 +52,10 @@ def register(commands, parser):
     finish = command("finish", "Read back a fresh signed thread and enable autostart only after verification")
     finish.add_argument("--events", type=Path, help="Check a private signed [mention, reply] JSON pair instead of querying the relay")
     command("exclude", "Stop and hold the destination, then write private evidence for rollback")
+    retire = command("retire", "End the rollback window and permanently retire the held copy")
+    retire.add_argument("--proof", type=Path, required=True, help="Authenticated complete.json from the active host")
+    retire.add_argument("--confirm-complete", required=True, action="store_true",
+                        help="I verified the other host completed recovery and no longer need this rollback path")
     rollback = command("rollback", "Restore the source stopped, after excluding the destination")
     rollback.add_argument("--proof", type=Path, required=True, help="Authenticated excluded.json from the destination")
     rollback.add_argument("--destination-excluded", required=True, action="store_true",
@@ -91,6 +95,7 @@ def report(backup, *, receipt=None, step=None, approval=None, account=None, args
             data.update(challenge=record["trial"]["challenge"], invocation=record["trial"]["invocation"])
         if step == "complete":
             data["reply_event"] = record["reply"]
+            data["proof"] = str(receipt.folder / "complete.json")
     data["next"] = next_action(data, args)
     return data
 
@@ -104,7 +109,8 @@ def next_action(data, args=None):
                 f"  {cmd}backup {ident} --config {argument(args.config)}{option} --approve {data['approval']}")
     if step == "saved":
         return ("Keep the source excluded. Transfer the two backups separately over authenticated encrypted channels.\n"
-                f"On the clean host, run\n  {cmd}rehearse {ident} --account ACCOUNT --backup operator.json --check {data['check']}")
+                f"On the clean host, run\n  {cmd}rehearse {ident} --account ACCOUNT --backup operator.json --check {data['check']}\n"
+                f"After successful cutover, see {cmd}retire --help to close the rollback window.")
     if step == "rehearsed":
         route = (" --proxy URL --destination HOST --ca FILE --egress-restricted --iron-authorized"
                  if data["iron_required"] else "")
@@ -128,7 +134,11 @@ def next_action(data, args=None):
         return (f"Keep the destination fenced. Send excluded.json back privately. On the source, run\n"
                 f"  {cmd}rollback {ident} --proof excluded.json --destination-excluded")
     if step == "complete":
-        return "Keep the other host fenced. Secure retained state and backups, and review external access separately."
+        return ("Keep the other host fenced. When the rollback window closes, return complete.json privately.\n"
+                f"On the held host, run\n  {cmd}retire {ident} --proof complete.json --confirm-complete")
+    if step == "retired":
+        return ("Keep this copy offline. Secure retained keys, sessions and backups and review external access.\n"
+                f"To remove it from management while retaining private data, run buzz-server delete {ident}.")
     if step == "returned":
         return f"Keep all backups offline. When ready, run buzz-server start {ident}."
     return f"Keep both copies offline. Continue the interrupted step with {cmd}resume {ident}."
@@ -161,6 +171,7 @@ def render(data):
         lines += ["", "Proof  " + argument(data["proof"]), "The account, keys, sessions, work and external access remain."]
     if step == "complete":
         lines.append("  Signed reply  " + data["reply_event"])
+        lines.append("  Proof  " + argument(data["proof"]))
     if "receipt" in data:
         lines += ["", f"Last recorded on this {data['role']}. Check live state separately with buzz-server status {ident}."]
     return "\n".join([*lines, "", data["next"]])

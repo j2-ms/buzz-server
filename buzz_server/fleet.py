@@ -185,6 +185,8 @@ def dedicated(row, store, observe):
     row.update(desired=doc["desired"], harness=doc.get("harness", "goose"))
     if "recovery" in doc:
         row["reasons"].append("recovery")
+    if "retired" in doc:
+        row["retired"] = True
     bound = bindings.load(ident)
     row["uid"] = bound.uid
     row["account"] = bound.account
@@ -474,7 +476,9 @@ def render(data):
         name = config.HARNESS_NAMES.get(row["harness"], "unknown harness")
         lines.append(f"  {paint(row['id'])}   {name}   {row['scope']}   {row['service'] or 'unknown'}")
         notes = [REASONS[r] for r in row["reasons"]]
-        if row["hold"]:
+        if row.get("retired"):
+            notes.append("Retired on this host. No managed restart or release. Private data and access remain.")
+        elif row["hold"]:
             notes.append("On hold. Managed restarts blocked. External access remains.")
             if data["detail"] and "recovery" not in row["reasons"]:
                 notes.append(f"Restore stopped with buzz-server release {row['id']}")

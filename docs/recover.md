@@ -40,9 +40,10 @@ or change harnesses to pass a check.
   session selector. A new Buzz thread can start a fresh ACP session.
 - **Exclusions** include dotfiles and hidden directories anywhere in work,
   files named `auth.json`, `models.json` or `settings.json`, other session
-  directories, forked sessions with a parent link, the remaining harness
+  directories, the remaining harness
   home, caches, logs, login reminders, service definitions and old deployments.
-  Unsupported entries in the selected session directory stop the backup.
+  A forked session with a parent link or another unsupported entry in
+  the selected session directory stops preview and backup.
   Messages and channel membership stay with the relay.
 - **Bounds** are 2,048 entries, 64 MiB in total, 16 MiB per file, 2 MiB
   per session line and 32 nested workspace directories. Use private
@@ -178,8 +179,9 @@ one trial on the destination.
 buzz-server recover start assistant --source-excluded --access-ready
 ```
 
-Autostart stays off. As the configured owner, mention only this agent
-in a Buzz channel and send the printed request for the fresh code.
+Autostart stays off. As the configured owner, start a new top-level
+message in a Buzz channel. Mention only this agent and send the printed
+request for the fresh code.
 Wait for the agent to reply with just that code in the same thread.
 For Iron, check the fresh request and credential substitution in the
 gateway audit and run the printed `buzz-server iron verify assistant
@@ -197,6 +199,30 @@ reply linkage. A signed provider error fails. A changed worker invalidates
 the trial. Only a verified thread and any required current Iron confirmation
 allow autostart and ordinary management. Keep the other side excluded.
 Record downtime through this check and verify the restored work.
+
+## Retire the held copy
+
+Keep the other host fenced while deciding whether to roll back. After
+the rollback window closes, transfer only the active host's private
+`complete.json` over the authenticated operator channel. Verify the
+agent, thread and active host independently. The receipt connects the
+attempt, backup, host and signed reply ID. It relies on your confirmation
+and authenticated transport.
+
+On the **held** host, run
+
+```sh
+buzz-server recover retire assistant --proof complete.json --confirm-complete
+```
+
+This ends rollback permanently for this installation. It checks the
+removed unit and empty cgroup again and keeps the service absent. The
+retired copy leaves the attention list. Neither start nor release can
+reopen it. Keep it for reference or run `buzz-server delete assistant`
+to remove it from management. Private state and the reserved ID remain.
+For a future move use a clean destination. After a successful rollback,
+the same procedure retires the held destination using the source's
+completion receipt.
 
 ## If interrupted
 

@@ -26,7 +26,11 @@ an uncertain start is only observed and that a lost acknowledgement
 doesn't publish a second unit. The Iron case checks the actual unit
 arguments on both hosts, different proxy selections, the original
 prompt snapshot, mandatory audit confirmation and rollback after
-verified exclusion. It simulates the system authority and target reports.
+verified exclusion. Exercise retirement after a successful move and
+rollback. The held host must reject mismatched completion receipts and
+all later starts and releases, including on a lost acknowledgement.
+Deletion must keep private files. These tests simulate the system
+authority and target reports.
 
 For the [Pi session and signed reply trial](../scripts/acceptance_recovery.py),
 use the same pinned package stage and verified Buzz pair as the adapter

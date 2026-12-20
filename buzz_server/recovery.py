@@ -6,6 +6,7 @@ import time
 from . import account_lifecycle as lifecycle
 from . import hold, move, pi, recovery_data, recovery_deployment as deployment
 from .account_commands import Commands
+from .account_deployment import digest
 from .account_supervisor import AccountSystemd
 from .accounts import Bindings, account, binding_for
 from .errors import Error
@@ -214,8 +215,7 @@ def withdraw(manager, doc, receipt):
 def rollback(args, manager, doc, receipt):
     require(receipt.source and receipt.step == "saved", busy(doc["id"]))
     proof = load_file(args.proof)
-    from .account_deployment import digest
-    require(isinstance(proof, dict) and digest(proof.get("destination"), 64)
+    require(isinstance(proof, dict) and type(proof.get("version")) is int and digest(proof.get("destination"), 64)
             and proof["destination"] != receipt.record["host"]
             and proof == {"version": 1, "attempt": receipt.record["attempt"], "backup": receipt.record["backup"],
                           "destination": proof["destination"], "excluded": True} and proof["excluded"] is True,
@@ -224,6 +224,31 @@ def rollback(args, manager, doc, receipt):
     private_data(manager, receipt.backup, "verify")
     receipt.mark("rolling_back")
     reopen(manager, doc, receipt)
+
+
+def retire(args, manager, doc, receipt):
+    """Close rollback permanently. No service install, start or target writes."""
+    record = receipt.record
+    hold.system_state(manager, doc)
+    if receipt.step != "retiring":
+        require(receipt.step == ("saved" if receipt.source else "excluded"), busy(doc["id"]))
+        proof = load_file(args.proof)
+        require(isinstance(proof, dict) and type(proof.get("version")) is int
+                and digest(proof.get("host"), 64) and digest(proof.get("reply"), 64)
+                and proof["host"] != record["host"]
+                and (receipt.source or proof["host"] == receipt.backup["source"])
+                and proof == {"version": 1, "attempt": record["attempt"], "backup": record["backup"],
+                              "role": "destination" if receipt.source else "source",
+                              "host": proof["host"], "reply": proof["reply"]},
+                "The completion receipt does not match this move. Keep this copy held.")
+        write_json(receipt.folder / "accepted.json", proof)
+        receipt.mark("retiring")
+    if "retired" not in doc:
+        require(doc.get("recovery") == record["attempt"])
+        doc["retired"] = doc.pop("recovery")
+        manager.save(doc)
+    require(doc["retired"] == record["attempt"])
+    receipt.mark("retired")
 
 
 def trial_state(manager, doc, receipt, *, enabled=False):
@@ -291,6 +316,8 @@ def enable(manager, doc, receipt):
                                 "invocation": lifecycle.invocation(state), "revision": doc["revision"]}
     manager.save(doc)
     unlock(manager, doc)
+    write_json(receipt.folder / "complete.json",
+               {key: receipt.record[key] for key in ("version", "attempt", "backup", "role", "host", "reply")})
     receipt.mark("complete")
 
 
@@ -321,11 +348,16 @@ def proceed(args, store, bindings, receipt):
     require(doc["identity"] == backup["identity"] and doc.get("harness") == "pi")
     if receipt.step in FINAL and action == "resume":
         return report(backup, receipt=receipt)
-    if receipt.step not in FINAL | {"excluding", "excluded"}:
+    if receipt.step not in FINAL | {"excluding", "excluded", "retiring"}:
         require(doc["revision"] == (backup["revision"] if receipt.source else 1))
     deployment.check_route(doc, backup["iron_required"])
     manager = lifecycle.Lifecycle(store, binding, interactive=not args.json, doc=doc)
     manager.deployment.guard(None)
+    if action == "retire" or (action == "resume" and receipt.step == "retiring"):
+        require(receipt.step in {"saved", "excluded", "retiring"}, busy(ident))
+        retire(args, manager, doc, receipt)
+        return report(backup, receipt=receipt)
+    require("retired" not in doc and receipt.step != "retiring", busy(ident))
     manager.commands.authenticate()
     if doc.get("recovery") is None:
         if receipt.step == "complete" and not receipt.source and action == "exclude":

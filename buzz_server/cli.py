@@ -629,6 +629,9 @@ def render(operation, data):
         return ("Local preflight passed. The systemd user manager and local Buzz, buzz-acp, Goose and "
                 f"OpenSSL secp256k1 interfaces were verified.\nGoose executable: {data['goose_path']}\n{DOCTOR_SCOPE}")
     if "service_state" in data:
+        if data.get("retired"):
+            return (f"{data['id']} · Retired on this host. The service is absent and cannot be released.\n"
+                    f"Buzz identity: {data['identity']}\nPrivate files and external access remain.")
         if data.get("recovery_active"):
             ident = data["id"]
             return (f"{ident} · Recovery in progress · system unit {data['service_state']}\n"

@@ -15,7 +15,7 @@ from .storage import agent_id, atomic, private_dir, write_json
 
 INVALID = "Cannot verify this recovery record. Keep both copies offline and inspect the private backups."
 MISMATCH = "The backup or selection changed. Repeat the preview or rehearsal before continuing."
-FINAL = {"complete", "returned"}
+FINAL = {"complete", "returned", "retired"}
 STEPS = {
     "stopping": "Preview matched",
     "holding": "Source stopped and disabled",
@@ -29,6 +29,8 @@ STEPS = {
     "trial": "Trial worker ready, autostart off",
     "enabling": "Signed reply and required routing verified",
     "complete": "Signed reply verified, autostart enabled",
+    "retiring": "Operator accepted completion on the other host",
+    "retired": "Retired on this host, service absent and restart blocked",
     "excluding": "Destination withdrawal requested",
     "excluded": "Destination held and service absent",
     "rolling_back": "Destination exclusion checked",

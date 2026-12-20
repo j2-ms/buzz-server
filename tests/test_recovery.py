@@ -328,6 +328,66 @@ class RecoveryFlowTests(unittest.TestCase):
         self.assertIn("recover --help", message["message"])
         self.assertFalse(self.host.store.root.exists())
 
+    def test_retire_after_move_is_terminal_and_preserves_a_safe_delete_path(self):
+        self.restored()
+        self.signed(self.begin())
+        proof = Path(self.finish()["proof"])
+        self.assertEqual(proof.stat().st_mode & 0o777, 0o600)
+        self.switch()
+        model = self.host.model
+        before = model.effects.copy()
+        args = ("--proof", str(proof), "--confirm-complete")
+        valid = read_json(proof)
+        for wrong in ({"version": True}, {"role": "source"}, {"attempt": "11" * 16}, {"backup": "33" * 32}, {"reply": None}):
+            write_json(proof, {**valid, **wrong})
+            self.call("retire", *args, success=False)
+            self.assertEqual(self.call("status")["step"], "saved")
+        write_json(proof, valid)
+        model.files[model.unit_path] = b"foreign"
+        self.call("retire", *args, success=False)
+        model.files.clear()
+        retired = self.call("retire", *args)
+        self.assertEqual(retired["step"], "retired")
+        self.assertTrue(self.cmd("status", self.name)["retired"])
+        self.assertEqual(self.cmd("fleet", "--attention")["agents"], [])
+        self.assertNotIn("buzz-server release", self.cmd("fleet", self.name, structured=False))
+        self.assertIn("Retired", self.cmd("status", self.name, structured=False))
+        self.assertFalse(model.enabled or model.loaded or model.active)
+        for action in ("hold", "release", "start", "stop"):
+            self.assertEqual(self.cmd(action, self.name, success=False)["code"], "agent_retired")
+        self.call("return", "--never-transferred", success=False)
+        self.call("rollback", "--proof", str(proof), "--destination-excluded", success=False)
+        self.assertEqual(self.call("resume")["step"], "retired")
+        self.assertEqual(model.effects, before)
+        self.assertTrue(self.cmd("delete", self.name)["data_retained"])
+        self.cmd("start", self.name, success=False)
+        self.cmd("release", self.name, success=False)
+        self.assertFalse(model.enabled or model.loaded or model.active)
+
+    def test_retire_excluded_destination_after_rollback_recovers_lost_ack(self):
+        self.restored()
+        proof = self.call("exclude")["proof"]
+        self.switch()
+        self.call("rollback", "--proof", proof, "--destination-excluded")
+        self.host.model.overrides["InvocationID"] = "bc" * 16
+        self.signed(self.begin(rollback=True))
+        complete = self.finish()["proof"]
+        self.switch()
+        mark = recovery_record.Receipt.mark
+
+        def lose_ack(receipt, step, **options):
+            if step == "retired":
+                raise OSError()
+            mark(receipt, step, **options)
+
+        with patch.object(recovery_record.Receipt, "mark", lose_ack):
+            self.call("retire", "--proof", complete, "--confirm-complete", success=False)
+        self.cmd("release", self.name, success=False)
+        self.assertEqual(self.call("status")["step"], "retiring")
+        self.assertEqual(self.call("resume")["step"], "retired")
+        self.cmd("start", self.name, success=False)
+        self.assertFalse(self.host.model.loaded or self.host.model.active)
+
     def test_recovery_advice_and_terminal_receipt_survive_upgrade(self):
         self.restored()
         self.assertIn("recover status", self.cmd("fleet", self.name, structured=False))
