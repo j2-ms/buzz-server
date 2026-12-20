@@ -167,6 +167,18 @@ class FleetTests(unittest.TestCase):
         self.assertFalse(data["complete"])
         self.assertEqual(data["agents"][0]["login"]["status"], "unknown")
 
+    def test_unreadable_service_keeps_overdue_reminder_and_epoch_sorts_first(self):
+        self.local("newer")
+        self.local("epoch")
+        self.dedicated("lost")
+        self.system.side_effect = Error("unit_conflict", "unavailable")
+        write_json(self.store.root / "login-deadlines.json",
+                   {"lost": "2020-01-01T00:00:00Z", "newer": "2026-01-01T00:00:00Z", "epoch": "1970-01-01T00:00:00Z"})
+        rows = self.call("--attention")["agents"]
+        self.assertEqual([r["id"] for r in rows], ["epoch", "lost", "newer"])
+        self.assertEqual(rows[1]["priority"], "now")
+        self.assertEqual(rows[1]["reasons"], ["unit_conflict", "login_past"])
+
     def test_saved_reminder_and_iron_advice(self):
         self.dedicated(harness="pi", iron={"proxy": "http://127.0.0.1:8443",
                        "destination": "model.example.test", "ca": "/etc/SYNTHETIC.crt", "sha256": "a" * 64})

@@ -223,8 +223,13 @@ class Acceptance:
         assert self.run("fleet", "disposable")["agents"][0]["hold"] == held["hold"]
         assert self.run("start", "disposable", ok=False)["code"] == "agent_held"
         assert self.systemctl("start", "buzz-server-disposable.service", check=False).returncode
+        wants = units / "default.target.wants"
+        wants.mkdir(exist_ok=True)
+        stale = wants / "buzz-server-disposable.service"
+        stale.symlink_to(units / stale.name)
         released = self.run("release", "disposable")
         assert released["desired"] == "stopped" and released["identity"] == identity
+        assert not stale.is_symlink()
         assert self.run("start", "disposable")["runtime_started"]
         print("PASS hold blocked CLI and systemd starts, release restored the same identity stopped", flush=True)
         self.run("stop", "disposable")

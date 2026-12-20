@@ -277,9 +277,11 @@ def prioritize(row, deadline, now, through):
     row["worker_owner"] = "deployment" if row["scope"] == "system" else "cli"
     if row["scope"] == "system" and row["harness"]:
         row["harness_owner"] = "deployment" if row["harness"] == "goose" else "external"
+    if row["desired"] != "stopped" and login["status"] in {"past", "due"}:
+        reasons.append("login_" + login["status"])
     if row["error"]:
         reasons.insert(0, row["error"])
-        return "check"
+        return "now" if "login_past" in reasons and row["desired"] == "running" else "check"
     if row["desired"] == "stopped":
         if "stop_mismatch" in reasons:
             return "now"
@@ -306,8 +308,6 @@ def prioritize(row, deadline, now, through):
         reasons.append("authorization_failed")
     elif recent("harness") == "failed":
         reasons.append("harness_failed")
-    if login["status"] in {"past", "due"}:
-        reasons.append("login_" + login["status"])
     if any(r in reasons for r in ("unexpected_stop", "worker_failed", "relay_failed",
                                   "authorization_failed", "harness_failed", "login_past")):
         return "now"
@@ -349,7 +349,8 @@ def execute(args):
             row["reasons"].append("shared_uid")
         row["priority"] = prioritize(row, reminders.get(row["id"]), now, through)
     complete = not warnings and not any(row["error"] for row in rows)
-    rows.sort(key=lambda r: (list(GROUPS).index(r["priority"]), r["login"]["deadline"] or float("inf"), r["id"]))
+    rows.sort(key=lambda r: (list(GROUPS).index(r["priority"]), r["login"]["deadline"] is None,
+                             r["login"]["deadline"], r["id"]))
     totals = Counter(row["priority"] for row in rows)
     if args.attention:
         rows = [row for row in rows if row["priority"] not in {"running", "stopped"}]
@@ -401,7 +402,7 @@ def next_step(row):
     if "authorization_failed" in reasons or "login_due" in reasons or "login_past" in reasons:
         if row["iron"]:
             return "Check provider access on the Iron proxy host. Keep direct egress blocked."
-        return f"Check sign-in. To renew, stop first, then run buzz-server inference configure {ident}"
+        return f"To renew, stop first. Run buzz-server inference configure {ident}"
     if "shared_uid" in reasons:
         return "Check the Linux account assignment with the host administrator."
     if reasons:

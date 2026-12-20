@@ -57,12 +57,19 @@ Run `buzz-server release assistant` to restore the service **stopped**
 with autostart disabled. Start explicitly when ready. Dedicated service
 changes use operator sudo. If interrupted, check `buzz-server status assistant`
 and retry the interrupted hold or release before relying on it.
+Release also disables stale enablement links. If the service file went
+missing while a worker was still active, inspect the service locally and
+establish its ownership before stopping it. The CLI cannot authorize a
+stop based only on a unit name. Retry the hold after a verified stop.
 
 ### Plan sign-ins through Monday
 
 If your provider tells you when a login needs renewal, save a reminder
 for the next scan. A date alone means midnight UTC at the start of that day.
-After renewing, change the date or clear it.
+You can enter a past date to flag a missed renewal. A past reminder appears
+under **Act now** if the agent was meant to run, even if the service check
+failed. When the agent's requested state is unreadable, the reminder stays
+with that entry under **Check**. After renewing, change the date or clear it.
 
 ```sh
 buzz-server inference remind assistant 2027-02-01T09:00:00Z

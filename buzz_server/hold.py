@@ -39,8 +39,9 @@ def render(data):
 
 
 def unverified(doc):
-    verb = "release" if doc.get("hold") == "releasing" else "hold"
-    raise Error("hold_unverified", f"Cannot verify the managed service is absent. Check systemd, then retry buzz-server {verb} {doc['id']}.")
+    if doc.get("hold") == "releasing":
+        raise Error("hold_unverified", f"Cannot verify the restored service is stopped and disabled. Check systemd, then retry buzz-server release {doc['id']}.")
+    raise Error("hold_unverified", f"Cannot verify the managed service is absent. Check systemd, then retry buzz-server hold {doc['id']}.")
 
 
 def absent():
@@ -58,10 +59,12 @@ def system_state(lifecycle, doc):
 def user_state(supervisor, doc):
     ident = doc["id"]
     state = supervisor.inspect(ident, missing=True)
+    if state.get("ActiveState") not in {"inactive", "failed"} or state.get("MainPID") != "0":
+        raise Error("hold_unverified", f"Check systemctl --user status {supervisor.name(ident)} locally. "
+                    f"Verify ownership and stop the remaining service before retrying buzz-server hold {ident}.")
     if (doc["hold"] != "held" or os.path.lexists(supervisor.unit_dir / supervisor.name(ident))
             or state.get("LoadState") != "not-found" or state.get("FragmentPath") != ""
-            or state.get("DropInPaths") != "" or state.get("ActiveState") not in {"inactive", "failed"}
-            or state.get("MainPID") != "0" or "ControlGroup" not in state or not cgroup_empty(state["ControlGroup"])):
+            or state.get("DropInPaths") != "" or "ControlGroup" not in state or not cgroup_empty(state["ControlGroup"])):
         unverified(doc)
     return absent()
 
@@ -110,6 +113,8 @@ def system_change(lifecycle, doc, action):
             lifecycle.target("desired", {"identity": doc["identity"], "desired": "stopped"})
             supervisor.journal.unlink()
         supervisor.install()
+        if supervisor.inspect()["UnitFileState"] == "enabled" or not supervisor.stopped():
+            supervisor.stop()
         supervisor.require_disabled(supervisor.inspect())
         del doc["hold"]
     lifecycle.save(doc)
@@ -135,6 +140,9 @@ def user_change(store, supervisor, doc, action):
         user_state(supervisor, doc)
     else:
         supervisor.install(ident)
+        # A stale wants link becomes effective again when the file returns.
+        # Revalidate ownership, disable and stop before clearing the interlock.
+        supervisor.stop(ident)
         if not supervisor.stopped(ident) or supervisor.inspect(ident).get("UnitFileState") not in {"disabled", "static"}:
             unverified(doc)
         del doc["hold"]

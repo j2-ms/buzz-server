@@ -118,10 +118,23 @@ class ManagedTests(unittest.TestCase):
         self.assertTrue(json.loads(self.invoke("hold", "agent")[1])["data"]["hold"]["service_removed"])
         self.assertIn("agent_held", self.invoke("start", "agent")[1])
         self.supervisor.start.assert_not_called()
-        self.supervisor.install.side_effect = lambda _: state.update(LoadState="loaded", UnitFileState="disabled")
+        self.supervisor.install.side_effect = lambda _: state.update(LoadState="loaded", UnitFileState="enabled")
+        self.supervisor.stop.reset_mock()
+        self.supervisor.stop.side_effect = lambda _: state.update(UnitFileState="disabled")
         self.assertEqual(self.invoke("release", "agent")[0], 0)
+        self.supervisor.stop.assert_called_once_with("agent")
         self.assertEqual(Store(self.root).load("agent"), doc)
         self.supervisor.start.assert_not_called()
+
+    def test_missing_unit_with_live_worker_never_authorizes_stop_by_name(self):
+        self.create()
+        self.supervisor.unit_dir = self.base / "units"
+        self.supervisor.inspect.return_value.update(ActiveState="active", MainPID="37", LoadState="not-found")
+        code, result = self.invoke("hold", "agent")
+        self.assertEqual(code, 1)
+        self.assertIn("systemctl --user status synthetic.service", result)
+        self.supervisor.stop.assert_not_called()
+        self.assertIn("agent_held", self.invoke("start", "agent")[1])
 
     def test_clean_create_status_and_runtime_without_model_overrides(self):
         doc = self.create()

@@ -249,7 +249,10 @@ class DedicatedCliTests(unittest.TestCase):
             self.assertEqual(self.call(op, "assistant", success=False)["code"], "agent_held")
         self.assertEqual(self.requests, [])
         self.assertEqual(self.model.effects, ["disable", "stop", "unlink-unit", "reload"])
+        # An orphaned wants link can take effect when the service reappears.
+        self.model.enabled = True
         released = self.call("release", "assistant")
+        self.assertEqual(self.model.effects[-2:], ["disable", "stop"])
         self.assertNotIn("hold", released)
         self.assertTrue(self.model.loaded)
         self.assertFalse(self.model.enabled or self.model.active)
