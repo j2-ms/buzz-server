@@ -43,9 +43,10 @@ def parser():
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
-    from . import fleet, iron, move, recovery
+    from . import fleet, iron, monitor, move, recovery
     recovery.register(commands, Parser)
     fleet.register(commands, Parser)
+    monitor.register(commands, Parser)
     iron.register(commands, Parser)
     move.add_commands(commands, Parser)
     commands.add_parser("version", help="Show the embedded version offline")
@@ -256,6 +257,9 @@ def execute(args):
     if args.operation == "fleet":
         from . import fleet
         return fleet.execute(args)
+    if args.operation == "monitor":
+        from . import monitor
+        return monitor.execute(args)
     if args.operation == "iron" and args.iron_operation == "install":
         from . import iron
         return iron.execute(args)
@@ -584,6 +588,9 @@ def account_plan(name):
 
 
 def render(operation, data):
+    if operation == "monitor":
+        from . import monitor
+        return monitor.render(data)
     if operation == "recover":
         from . import recovery
         return recovery.render(data)
@@ -744,7 +751,7 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if (operation not in {"move", "recover", "fleet", "iron", "hold", "release"}
+        if (operation not in {"move", "recover", "fleet", "monitor", "iron", "hold", "release"}
                 and (operation != "doctor" or not args.account)
                 and (operation != "inference" or args.inference_operation != "remind")):
             release.before_command(prefix, operation, structured,

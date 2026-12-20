@@ -25,6 +25,23 @@ To keep one agent offline, run `buzz-server hold assistant`. This verifies
 the service is absent and its cgroup is empty. Keys and sign-ins
 remain. `buzz-server release assistant` restores the service **stopped**.
 
+## Know when the checks go quiet
+
+```sh
+buzz-server monitor setup
+buzz-server monitor preview
+buzz-server monitor send
+buzz-server monitor enable
+buzz-server monitor status
+```
+
+Give each agent a public alias and paste private URLs at hidden prompts.
+Setup shows a local preview. **Send** tries one check. **Enable** schedules
+it every minute, including after logout with linger. Use a fresh Uptime
+Kuma Push monitor for each host to catch missed checks. Optional HTTPS
+webhooks follow individual incidents through recovery. Keep your existing
+alerts running through the [cutover drill](docs/monitor.md#cutover-drill).
+
 ## Take a Pi agent to a new host
 
 Check the new host first. On the source, capture the current settings,

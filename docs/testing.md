@@ -15,6 +15,27 @@ agent through both the CLI and systemd. Release must leave the same agent
 stopped. Both source and installed release modes passed on a disposable
 Ubuntu 24.04.5 amd64 guest with the real user manager and pinned Buzz pair.
 
+## Outbound monitoring
+
+The [cutover tests](../tests/test_monitor_cutover.py) start an independent
+[HTTPS receiver](../tests/fixture_monitor.py) on loopback with a disposable
+OpenSSL certificate. A legacy checker continues sending on its own token
+while the CLI reports a synthetic worker's failure, material change and
+recovery. Stopping the new checks must expire only the destination at the
+receiver. The receiver uses a shortened 1.5-second timeout. No production
+URL, Kuma installation or external notification account is involved.
+Use a Linux environment with a machine ID, as required for host-bound
+settings. In a disposable container mount a unique synthetic 32-hex-digit
+value read-only at `/etc/machine-id` if the image leaves it empty.
+
+The [lifecycle test](../scripts/acceptance.py) uses a real private systemd
+user manager in both install modes. Check one timer-launched HTTPS push,
+verified removal, then independent detection of the missed check while
+the old checker keeps sending. This tests `--session` and a short receiver
+window. It doesn't establish real linger across logout or boot, a second
+60-second activation, or delivery through a site's notification system.
+Use the [operator drill](monitor.md#cutover-drill) for that environment.
+
 ## Dedicated Pi recovery
 
 The [recovery tests](../tests/test_recovery.py) drive the CLI through
