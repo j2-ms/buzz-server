@@ -101,9 +101,15 @@ def load(bindings, ident):
     optional = {"creation_id", "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
                 "enrolled_owner", "owner_expires", "profile_change_pending", "owner_full",
-                "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation"}
+                "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation", "recovery", "retired"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
             or not iron_route.valid_manifest(value)
+            or "retired" in value and (not isinstance(value["retired"], str)
+                    or not re.fullmatch("[0-9a-f]{32}", value["retired"]) or value.get("hold") != "held"
+                    or "recovery" in value or value.get("harness") != "pi")
+            or "recovery" in value and (not isinstance(value["recovery"], str)
+                    or not re.fullmatch("[0-9a-f]{32}", value["recovery"]) or value.get("harness") != "pi"
+                    or value["phase"] not in ("creating", "ready") or value["identity"] is None)
             or "hold" in value and (value["hold"] not in ("holding", "held", "releasing")
                                     or value["phase"] != "ready" or value["desired"] != "stopped")
             or "creation_id" in value and (value.get("phase") != "creating"
@@ -185,7 +191,7 @@ class Lifecycle:
                              "profile-show", "profile-set"}:
             raise ValueError("unknown target operation")
         # Private prompts/configuration travel on stdin, never process argv.
-        request_source = repr(request or {}) if terminal or operation == "install" else "json.loads(sys.stdin.buffer.read(131073))"
+        request_source = repr(request or {}) if terminal or operation == "install" else "json.loads(sys.stdin.buffer.read(524289))"
         program = (worker_payload.source("account_target") + "\nBINDING = " + repr(self.binding.document()) +
                    "\nOPERATION = " + repr(operation) + "\nREQUEST = " + request_source)
         if self.supervisor.payload is not None:
@@ -398,6 +404,8 @@ class Lifecycle:
                                   "sender_policy": (None if doc.get("sender_policy_pending")
                                                     else config.sender_summary(doc))},
                 "unit": self.binding.service, "service_scope": "system", "phase": doc["phase"],
+                **({"recovery_active": True} if "recovery" in doc else {}),
+                **({"retired": True} if "retired" in doc else {}),
                 "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
                 **({"iron": iron.report(doc, state)} if "iron" in doc else {})}
 
@@ -406,16 +414,22 @@ class Lifecycle:
         self.save(doc)
         self.target("desired", {"identity": doc["identity"], "desired": value})
 
-    def start(self, doc, *, report=True):
+    def start(self, doc, *, report=True, trial=False):
         self.supervisor.inspect()
         self.deployment.validate(self.supervisor)
         self.desired(doc, "running")
         self.commands.progress("Asking systemd to start the service and waiting for startup.")
-        self.supervisor.start()
+        if trial:
+            if self.supervisor.inspect()["ActiveState"] == "failed":
+                self.supervisor.control("reset-failed")
+            self.supervisor.control("start")
+        else:
+            self.supervisor.start()
         deadline = time.monotonic() + 10
         while True:
             state = self.supervisor.inspect()
-            if state["ActiveState"] == "active" and int(state["MainPID"]) > 1 and state["UnitFileState"] == "enabled":
+            if (state["ActiveState"] == "active" and int(state["MainPID"]) > 1
+                    and state["UnitFileState"] == ("disabled" if trial else "enabled")):
                 return self.view(doc, state) if report else None
             if state["Type"] == "notify" and state["ActiveState"] == "failed":
                 report = self.startup(state)
@@ -467,6 +481,16 @@ class Lifecycle:
 
     def execute(self, args, doc):
         op = args.operation
+        if "retired" in doc:
+            if op in {"show", "status"}:
+                return self.view(doc)
+            if op != "delete":
+                raise Error("agent_retired", "This copy was retired after recovery. It cannot start or be released.")
+            # Keep the removal journal. The ordinary deletion path verifies
+            # detachment again before removing the private target definition.
+            hold.system_state(self, doc)
+            doc.pop("retired")
+            doc.pop("hold")
         if op == "stop" and "iron_pending" in doc:
             return iron.stop_pending(doc, self)
         iron.guard(args, doc)

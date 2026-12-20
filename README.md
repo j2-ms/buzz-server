@@ -25,6 +25,26 @@ To keep one agent offline, run `buzz-server hold assistant`. This verifies
 the service is absent and its cgroup is empty. Keys and sign-ins
 remain. `buzz-server release assistant` restores the service **stopped**.
 
+## Take a Pi agent to a new host
+
+Check the new host first. On the source, capture the current settings,
+review them privately, then preview what will travel before any downtime.
+
+```sh
+# Destination
+buzz-server recover check assistant --account buzz-assistant
+
+# Source
+buzz-server recover capture assistant --output review
+buzz-server recover preview assistant --config review/config.json
+```
+
+[Recover or move one dedicated Pi agent](docs/recover.md) with its original
+Buzz key, configuration, supported sessions and workspace. You handle
+encrypted transfer and host fencing. The CLI restores stopped and checks a
+fresh signed thread before enabling autostart. If interrupted, run
+`buzz-server recover status assistant` on the host where you left off.
+
 **Before upgrading from v0.9.x or a source build with Remote agents,**
 [revoke the plugin's SSH keys or revoke clients and disable the old service](docs/desktop.md).
 Do this on every affected host before accepting an update. The new CLI

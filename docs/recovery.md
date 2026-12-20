@@ -1,5 +1,8 @@
 # Back up and restore a dedicated Goose agent
 
+For a dedicated **Pi** agent or a comparison of harness coverage, see
+[Recover or move one Pi agent](recover.md). Keep the original harness.
+
 For an offline Linux Desktop source, see [Move one Goose agent](move.md) first.
 
 This procedure recovers a dedicated agent's Buzz identity, configured profile

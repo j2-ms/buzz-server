@@ -29,6 +29,7 @@ sessions and working files. The operator needs to know which credentials
 require a fresh sign-in. The source and destination must never run an agent
 under the same identity simultaneously. If cutover fails, the operator should
 be able to verify destination retirement and recover the source. See the
-[limited offline move procedure](docs/move.md) for today's supported case.
+[dedicated Pi recovery workflow](docs/recover.md) and the
+[limited offline Desktop procedure](docs/move.md) for supported cases.
 
 See [Ubiquitous Language](UBIQUITOUS_LANGUAGE.md).

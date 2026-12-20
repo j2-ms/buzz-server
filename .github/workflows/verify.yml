@@ -94,6 +94,11 @@ jobs:
             /usr/bin/python3 -IB "$PWD/scripts/acceptance_iron.py" --disposable --stage "$stage" \
               --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" --ca /etc/iron-trial.pem \
               --key "$RUNNER_TEMP/iron.key" --archive "$RUNNER_TEMP/iron.tar.gz" || failed=1
+          sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+            -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=180 \
+            /usr/bin/python3 -IB "$PWD/scripts/acceptance_recovery.py" --disposable --stage "$stage" \
+              --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" --ca /etc/iron-trial.pem \
+              --key "$RUNNER_TEMP/iron.key" --archive "$RUNNER_TEMP/iron.tar.gz" || failed=1
           exit "$failed"
       - name: Check CLI owner enrollment, signed replies and profile display in pinned Buzz Desktop
         if: github.event_name == 'pull_request'
