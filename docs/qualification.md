@@ -1,5 +1,21 @@
 # Selecting headless runtimes and hosts
 
+## Choosing a harness
+
+[Pi](pi.md) is the default when you create a new agent interactively
+with `--account`. The
+[dedicated Pi trial](testing.md#dedicated-pi-reboot-trial) verified signed
+replies across reboot with the real worker, Pi, pi-acp, Node and a local
+model fixture. The host administrator maintains these three external tools.
+Check them with `buzz-server doctor --account ACCOUNT --harness pi`.
+Review the worker's unattended shell and file access before starting it.
+
+Use `--harness goose` for the pinned [Goose integration](testing.md#v050-dedicated-goose-trial).
+Same-account agents continue to use Goose. A configuration file selects
+the harness explicitly. Reconfiguration, worker switches and CLI upgrades
+preserve that choice. Provider access, restore coverage and platform
+qualification remain specific to each tested combination.
+
 ## Buzz packaging decision, 17 December 2026
 
 Keep [desktop-v0.5.30](https://github.com/block/buzz/releases/tag/desktop-v0.5.30)

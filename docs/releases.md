@@ -100,6 +100,11 @@ offline and independent of runtime preflight.
 
 ### Optional private prerequisites
 
+The installer manages the pinned Buzz pair and Goose. A dedicated worker
+includes these tools even when it uses another harness. Guided creation
+with `--account` defaults to Pi. Have the host administrator separately
+[prepare Pi, pi-acp and Node.js](pi.md#host-prerequisites).
+
 Default installation downloads only verified Buzz Server. If tools are missing
 and the installer has a terminal, installation lists existing/missing tools, roles,
 pinned source/version and private destination, explains that no sudo or services
@@ -184,7 +189,7 @@ to check and report that Goose executable.
 
 For a dedicated agent, run `buzz-server doctor --account ACCOUNT`. It checks
 the pre-existing account's layout and system manager reachability without sudo.
-Runtime tool checks for this route are separate from this preflight. Both
+Add `--harness pi` to check the external tools for Pi. Both
 `doctor` routes leave provider credentials, relay access and replies untested.
 Continue with [agent setup](quickstart.md#create-and-configure).
 

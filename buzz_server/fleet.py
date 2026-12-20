@@ -1,0 +1,494 @@
+"""Read-only operator inventory. Advisory signals never authorize service actions."""
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
+import json
+import os
+import re
+import shutil
+import sys
+import textwrap
+import time
+
+from . import __version__, account_lifecycle, config, hold, iron, observations
+from .accounts import Bindings
+from .errors import Error
+from .storage import Store, agent_id, atomic, private_dir, read_private
+from .supervisor import Systemd, cgroup_empty
+
+
+# Exceptions from local files, malformed JSON, NSS or an unavailable manager.
+UNREADABLE = (Error, OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError)
+GROUPS = {"now": "Act now", "check": "Check", "soon": "Plan ahead",
+          "running": "Running", "stopped": "Stopped by request"}
+WARNINGS = {
+    "state_missing": "State directory missing. Check your operator login and --state-dir.",
+    "user_inventory": "Some same-account entries could not be listed.",
+    "system_inventory": "Some dedicated entries could not be listed.",
+    "deadlines": "Some login reminders could not be read. Check the private deadlines file.",
+}
+REASONS = {
+    "unreadable": "State or service unreadable",
+    "account_binding": "Account or binding changed",
+    "unit_conflict": "Unit could not be verified",
+    "account_incomplete": "Interrupted create or delete",
+    "deployment_incomplete": "Interrupted worker or prompt change",
+    "configuration_incomplete": "Interrupted configuration change",
+    "obsolete_config": "Obsolete configuration",
+    "stop_mismatch": "Stop requested but service or autostart remains",
+    "stop_unverified": "Could not verify stop",
+    "hold_unverified": "Hold or release incomplete",
+    "iron_incomplete": "Interrupted Iron route change",
+    "unexpected_stop": "Wanted running but service is down",
+    "worker_failed": "Worker reported a failure",
+    "relay_failed": "Relay connection lost or refused",
+    "harness_failed": "Harness reported a failure",
+    "authorization_failed": "Harness reported an authorization error",
+    "login_past": "Past operator login deadline",
+    "login_due": "Upcoming operator login deadline",
+    "transition": "Service changing state",
+    "readiness_unknown": "Local readiness unknown",
+    "autostart": "Autostart not confirmed",
+    "shared_uid": "Multiple managed agents use this service account",
+}
+
+
+def register(commands, parser):
+    sub = commands.add_parser("fleet", help="See what needs attention across this host, read-only",
+                              description="Check local services and recent evidence without sudo or model calls.",
+                              epilog="Use fleet ID for details. Set reminders with buzz-server inference remind ID YYYY-MM-DD. "
+                                     "No provider login is checked and no reply is sent.")
+    select = sub.add_mutually_exclusive_group()
+    select.add_argument("id", nargs="?", type=agent_id, help="Show this agent's evidence and isolation limits")
+    select.add_argument("--attention", action="store_true", help="Only show issues and upcoming login reminders")
+    sub.add_argument("--through", metavar="YYYY-MM-DD", help="Include login reminders through this UTC day (default: next Monday)")
+    sub.add_argument("--deadlines", metavar="FILE",
+                     help="Private JSON map of agent IDs to UTC login deadlines (default: login-deadlines.json in state)")
+
+
+def horizon(value, now):
+    today = datetime.fromtimestamp(now, UTC).date()
+    if value is None:
+        return today + timedelta(days=7 - today.weekday())
+    try:
+        day = date.fromisoformat(value)
+        if day >= today and day.isoformat() == value:
+            return day
+    except ValueError:
+        pass
+    raise Error("usage", "Use --through YYYY-MM-DD for today or a later UTC date.")
+
+
+def parse_deadline(stamp):
+    if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp):
+        raise ValueError()
+    return datetime.fromisoformat(stamp)
+
+
+def deadlines(store, path, warnings):
+    """Optional operator reminders, never derived from provider credentials."""
+    if path is None:
+        path = store.root / "login-deadlines.json"
+        if not path.exists() and not path.is_symlink():
+            return {}
+
+    def unique(pairs):
+        if len(pairs) != len(dict(pairs)):
+            raise ValueError()
+        return dict(pairs)
+
+    try:
+        entries = json.loads(read_private(path), object_pairs_hook=unique)
+        if not isinstance(entries, dict):
+            raise ValueError()
+    except UNREADABLE:
+        warnings.add("deadlines")
+        return {}
+    result = {}
+    for ident, stamp in entries.items():
+        try:
+            agent_id(ident)
+            result[ident] = parse_deadline(stamp)
+        except UNREADABLE:
+            warnings.add("deadlines")
+    return result
+
+
+def remind(args):
+    """An explicit operator edit. No access to the worker or native settings."""
+    when = None
+    if not args.clear:
+        try:
+            when = parse_deadline(args.deadline + ("T00:00:00Z" if len(args.deadline) == 10 else ""))
+        except ValueError:
+            raise Error("usage", "Use a UTC deadline like 2027-02-01 or 2027-02-01T09:00:00Z, or --clear.") from None
+    store = Store(args.state_dir)
+    with store.lock():
+        bindings = Bindings(store)
+        if os.path.lexists(bindings.path(args.id)):
+            bindings.load(args.id)
+            if account_lifecycle.load(bindings, args.id)["phase"] != "ready":
+                raise Error("not_found", "Choose a managed agent from buzz-server fleet.")
+        else:
+            store.load(args.id)
+        warnings = set()
+        saved = deadlines(store, None, warnings)
+        if warnings:
+            raise Error("unsafe_state", "Check the private login-deadlines.json file. No reminders were changed.")
+        if when:
+            saved[args.id] = when
+        else:
+            saved.pop(args.id, None)
+        raw = {ident: value.isoformat().replace("+00:00", "Z") for ident, value in saved.items()}
+        payload = (json.dumps(raw, sort_keys=True) + "\n").encode()
+        if len(payload) > 131072:
+            raise Error("unsafe_state", "Login reminders exceed 128 KiB. No reminders were changed.")
+        atomic(store.root / "login-deadlines.json", payload)
+    return {"id": args.id, "login_deadline": int(when.timestamp()) if when else None}
+
+
+def inventory(store, scope, warnings):
+    # Discover orphan records as well as bindings. Never echo arbitrary file names.
+    found = set()
+    try:
+        root = private_dir(store.root / ("accounts" if scope == "system" else "agents"), create=False)
+    except FileNotFoundError:
+        return found
+    except UNREADABLE:
+        warnings.add(scope + "_inventory")
+        return found
+    try:
+        for path in root.iterdir():
+            name = path.name
+            if scope == "system":
+                for suffix in (*account_lifecycle.RECORD_SUFFIXES, ".json", ".unit"):
+                    if name.endswith(suffix):
+                        name = name.removesuffix(suffix)
+                        break
+                else:
+                    continue
+            try:
+                found.add(agent_id(name))
+            except Error:
+                warnings.add(scope + "_inventory")
+    except OSError:
+        warnings.add(scope + "_inventory")
+    return found
+
+
+def dedicated(row, store, observe):
+    ident = row["id"]
+    bindings = Bindings(store)
+    doc = account_lifecycle.load(bindings, ident)
+    if doc["phase"] == "deleted":
+        return None
+    row.update(desired=doc["desired"], harness=doc.get("harness", "goose"))
+    bound = bindings.load(ident)
+    row["uid"] = bound.uid
+    row["account"] = bound.account
+    if not observe:
+        return None
+    if doc["phase"] != "ready":
+        raise Error("account_incomplete", "Incomplete lifecycle")
+    lifecycle = account_lifecycle.Lifecycle(store, bound, doc=doc)
+    lifecycle.deployment.guard(None)
+    if "iron_pending" in doc:
+        raise Error("iron_incomplete", "Interrupted Iron route change")
+    state = hold.system_state(lifecycle, doc) if "hold" in doc else lifecycle.supervisor.inspect()
+    view = lifecycle.view(doc, state)
+    row["hold"] = view.get("hold")
+    row["diagnostics"] = view["diagnostics"]
+    if (row["diagnostics"]["reply"]["observed_at"] or 0) > time.time() + 1:
+        row["diagnostics"]["reply"] = observations.observed()
+    row["runtime_started"] = view["runtime_started"]
+    row["startup"] = view["startup"]
+    if "iron" in view:
+        # Confirmation belongs to the explicit verification command.
+        row["iron"] = {k: view["iron"][k] for k in ("configured", "running", "verified", "verification", "verified_at")}
+    row["tool_permissions"] = view["configuration"].get("tool_permissions")
+    selected = view["deployment"]["selected_worker"]
+    running = view["deployment"]["running_worker"]
+    if selected:
+        versions = row["versions"]
+        versions["worker"] = selected["version"]
+        versions["running_worker"] = running["version"] if running else None
+        versions["buzz"] = selected["tools"]["buzz"]["version"]
+        if row["harness"] == "goose":
+            versions["harness"] = selected["tools"]["goose"]["version"]
+    if any(doc.get(key) for key in ("owner_change_pending", "profile_change_pending", "sender_policy_pending")):
+        row["reasons"].append("configuration_incomplete")
+    return state
+
+
+def local(row, store, unit_dir, observe):
+    from .cli import is_ready
+    ident = row["id"]
+    directory = private_dir(store.directory(ident), create=False)
+    try:
+        (directory / "definition.json").lstat()
+    except FileNotFoundError:
+        # Same-account delete retains the private directory without a definition.
+        return None
+    doc = store.load(ident)
+    row.update(uid=os.getuid(), desired=doc["desired"], harness="goose")
+    if not observe:
+        return None
+    if not config.current(doc["config"]):
+        row["reasons"].append("obsolete_config")
+    else:
+        command = doc["config"]["harness"]["command"]
+        row["harness_owner"] = "cli" if command == str(store.root / "tools/bin/goose") else "external"
+    supervisor = Systemd(store, unit_dir)
+    state = hold.user_state(supervisor, doc) if "hold" in doc else supervisor.inspect(ident)
+    row["hold"] = hold.summary(doc).get("hold")
+    row["runtime_started"] = state["ActiveState"] == "active" and is_ready(store, doc, state)
+    return state
+
+
+def inspect(store, scope, ident, unit_dir, *, observe):
+    row = {"id": ident, "scope": scope, "uid": None, "account": None, "desired": None, "service": None,
+           "autostart": None, "runtime_started": None, "startup": None, "harness": None, "harness_owner": "unknown",
+           "versions": {"worker": None, "running_worker": None, "buzz": None, "harness": None},
+           "diagnostics": {k: observations.observed() for k in ("worker", "relay", "harness", "reply")},
+           "tool_permissions": None, "hold": None, "iron": None, "error": None, "reasons": []}
+    try:
+        state = dedicated(row, store, observe) if scope == "system" else local(row, store, unit_dir, observe)
+        if state is None:
+            return row if not observe else None
+        row["service"] = state["ActiveState"]
+        row["autostart"] = {"enabled": True, "disabled": False, "static": False}.get(state.get("UnitFileState"))
+        if row["desired"] == "stopped":
+            if row["service"] not in {"inactive", "failed"} or state["MainPID"] != "0" or row["autostart"]:
+                row["reasons"].append("stop_mismatch")
+            elif row["autostart"] is None or not cgroup_empty(state["ControlGroup"]):
+                row["reasons"].append("stop_unverified")
+    except UNREADABLE as exc:
+        row["error"] = exc.code if isinstance(exc, Error) and exc.code in REASONS else "unreadable"
+    return row
+
+
+def prioritize(row, deadline, now, through):
+    reasons = row["reasons"]
+    login = {"source": "unknown", "deadline": None, "status": "unknown"}
+    if deadline:
+        when = int(deadline.timestamp())
+        status = "past" if when <= now else "due" if deadline.date() <= through else "later"
+        login.update(source="operator", deadline=when, status=status)
+    row["login"] = login
+    row["worker_owner"] = "deployment" if row["scope"] == "system" else "cli"
+    if row["scope"] == "system" and row["harness"]:
+        row["harness_owner"] = "deployment" if row["harness"] == "goose" else "external"
+    if row["error"]:
+        reasons.insert(0, row["error"])
+        return "check"
+    if row["desired"] == "stopped":
+        if "stop_mismatch" in reasons:
+            return "now"
+        return "check" if reasons else "stopped"
+
+    if row["service"] in {"failed", "inactive"}:
+        reasons.append("unexpected_stop")
+    elif row["service"] != "active":
+        reasons.append("transition")
+    elif not row["runtime_started"]:
+        reasons.append("readiness_unknown")
+    if row["autostart"] is not True:
+        reasons.append("autostart")
+
+    def recent(stage):
+        evidence = row["diagnostics"][stage]
+        return None if evidence["stale"] else evidence["outcome"]
+
+    if recent("worker") in {"failed", "exited", "stopped"}:
+        reasons.append("worker_failed")
+    if recent("relay") in {"disconnected", "connection_failed", "refused"}:
+        reasons.append("relay_failed")
+    if recent("harness") == "authorization_failed":
+        reasons.append("authorization_failed")
+    elif recent("harness") == "failed":
+        reasons.append("harness_failed")
+    if login["status"] in {"past", "due"}:
+        reasons.append("login_" + login["status"])
+    if any(r in reasons for r in ("unexpected_stop", "worker_failed", "relay_failed",
+                                  "authorization_failed", "harness_failed", "login_past")):
+        return "now"
+    if reasons == ["login_due"]:
+        return "soon"
+    return "check" if reasons else "running"
+
+
+def execute(args):
+    now = int(time.time())
+    through = horizon(args.through, now)
+    warnings = set()
+    reminders = {}
+    rows = []
+    accounts = Counter()
+    try:
+        store = Store(args.state_dir, create=False)
+    except FileNotFoundError:
+        warnings.add("state_missing")
+    else:
+        reminders = deadlines(store, args.deadlines, warnings)
+        for scope in ("user", "system"):
+            for ident in sorted(inventory(store, scope, warnings)):
+                # A focused scan still needs peer UIDs but never waits on
+                # another agent's service manager or reads its diagnostics.
+                observe = not args.id or args.id == ident
+                row = inspect(store, scope, ident, args.unit_dir, observe=observe)
+                if row is None:
+                    continue
+                if row["uid"] is not None:
+                    accounts[row["uid"]] += 1
+                if observe:
+                    rows.append(row)
+    if args.id and not rows:
+        raise Error("not_found", "No matching managed agent was found. Run buzz-server fleet to check coverage.")
+    for row in rows:
+        row["shared_uid"] = accounts[row["uid"]] > 1 if row["uid"] is not None else None
+        if row["scope"] == "system" and row["shared_uid"]:
+            row["reasons"].append("shared_uid")
+        row["priority"] = prioritize(row, reminders.get(row["id"]), now, through)
+    complete = not warnings and not any(row["error"] for row in rows)
+    rows.sort(key=lambda r: (list(GROUPS).index(r["priority"]), r["login"]["deadline"] or float("inf"), r["id"]))
+    totals = Counter(row["priority"] for row in rows)
+    if args.attention:
+        rows = [row for row in rows if row["priority"] not in {"running", "stopped"}]
+    return {"as_of": now, "through": through.isoformat(), "cli_version": __version__, "complete": complete,
+            "warnings": sorted(warnings), "detail": bool(args.id), "summary": {k: totals[k] for k in GROUPS},
+            "agents": rows}
+
+
+def stamp(epoch):
+    return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def signal(entry, now, *, detail=False):
+    when = entry["observed_at"]
+    outcome = entry["outcome"].replace("_", " ")
+    if not when:
+        return outcome
+    age = max(0, now - when)
+    if detail:
+        elapsed = stamp(when)
+    elif age < 60:
+        elapsed = "just now"
+    elif age < 3600:
+        elapsed = f"{age // 60}m ago"
+    elif age < 86400:
+        elapsed = f"{age // 3600}h ago"
+    else:
+        elapsed = f"{age // 86400}d ago"
+    if entry["stale"]:
+        elapsed += ", stale"
+    return f"{outcome} ({elapsed})"
+
+
+def next_step(row):
+    reasons = row["reasons"]
+    ident = row["id"]
+    if row["error"] == "account_incomplete":
+        return "Check the original create or delete command before retrying."
+    if row["error"] == "deployment_incomplete":
+        return "Review the interrupted worker or prompt command before retrying."
+    if row["error"] == "iron_incomplete":
+        return f"Finish with buzz-server iron connect {ident} --resume"
+    if row["error"] == "hold_unverified":
+        return f"Check hold progress with buzz-server status {ident}"
+    if row["error"]:
+        return "Check private state, permissions and the service manager locally."
+    if "stop_mismatch" in reasons or "stop_unverified" in reasons:
+        return f"Retry buzz-server stop {ident}"
+    if "authorization_failed" in reasons or "login_due" in reasons or "login_past" in reasons:
+        if row["iron"]:
+            return "Check provider access on the Iron proxy host. Keep direct egress blocked."
+        return f"Check sign-in. To renew, stop first, then run buzz-server inference configure {ident}"
+    if "shared_uid" in reasons:
+        return "Check the Linux account assignment with the host administrator."
+    if reasons:
+        return f"Inspect with buzz-server status {ident}"
+    return None
+
+
+def detail(row, data):
+    version = row["versions"]
+    tri = {None: "unknown", True: "yes", False: "no"}
+    login = row["login"]
+    lines = [
+        f"Requested {row['desired'] or 'unknown'}   Autostart {tri[row['autostart']]}   "
+        f"Local runtime started {tri[row['runtime_started']]}",
+        f"Worker ({row['worker_owner']})   selected {version['worker'] or 'unknown'}   "
+        f"running {version['running_worker'] or 'unknown'}",
+        f"Buzz {version['buzz'] or 'unknown'}   Harness {version['harness'] or 'unknown'} ({row['harness_owner']})",
+    ]
+    if row["scope"] == "user":
+        lines.append("Shares your operator login and its file access.")
+    elif row["uid"] is not None:
+        lines.append(f"Dedicated login {row['account']} (UID {row['uid']}). Other processes with this UID share access.")
+    if row["tool_permissions"]:
+        lines.append("Pi is configured for unattended shell and file access as this account.")
+    if row["iron"]:
+        lines.extend(iron.describe(row["iron"]))
+    for stage, value in row["diagnostics"].items():
+        lines.append(f"{stage.capitalize():<10} {signal(value, data['as_of'], detail=True)}")
+    if row["startup"] and row["startup"]["failure_stage"]:
+        lines.append("Startup    " + row["startup"]["failure_stage"].replace("_", " "))
+    if login["deadline"] is not None:
+        lines.append(f"Login      {stamp(login['deadline'])} ({login['status']}, operator reminder)")
+    else:
+        lines.append("Login      deadline unknown")
+    return lines
+
+
+def render(data):
+    terminal = sys.stdout.isatty()
+    color = terminal and "NO_COLOR" not in os.environ and os.environ.get("TERM", "dumb") != "dumb"
+    width = min(92, max(36, shutil.get_terminal_size().columns)) if terminal else 80
+    tones = {"now": "1;31", "check": "1;33", "soon": "1;36", "running": "1;32", "stopped": "1"}
+
+    def paint(value, tone="1"):
+        return f"\033[{tone}m{value}\033[0m" if color else value
+
+    counts = data["summary"]
+    total = sum(counts.values())
+    until = date.fromisoformat(data["through"]).strftime("%a %Y-%m-%d")
+    lines = [paint("Fleet") + f"   {total} agent{'s' if total != 1 else ''}   through {until} UTC   CLI {data['cli_version']}"]
+    if total and not data["detail"]:
+        lines.append("   ".join(f"{n} {key}" for key, n in counts.items()))
+    if not data["complete"]:
+        lines.append(paint("Coverage incomplete.", tones["check"]) + " Check unreadable entries before relying on this scan.")
+    lines.extend(WARNINGS[warning] for warning in data["warnings"])
+    if not data["agents"] and data["complete"]:
+        lines.append("No current alerts or login reminders in this window." if total else "Start with buzz-server doctor")
+    previous = None
+    for row in data["agents"]:
+        group = row["priority"]
+        if group != previous:
+            lines.extend(("", paint(GROUPS[group], tones[group])))
+            previous = group
+        name = config.HARNESS_NAMES.get(row["harness"], "unknown harness")
+        lines.append(f"  {paint(row['id'])}   {name}   {row['scope']}   {row['service'] or 'unknown'}")
+        notes = [REASONS[r] for r in row["reasons"]]
+        if row["hold"]:
+            notes.append("On hold. Managed restarts blocked. External access remains.")
+            if data["detail"]:
+                notes.append(f"Restore stopped with buzz-server release {row['id']}")
+        if data["detail"]:
+            notes.extend(detail(row, data))
+        else:
+            if row["service"] == "active":
+                diag = row["diagnostics"]
+                notes.append("Relay " + signal(diag["relay"], data["as_of"]) +
+                             "   Reply " + signal(diag["reply"], data["as_of"]))
+            if row["login"]["deadline"] is not None:
+                notes.append(f"Operator login reminder {stamp(row['login']['deadline'])}")
+        step = next_step(row)
+        if step:
+            notes.append("> " + step)
+        for note in notes:
+            lines.append(textwrap.fill(note, width=width, initial_indent="    ", subsequent_indent="      ",
+                                       break_long_words=False, break_on_hyphens=False))
+    if data["agents"]:
+        lines.extend(("", "Local snapshot only. No login or reply tested."))
+        if not data["detail"]:
+            lines.append("Run buzz-server fleet ID for evidence, versions and account access.")
+    return "\n".join(lines)

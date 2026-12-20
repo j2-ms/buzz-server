@@ -9,7 +9,7 @@ import secrets
 import shutil
 import sys
 
-from . import __version__, config, release, dependencies, enrollment
+from . import __version__, config, release, dependencies, enrollment, pi
 from .errors import Error
 from .identity import generate, operator_public_key
 from .runtime import check_harness, configure_harness, prepare
@@ -43,7 +43,9 @@ def parser():
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
-    from . import move
+    from . import fleet, iron, move
+    fleet.register(commands, Parser)
+    iron.register(commands, Parser)
     move.add_commands(commands, Parser)
     commands.add_parser("version", help="Show the embedded version offline")
     sub = commands.add_parser("install", help="Install this verified release artifact in a private prefix")
@@ -61,6 +63,7 @@ def parser():
     checks = doctor.add_mutually_exclusive_group()
     checks.add_argument("--config", help="Private agent JSON; check its configured absolute Goose path")
     checks.add_argument("--account", help="Check an existing dedicated account and system manager instead of the operator user manager")
+    doctor.add_argument("--harness", choices=("pi",), help="Also verify host-installed Pi, pi-acp and Node with --account")
     commands.add_parser("list", help="List managed agents and observed service state")
     agent_commands = {
         "create": "Create an agent with a new identity and leave it stopped",
@@ -70,6 +73,8 @@ def parser():
         "start": "Start an agent worker",
         "restart": "Stop and start an agent worker",
         "stop": "Stop an agent worker",
+        "hold": "Stop one agent, verify its service is gone and block starts until released",
+        "release": "Restore a held agent's service, leaving it stopped",
         "logs": "Show sanitized lifecycle events",
         "delete": "Stop and remove an agent from management, retaining private data",
     }
@@ -81,7 +86,7 @@ def parser():
         if op == "create":
             sub.add_argument("--account", help="Existing dedicated unprivileged account; authorize fixed system tools through explicit sudo")
             sub.add_argument("--harness", choices=tuple(config.HARNESS_NAMES),
-                              help="Guided dedicated creation only. Defaults to Goose. Other harnesses require preinstalled tools.")
+                              help="Guided dedicated creation only. Defaults to host-installed Pi. Use --harness goose for bundled Goose.")
             sub.add_argument("--expect-identity", help="Require a restored dedicated agent key matching this Buzz public key")
         if op == "logs":
             sub.add_argument("--lines", type=int, default=30)
@@ -96,6 +101,12 @@ def parser():
     inference = sub.add_subparsers(dest="inference_operation", required=True, parser_class=Parser)
     setup = inference.add_parser("configure", help="Run native provider setup interactively for a stopped agent")
     setup.add_argument("id", type=agent_id)
+    remind = inference.add_parser("remind", help="Set or clear a local sign-in deadline for fleet",
+                                  description="Save a reminder for fleet. No login or provider request is made.")
+    remind.add_argument("id", type=agent_id)
+    action = remind.add_mutually_exclusive_group(required=True)
+    action.add_argument("deadline", nargs="?", help="UTC date YYYY-MM-DD (start of day) or YYYY-MM-DDTHH:MM:SSZ")
+    action.add_argument("--clear", action="store_true", help="Remove the saved reminder")
     diagnostics = commands.add_parser("diagnostics", help="Record a reply observed in Buzz for a dedicated agent")
     diagnostic_ops = diagnostics.add_subparsers(dest="diagnostic_operation", required=True, parser_class=Parser)
     diagnostic_ops.add_parser("confirm-reply", help="Record your readback of a new reply from the currently active worker").add_argument("id", type=agent_id)
@@ -129,7 +140,8 @@ def is_ready(store, doc, state):
 
 
 def view(store, supervisor, doc):
-    s = supervisor.inspect(doc["id"])
+    from . import hold
+    s = hold.user_state(supervisor, doc) if "hold" in doc else supervisor.inspect(doc["id"])
     ready = s["ActiveState"] == "active" and is_ready(store, doc, s)
     return {"id": doc["id"], "identity": doc["identity"], "revision": doc["revision"],
             "desired": doc["desired"], "service_state": s["ActiveState"], "service_result": s.get("Result", "unknown"),
@@ -138,7 +150,7 @@ def view(store, supervisor, doc):
             "configuration": {"harness": "goose", "provider": "goose-managed" if config.current(doc["config"]) else "obsolete", "model": None,
                               "profile_configured": True, "prompt_configured": True, "prompt_source": "agent_configuration",
                               **enrollment.summary(doc), "sender_policy": config.sender_summary(doc["config"])},
-            "unit": supervisor.name(doc["id"])}
+            "unit": supervisor.name(doc["id"]), **hold.summary(doc)}
 
 
 def start(store, supervisor, doc):
@@ -211,11 +223,43 @@ def create_dedicated(args, bindings, selected, dedicated_guided, expected_identi
     return lifecycle.create(doc, args.config, prepared=dedicated_guided, structured=args.json)
 
 
+def guided_harness(args, bindings):
+    from . import account_lifecycle
+    # Keep interrupted creates on their original harness, including older
+    # Goose manifests where the field was implicit. Recheck at commit.
+    path = account_lifecycle.manifest_path(bindings, args.id)
+    if os.path.lexists(path):
+        doc = account_lifecycle.load(bindings, args.id)
+        if doc["phase"] != "creating":
+            raise Error("already_exists", "This ID has managed or retained data. Use configure or choose another ID.")
+        original = doc.get("harness", "goose")
+        if args.harness and args.harness != original:
+            raise Error("harness_mismatch", f"Retry the interrupted creation with --harness {original}.")
+        return original
+    kind = args.harness or "pi"
+    if kind == "pi":
+        try:
+            report = pi.preflight()
+        except Error as error:
+            raise Error(error.code, f"{error} For bundled Goose, run buzz-server create {args.id} "
+                        f"--account {args.account} --harness goose.") from None
+        print(f"Using Pi {report['pi']} with pi-acp {report['pi_acp']} and Node.js {report['node']}.")
+    return kind
+
+
 def execute(args):
     if args.operation == "version":
         return {"version": __version__}
     if os.getuid() == 0:
         raise Error("root_denied", "Run Buzz Server as an unprivileged service user. For a dedicated account, use the documented, explicitly authorized host-admin procedure.")
+    if args.operation == "fleet":
+        from . import fleet
+        return fleet.execute(args)
+    if args.operation == "iron" and args.iron_operation == "install":
+        from . import iron
+        return iron.execute(args)
+    if args.operation == "doctor" and args.harness and not args.account:
+        raise Error("usage", "Use buzz-server doctor --account NAME --harness pi to verify the dedicated Pi runtime.")
     if args.operation == "move":
         from . import move
         return move.execute(args)
@@ -244,6 +288,9 @@ def execute(args):
         if args.json:
             data.pop("previous_version", None)
         return data
+    if args.operation == "inference" and args.inference_operation == "remind":
+        from . import fleet
+        return fleet.remind(args)
     if args.operation == "inference" and (args.json or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))):
         raise Error("interactive_required", "Provider setup requires an interactive terminal on stdin/stdout/stderr and cannot run with --json.")
     if args.operation == "create" and args.harness and (args.config or not args.account):
@@ -278,9 +325,10 @@ def execute(args):
         selected = bindings.expected(args.id, account(args.account))
         if not args.config:
             dedicated_guided = guided_create(args.id, Path(selected.data) / "state/agents" / args.id,
-                                              Path(selected.data) / "state", selected, args.harness or "goose")
+                                              Path(selected.data) / "state", selected, guided_harness(args, bindings))
     if args.operation == "doctor" and args.account:
         entry = account(args.account, diagnose=True)
+        extra = {"pi": pi.preflight()} if args.harness == "pi" else {}
         if doctor_progress:
             print("Checking the systemd system manager...", file=sys.stderr, flush=True)
         from .account_process import run
@@ -292,7 +340,7 @@ def execute(args):
         if account(args.account, diagnose=True) != entry:
             raise Error("account_binding", "The selected account changed during the check.")
         return {"service_account": {"name": entry.pw_name, "uid": entry.pw_uid}, "systemd_system": "verified",
-                "runtime_started": False, "buzz_response_verified": False, "credentials_checked": False}
+                "runtime_started": False, "buzz_response_verified": False, "credentials_checked": False, **extra}
     account_guard = (contextlib.nullcontext() if args.operation == "create" and not args.account
                      and not bindings.path(args.id).exists() and not bindings.path(args.id).is_symlink()
                      else store.lock())
@@ -310,7 +358,7 @@ def execute(args):
                 doc = account_lifecycle.load(bindings, ident)
                 if doc["phase"] == "deleted":
                     continue
-                lifecycle = account_lifecycle.Lifecycle(store, bound)
+                lifecycle = account_lifecycle.Lifecycle(store, bound, doc=doc)
                 if doc["phase"] != "ready":
                     raise Error("account_incomplete", "A dedicated-account lifecycle is incomplete. Retry the original create/delete command; private state and the binding were retained.")
                 separate.append(lifecycle.view(doc))
@@ -323,8 +371,8 @@ def execute(args):
                 raise Error("not_found", "This agent was removed from management. Private state and its binding are retained.")
             if doc["phase"] != "ready" and not (args.operation == "delete" and doc["phase"] in {"deleting", "unit_removed"}):
                 raise Error("account_incomplete", "The dedicated-account lifecycle is incomplete. Retry the original create/delete command.")
-            return account_lifecycle.Lifecycle(store, bound, interactive=not args.json).execute(args, doc)
-    if args.operation in {"worker", "prompt", "profile", "diagnostics"}:
+            return account_lifecycle.Lifecycle(store, bound, interactive=not args.json, doc=doc).execute(args, doc)
+    if args.operation in {"worker", "prompt", "profile", "diagnostics", "iron"}:
         raise Error("dedicated_required", "This command requires an existing dedicated-account agent.")
     supervisor = Systemd(store, args.unit_dir)
     guided = None
@@ -411,6 +459,11 @@ def execute(args):
                 raise
             return view(store, supervisor, doc)
         doc = store.load(args.id)
+        from . import hold
+        if args.operation in {"hold", "release"}:
+            hold.user_change(store, supervisor, doc, args.operation)
+            return view(store, supervisor, doc)
+        hold.guard(doc, args.operation)
         if args.operation == "owner":
             return enrollment.manage(args, doc, supervisor, store.save)
         if args.operation in ("start", "restart", "inference"):
@@ -484,6 +537,8 @@ def guided_create(ident, directory, root, dedicated=None, kind="goose"):
         command = config.ADAPTERS[kind]
         print(f"Using {config.HARNESS_NAMES[kind]} with the host-installed {command}. See docs/harnesses.md for permissions and qualification.")
         print("Buzz ACP automatically approves tool requests offering allow_once, even with dont-ask. Only proceed if you trust these tools to run unattended with this account's access.")
+        if kind == "pi":
+            print(pi.WARNING)
     c = {"relay_url": relay, "owner": owner, "profile": {"name": name, "about": about, "avatar": avatar},
          "prompt_file": str(directory / "user-prompt.txt"), "provider": {"kind": kind + "-managed"},
          "harness": {"kind": kind, "command": command}}
@@ -522,6 +577,15 @@ def account_plan(name):
 
 
 def render(operation, data):
+    if operation == "stop" and data.get("iron_pending"):
+        return (f"{data['id']} stopped. The Iron change remains pending.\n"
+                f"Finish with buzz-server iron connect {data['id']} --resume.")
+    if operation == "fleet":
+        from . import fleet
+        return fleet.render(data)
+    if operation == "iron":
+        from . import iron
+        return iron.render(data)
     if operation == "profile" and "profile" in data:
         # Escape untrusted terminal input, including embedded newlines.
         return json.dumps(data["profile"], sort_keys=True, indent=2)
@@ -545,18 +609,30 @@ def render(operation, data):
     if operation == "doctor":
         if "service_account" in data:
             name = data["service_account"]["name"]
+            if "pi" in data:
+                return (f"Dedicated-account preflight passed for {name}.\n{pi.render(data['pi'])}\n"
+                        f"{DOCTOR_SCOPE}\nNext, run buzz-server create AGENT --account {name} --harness pi.")
             return (f"Dedicated-account preflight passed for {name}. Account layout and system manager reachability verified.\n"
                     f"Runtime tools were not checked. {DOCTOR_SCOPE}\n"
-                    f"Next, run buzz-server create AGENT --account {name} and follow docs/quickstart.md.")
+                    f"Check Pi with buzz-server doctor --account {name} --harness pi.\n"
+                    f"Then run buzz-server create AGENT --account {name} or add --harness goose for bundled Goose.")
         return ("Local preflight passed. The systemd user manager and local Buzz, buzz-acp, Goose and "
                 f"OpenSSL secp256k1 interfaces were verified.\nGoose executable: {data['goose_path']}\n{DOCTOR_SCOPE}")
     if "service_state" in data:
+        if "hold" in data or operation == "release":
+            from . import hold
+            return hold.render(data)
         heading = (f"{data['id']}: created and left stopped." if operation == "create" else
                    f"{data['id']}: systemd reports {data['service_state']}; operator requested {data['desired']}.")
         lines = [heading, f"Buzz identity: {data['identity']}", f"Service account: {data['service_account']['name']}"]
         kind = data["configuration"]["harness"]
         if kind != "goose":
             lines.append(f"Harness: {config.HARNESS_NAMES[kind]} (host-installed).")
+        if kind == "pi":
+            lines.append(pi.WARNING)
+        if "iron" in data:
+            from . import iron
+            lines.extend(iron.describe(data["iron"]))
         if grant := data["configuration"].get("owner_grant"):
             lines.append(enrollment.describe(grant))
         policy = data["configuration"]["sender_policy"]
@@ -569,6 +645,8 @@ def render(operation, data):
             lines.append(f"Sender policy: {policy['mode']} ({sender[policy['mode']]}).")
         if operation == "create":
             lines.append(f"To link an owner publicly before starting, run buzz-server owner request {data['id']} (optional).")
+            if kind == "pi":
+                lines.append("Using Iron Proxy? Skip direct sign-in and follow docs/iron.md before starting.")
             lines.append(f"Next, run buzz-server inference configure {data['id']}. Follow docs/quickstart.md for relay admission before first start.")
         elif "startup" in data:
             from .account_lifecycle import render_diagnostics, render_startup
@@ -601,6 +679,12 @@ def render(operation, data):
             lines.append(f"To verify a reply in Buzz, follow {FIRST_REPLY_URL}")
         return "\n".join(lines)
     if operation == "inference":
+        if "login_deadline" in data:
+            from . import fleet
+            if data["login_deadline"] is None:
+                return f"{data['id']} sign-in reminder cleared."
+            return (f"{data['id']} sign-in reminder saved for {fleet.stamp(data['login_deadline'])}.\n"
+                    "Check upcoming reminders with buzz-server fleet --attention.")
         name = config.HARNESS_NAMES[data.get("harness", "goose")]
         guidance = ("Review buzz_thread reply permissions in docs/harnesses.md before starting. "
                     "Check the tool path again after switching workers.\n"
@@ -642,7 +726,9 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if operation != "move" and (operation != "doctor" or not args.account):
+        if (operation not in {"move", "fleet", "iron", "hold", "release"}
+                and (operation != "doctor" or not args.account)
+                and (operation != "inference" or args.inference_operation != "remind")):
             release.before_command(prefix, operation, structured,
                                    sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(),
                                    args.state_dir, args.unit_dir, argv)

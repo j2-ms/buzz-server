@@ -25,12 +25,13 @@ class AccountSystemd:
                   "RootDirectory", "RootImage", "NoNewPrivileges", "Type", "NotifyAccess", "ExecMainCode", "ExecMainStatus",
                   "InvocationID")
 
-    def __init__(self, commands, *, worker_slot=None, prompt_slot=None, legacy_type=None):
+    def __init__(self, commands, *, worker_slot=None, prompt_slot=None, legacy_type=None, iron=None):
         self.commands = commands
         self.binding = commands.binding
         self.worker_slot = worker_slot
         self.prompt_slot = prompt_slot
         self.legacy_type = legacy_type
+        self.iron = iron
         self.source = commands.bindings.root / (self.binding.id + ".unit")
         self.journal = commands.bindings.root / (self.binding.id + ".unit-operation.json")
 
@@ -38,9 +39,18 @@ class AccountSystemd:
     def argv(self):
         b = self.binding
         if self.worker_slot is None:
+            if self.iron is not None:
+                conflict()
             return ["/usr/bin/python3", "-I", b.data + "/worker.pyz", b.data + "/state", b.id]
         mode = "local" if self.prompt_slot is None else f"prompt-{self.prompt_slot}"
-        return ["/usr/bin/python3", "-I", str(self.payload / "worker.pyz"), b.data + "/state", b.id, mode]
+        args = ["/usr/bin/python3", "-I", str(self.payload / "worker.pyz"), b.data + "/state", b.id, mode]
+        if self.iron is not None:
+            from . import iron_route
+            token = iron_route.encode(self.iron)
+            if not re.fullmatch(r"[A-Za-z0-9_.=-]+", token):
+                conflict()
+            args.append(token)
+        return args
 
     @property
     def payload(self):

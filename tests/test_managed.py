@@ -101,6 +101,28 @@ class ManagedTests(unittest.TestCase):
     def wizard(self):
         return self.invoke("inference", "configure", "agent", structured=False)
 
+    def test_user_hold_requires_manager_absence_and_release_preserves_identity(self):
+        doc = self.create()
+        unit_dir = self.base / "units"
+        self.supervisor.unit_dir = unit_dir
+        unit_dir.mkdir()
+        unit = unit_dir / "synthetic.service"
+        unit.touch()
+        self.supervisor.remove.side_effect = lambda _: unit.unlink()
+        state = self.supervisor.inspect.return_value
+        state.update(LoadState="not-found", DropInPaths="", FragmentPath="", ControlGroup="/held")
+        with patch("buzz_server.hold.cgroup_empty", return_value=False):
+            self.assertIn("hold_unverified", self.invoke("hold", "agent")[1])
+        self.assertIn("agent_held", self.invoke("restart", "agent")[1])
+        state["ControlGroup"] = ""
+        self.assertTrue(json.loads(self.invoke("hold", "agent")[1])["data"]["hold"]["service_removed"])
+        self.assertIn("agent_held", self.invoke("start", "agent")[1])
+        self.supervisor.start.assert_not_called()
+        self.supervisor.install.side_effect = lambda _: state.update(LoadState="loaded", UnitFileState="disabled")
+        self.assertEqual(self.invoke("release", "agent")[0], 0)
+        self.assertEqual(Store(self.root).load("agent"), doc)
+        self.supervisor.start.assert_not_called()
+
     def test_clean_create_status_and_runtime_without_model_overrides(self):
         doc = self.create()
         self.assertEqual(doc["desired"], "stopped")

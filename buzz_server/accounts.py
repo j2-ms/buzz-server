@@ -91,7 +91,7 @@ def binding_for(root, ident, entry):
 class Bindings:
     def __init__(self, store):
         self.store = store
-        self.root = private_dir(store.root / "accounts")
+        self.root = private_dir(store.root / "accounts", create=store.create_dirs)
 
     def path(self, ident):
         return self.root / (agent_id(ident) + ".json")

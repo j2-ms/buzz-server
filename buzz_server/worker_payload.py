@@ -4,7 +4,7 @@ import io
 import zipfile
 
 
-MODULES = ("__init__", "config", "errors", "identity", "observations", "profile", "reply_tool", "runtime", "storage")
+MODULES = ("__init__", "config", "errors", "identity", "iron_route", "observations", "pi", "profile", "reply_tool", "runtime", "storage")
 TOOL_FUNCTIONS = ("refused", "bin_dir", "resolve", "child_path")
 TOOL_CONSTANTS = ("SYSTEM_PATH", "NAMES", "FAILURE")
 ENTRY = b'''"""Worker only: no operator management commands."""
@@ -15,7 +15,7 @@ from buzz_server.storage import Store, agent_id
 from buzz_server.runtime import worker
 if __name__ == "__main__":
     try:
-        if os.getuid() == 0 or len(sys.argv) not in (3, 4):
+        if os.getuid() == 0 or len(sys.argv) not in (3, 4, 5):
             sys.exit(1)
         if len(sys.argv) == 4 and sys.argv[1] == "--reply-tool":
             from buzz_server.reply_tool import serve
@@ -23,12 +23,18 @@ if __name__ == "__main__":
             payload = Path(sys.argv[0]).absolute().parent
             tools = store.root / "tools/bin" if payload == store.root.parent else payload
             sys.exit(serve(store, agent_id(sys.argv[3]), tools / "buzz"))
-        mode = sys.argv[3] if len(sys.argv) == 4 else None
+        mode = sys.argv[3] if len(sys.argv) >= 4 else None
         if mode not in (None, "local", "prompt-0", "prompt-1", "prompt-2"):
             sys.exit(1)
         tools = Path(sys.argv[0]).parent if mode else None
+        iron = None
+        if len(sys.argv) == 5:
+            from buzz_server import iron_route
+            iron = iron_route.decode(sys.argv[4])
+            if not iron_route.valid(iron):
+                sys.exit(1)
         sys.exit(worker(Store(sys.argv[1]), agent_id(sys.argv[2]), dedicated=True,
-                        tools=tools, managed_prompt=mode not in (None, "local")))
+                        tools=tools, managed_prompt=mode not in (None, "local"), iron=iron))
     except Exception:
         sys.exit(1)
 '''

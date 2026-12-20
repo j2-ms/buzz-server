@@ -73,8 +73,8 @@ class Messages(Handler):
 
 
 class TrialRelay(Relay):
-    def __init__(self, root, agent, principal, outsider):
-        super().__init__(root, Messages)
+    def __init__(self, root, agent, principal, outsider, *, port=0):
+        super().__init__(root, Messages, port=port)
         self.url = f"ws://127.0.0.1:{self.server_port}"
         self.channel = str(uuid.uuid4())
         self.ready = threading.Event()

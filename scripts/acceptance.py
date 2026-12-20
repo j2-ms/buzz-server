@@ -218,6 +218,15 @@ class Acceptance:
         check_host()
         assert retained.read_bytes() == b"synthetic private state"
         print("PASS no management unit after manager restart, unrelated SSH and private state intact", flush=True)
+        held = self.run("hold", "disposable")
+        assert held["hold"]["worker_cgroup_empty"] and held["hold"]["managed_restart_blocked"]
+        assert self.run("fleet", "disposable")["agents"][0]["hold"] == held["hold"]
+        assert self.run("start", "disposable", ok=False)["code"] == "agent_held"
+        assert self.systemctl("start", "buzz-server-disposable.service", check=False).returncode
+        released = self.run("release", "disposable")
+        assert released["desired"] == "stopped" and released["identity"] == identity
+        assert self.run("start", "disposable")["runtime_started"]
+        print("PASS hold blocked CLI and systemd starts, release restored the same identity stopped", flush=True)
         self.run("stop", "disposable")
         c["profile"]["about"] = "Edited while intentionally stopped"
         path.write_text(json.dumps(c))

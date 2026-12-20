@@ -2,6 +2,52 @@
 
 Run the unit tests as described in [Contributing](../CONTRIBUTING.md#develop-and-verify).
 
+## Fleet inspection and control
+
+The [fleet tests](../tests/test_fleet.py) use synthetic mixed inventories,
+private reminders, controlled clocks and manager responses. Check that one
+damaged record doesn't hide its neighbors, that an old failure stays
+historical, and that an inspection neither creates files nor offers an
+update. [Operator tests](../tests/test_account_cli.py) cover interrupted
+holds and releases, original worker types, blocked starts and retention.
+The [disposable lifecycle](../scripts/acceptance.py) tries to start a held
+agent through both the CLI and systemd. Release must leave the same agent
+stopped. Both source and installed release modes passed on a disposable
+Ubuntu 24.04.5 amd64 guest with the real user manager and pinned Buzz pair.
+
+## Dedicated Pi reboot trial
+
+On 2026-12-20 a disposable Ubuntu 24.04.5 amd64 QEMU/KVM guest with two
+vCPUs, 2 GiB of memory and only loopback ran the
+[two-boot procedure](pi.md#check-signed-replies-across-a-real-reboot).
+It used the Ubuntu Noble root image with SHA-256
+`b317dffcf477e61113d24c9f0b3f9fe8aa7e3afb2f299b7807e755f20e6bf58b`.
+The fixture and dedicated systemd worker ran as an existing non-root
+UID. The guest used pinned Buzz 0.5.30, Pi 1.10.0, pi-acp 0.0.36 and
+Node 24.24.0. Startup checked both installed npm entry points, manifests
+and Node. The worker archive SHA-256 was
+`309cb26e07c5987a8dfb46d02a6a39d6015689d0c8628945b6288c823a00ffb6`.
+
+| Boot ID | Public agent key prefix | Signed reply ID prefix |
+| --- | --- | --- |
+| `37f9946d-3ea3-4b6e-b4dc-f02921a00bd5` | `8c7a42045900` | `ffc0ad8b4ae0` |
+| `c92d00a6-96c2-4fe0-8bdc-72717041b38b` | `8c7a42045900` | `1a7260c67dcb` |
+
+On each boot the [local Chat Completions fixture](../scripts/acceptance_pi_reboot.py)
+requested one fixed Bash tool call. The check verified the signed owner
+mention and a fresh signed reply with the expected author, channel, parent
+and text. It compared the complete key across boots. The guest used
+prepared synthetic state, a separate fixture service and a dedicated boot
+target. It reported unrelated multipath socket and module unmount warnings.
+This trial covers neither account administration nor a hosted provider.
+
+The separate [Iron integration trial](iron.md#disposable-verification) passed
+on isolated Ubuntu 24.04 amd64 with the same Pi versions and Iron 0.65.0.
+It checked an unlisted CONNECT refusal, no substitution over plain HTTP,
+two HTTPS requests with a disposable proxy-side credential, a signed reply,
+startup refusal with a closed gateway and no direct model connection when
+the gateway returned HTTP 503. Test a real host's egress controls separately.
+
 ## Retirement and operator trials
 
 Before release use disposable Ubuntu hosts with synthetic data, a loopback

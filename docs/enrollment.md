@@ -166,8 +166,9 @@ accepts a pipe containing only the signed JSON array, up to 1024 bytes.
 If installation is interrupted, check status and retry or explicitly
 clear the grant while stopped.
 
-Complete [provider setup and relay admission](quickstart.md#configure-goose)
-as needed. Then run
+Complete provider setup for [Pi](quickstart.md#configure-pi),
+[Goose](quickstart.md#configure-goose) or your [selected harness](harnesses.md).
+[Admit the key](quickstart.md#admit-the-key-and-start) as needed. Then run
 
 ```sh
 buzz-server start assistant

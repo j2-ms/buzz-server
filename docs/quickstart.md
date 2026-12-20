@@ -9,9 +9,11 @@ find the command.
   `systemd --user` unit, with access to your login's files and other resources.
   This route needs a working user manager, with no second account or sudo.
 - **Dedicated account (recommended for isolation).** A system unit runs the
-  worker and Goose at the UID of a
+  worker and its harness at the UID of a
   [pre-existing unprivileged account](service-accounts.md), such as
   `buzz-assistant`. Use explicit operator sudo when asked for privileged actions.
+  Guided creation defaults to [Pi](pi.md). You can select the bundled Goose
+  harness instead. Existing agents keep their original harness.
 
 Before creating an agent, confirm that your relay accepts a new public key
 without owner attestation (NIP-OA). Ask the relay operator if you don't know the
@@ -44,11 +46,25 @@ buzz-server doctor
 buzz-server create assistant
 ```
 
-**Dedicated account**
+**Dedicated account with Pi**
+
+Have the host administrator [install Pi, pi-acp and Node.js](pi.md#host-prerequisites)
+first. The extra doctor flag checks these host tools. Pi can run shell
+commands and change files with the account's permissions without asking.
+
+```sh
+buzz-server doctor --account buzz-assistant --harness pi
+buzz-server create assistant --account buzz-assistant
+```
+
+**Dedicated account with Goose**
+
+Use this route if you want the pinned Goose harness that comes with the
+worker. It needs no Pi installation.
 
 ```sh
 buzz-server doctor --account buzz-assistant
-buzz-server create assistant --account buzz-assistant
+buzz-server create assistant --account buzz-assistant --harness goose
 ```
 
 The guided prompts ask for the name, optional profile details, operator public
@@ -65,9 +81,28 @@ in Buzz, optionally [sign an ownership grant](enrollment.md) before first
 start. Full ownership also authorizes the agent to direct your Buzz coding
 agents. Choose profile-only if you just want the signed profile.
 
+### Configure Pi
+
+If you require [Iron Proxy](iron.md), skip native setup and follow the
+proxy guide while the agent is stopped. Keep provider credentials on the
+proxy host.
+
+For direct provider access, run the command below in a private operator
+terminal while the Pi agent is stopped.
+
+```sh
+buzz-server inference configure assistant
+```
+
+In Pi, type `/login`, choose a provider and finish sign-in. Use `/model`
+to select a model. Exit with `/quit`, then [admit the key and start](#admit-the-key-and-start).
+The login session disables tools and extensions. The worker can use Pi's
+native tools. Review [what they can access](pi.md) before starting.
+
 ### Configure Goose
 
-For either route, keep the agent stopped and run this in your operator terminal:
+For same-account agents and dedicated agents using Goose, keep the agent
+stopped and run this in your operator terminal.
 
 ```sh
 buzz-server inference configure assistant
@@ -83,7 +118,15 @@ may exit successfully. If you cancelled, rerun
 
 ### Custom OpenAI-compatible endpoint
 
-On first run, choose **Manual Configuration** → **Search all providers...**.
+For Pi, use the [custom provider settings](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md)
+in the agent's private Pi home. To locate the data directory, run
+`buzz-server account-plan --account buzz-assistant --id assistant`.
+The dedicated account's settings go under
+`DATA/state/agents/assistant/home/.pi/agent`. Manage them while stopped
+through that account's private administration channel. Follow the
+[Iron guide](iron.md) if the endpoint requires proxy protection.
+
+For Goose, choose **Manual Configuration** → **Search all providers...**.
 Search for `OpenAI` and select **OpenAI** (described as “OpenAI models, including
 OpenAI compatible ones”). The **Custom Providers** menu is not available on a
 fresh Goose profile.
@@ -217,7 +260,7 @@ mention.
 4. If provider access expired or was revoked, follow [Renew provider access](#renew-provider-access).
 5. If the original thread still has no reply, retry once with a synthetic
    message asking the agent to post in the original thread. Publishing a reply
-   requires the Buzz messaging tool. If it still fails, report CLI and Goose
+   requires the Buzz messaging tool. If it still fails, report CLI and harness
    versions, lifecycle status and what each check established. Keep prompts,
    keys, provider settings and private logs private.
 
@@ -242,8 +285,12 @@ mention.
    }
    ```
 
-   The dedicated Goose route replaces the harness path with its pinned staged Goose;
-   only the prompt path must exist under the operator login. The same-account
+   With `--config`, the file selects the harness. Omit `--harness`. This
+   example selects Goose. For dedicated Pi, replace both
+   [the harness and provider fields](pi.md#host-prerequisites).
+
+   The dedicated Goose route replaces the harness path with its pinned staged Goose.
+   Only the prompt path must exist under the operator login. The same-account
    route uses the supplied absolute Goose executable. On that route use
    `buzz-server doctor --config FILE` to check that executable.
 
@@ -262,7 +309,7 @@ mention.
    buzz-server create assistant --account buzz-assistant --config "$config"
    ```
 
-4. [Configure Goose](#configure-goose), then continue with
+4. [Configure Goose](#configure-goose) or [configure Pi](#configure-pi), then continue with
    [Admit the key and start](#admit-the-key-and-start) to get the public key.
 
 ### Sender policy
@@ -301,8 +348,15 @@ setting.
 
 ## Operate and recover
 
-- `list` shows agents bound to this operator and existing same-account agents. `logs` is available for same-account lifecycle events only. For automation put `--json` **before** the subcommand; successes go to stdout and errors to stderr.
-- After editing the JSON or prompt, run `buzz-server configure assistant --config "$config"`. This replaces the configuration, preserves the agent key, and restarts an agent set to run. Omit the sender policy to keep the selected policy. An intentionally stopped agent stays stopped. This command does not run Goose setup.
+- Start with [`buzz-server fleet`](fleet.md) to see which agents need attention.
+  `list` shows managed agents and requires every entry to be readable.
+  `logs` is available for same-account lifecycle events only. For automation
+  put `--json` **before** the subcommand. Successes go to stdout and errors to stderr.
+- After editing the JSON or prompt, run `buzz-server configure assistant --config "$config"`.
+  Use the original harness. This replaces the configuration, preserves the
+  agent key and restarts an agent set to run. Omit the sender policy to keep
+  the selected policy. An intentionally stopped agent stays stopped. This
+  command does not run provider setup.
 - `start` enables the unit in its manager. Same-account services use
   `systemd --user` and depend on the operator's user manager. Dedicated services
   use the system manager. For logout and reboot verification see
@@ -328,9 +382,11 @@ setting.
 
 ### Renew provider access
 
-From the operator login, explicitly stop the dedicated agent before repeating
-Goose's native setup. Verify that systemd reports it stopped. Use the same
-agent ID throughout.
+For an [Iron-protected agent](iron.md), renew access at the proxy and
+verify a new brokered request. Native login is blocked.
+
+For direct provider access, stop the agent from the operator login and
+verify that systemd reports it stopped. Use the same agent ID throughout.
 
 ```sh
 buzz-server stop assistant
@@ -338,24 +394,25 @@ buzz-server status assistant
 buzz-server inference configure assistant
 ```
 
-In Goose, choose **Configure Providers**, select the existing or replacement
-provider, and complete its normal credential entry or sign-in. Enter the new
-provider authorization in Goose's terminal. Goose keeps it in the dedicated
-account's private per-agent HOME. Keep credentials from your own login out of
-the agent's setup. The [Goose state layout](#goose-setup-and-private-state)
-describes the access boundary.
+- In Pi, use [`/login`](#configure-pi) to authorize the provider again.
+- In Goose, choose **Configure Providers**, select the existing or replacement
+  provider and complete its normal credential entry or sign-in.
 
-If you cancel or Goose reports an error, keep the agent stopped and retry
-setup. Some Goose cancellation paths exit cleanly. A clean exit alone gives
-no evidence that Goose stored new authorization or that the provider accepts
-it. After completing provider setup, run `buzz-server start assistant` and
+Enter authorization only in the harness's private terminal. Keep credentials
+from your own login out of the agent's setup. If you cancel or encounter an
+error, keep the agent stopped and retry. A clean exit alone gives no evidence
+that the provider accepts the new authorization.
+
+After completing provider setup, run `buzz-server start assistant` and
 [read back a new reply](#first-reply) from the original Buzz public key. The
 existing identity, profile, channel memberships and working files carry over.
 
 ## Goose setup and private state
 
-Goose is the default qualified harness. See [alternate harnesses](harnesses.md)
-for experimental dedicated-account integrations. Scripted Goose configuration requires
+Same-account agents use Goose. When creating a new dedicated agent
+interactively, choose `--harness goose` for Goose. The default is
+[Pi](pi.md). See the [other host-installed harnesses](harnesses.md).
+Scripted Goose configuration requires
 `harness: {"kind": "goose", "command": "/absolute/path/to/goose"}` and
 `provider: {"kind": "goose-managed"}`. Goose owns provider selection, model and
 credentials. Do not add `model` or `env_file` to agent JSON or create a provider

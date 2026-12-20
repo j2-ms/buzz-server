@@ -104,13 +104,43 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(env["CODEX_PATH"], "/usr/local/bin/codex")
         self.assertEqual(env["CODEX_HOME"], str(self.agent / "home/.codex"))
 
-    def test_pi_invocation(self):
+    @patch.object(runtime, "node_version")
+    def test_pi_invocation(self, node):
         self.c["harness"] = {"kind": "pi", "command": "/usr/local/bin/pi-acp"}
         self.c["provider"] = {"kind": "pi-managed"}
         env = self.launch(["/usr/local/bin/pi", "--no-session", "--no-tools", "--no-extensions"])
         self.assertEqual(env["PI_ACP_PI_COMMAND"], "/usr/local/bin/pi")
         self.assertEqual(env["PI_CODING_AGENT_DIR"], str(self.agent / "home/.pi/agent"))
         self.assertEqual(env["PI_SKIP_VERSION_CHECK"], "1")
+        self.assertEqual(env["PI_OFFLINE"], "1")
+        self.assertEqual(node.call_count, 3)
+
+    def test_pi_refuses_iron_failure_before_publication_or_launch(self):
+        self.c["harness"] = {"kind": "pi", "command": "/usr/local/bin/pi-acp"}
+        self.c["provider"] = {"kind": "pi-managed"}
+        doc = {"version": 1, "id": "fixture", "config": self.c, "identity": "ab" * 32,
+               "revision": 1, "desired": "running"}
+        self.store.save(doc)
+        for code in ("iron_invalid", "iron_trust", "iron_unavailable"):
+            with (self.subTest(code=code),
+                  patch.object(runtime, "check_harness"), patch.object(runtime, "help_check"),
+                  patch.object(runtime, "public", return_value=doc["identity"]),
+                  patch.object(runtime.signal, "signal"), patch.object(runtime, "notify_startup"),
+                  patch.object(runtime, "publish_profile") as publish,
+                  patch.object(runtime.subprocess, "Popen") as launch,
+                  patch("buzz_server.iron_route.environment", side_effect=Error(code, "PRIVATE")) as connect):
+                self.assertEqual(runtime.worker(self.store, "fixture", dedicated=True, tools=self.tools, iron={}), 80)
+                connect.assert_called_once_with({}, "pi")
+                launch.assert_not_called()
+                publish.assert_not_called()
+                self.assertNotIn("PRIVATE", (self.agent / "events.jsonl").read_text())
+
+    def test_pi_refuses_node_shadowed_by_agent_tools(self):
+        self.c["harness"] = {"kind": "pi", "command": "/usr/local/bin/pi-acp"}
+        (self.tools / "node").symlink_to("/no/such/node")
+        with (patch.object(runtime, "check_harness"), self.assertRaises(Error) as caught):
+            runtime.harness_context(self.store, {"id": "fixture", "config": self.c}, tools=self.tools)
+        self.assertEqual(caught.exception.code, "prerequisite_missing")
 
     def test_claude_code_invocation(self):
         self.c["harness"] = {"kind": "claude-code", "command": "/usr/local/bin/claude-agent-acp"}

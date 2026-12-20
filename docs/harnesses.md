@@ -1,10 +1,15 @@
-# Alternate harnesses for dedicated agents
+# Host-installed harnesses for dedicated agents
 
-Goose remains the default and the [qualified combination](testing.md#v050-dedicated-goose-trial).
-The other integrations below are experimental. The disposable trials use
-the upstream adapters and native runtimes with local model fixtures.
-Verify a signed threaded reply, authorization renewal and lifecycle behavior
-on the selected host before relying on an integration.
+Guided creation with `--account` defaults to [Pi](pi.md). The
+[Pi reboot trial](testing.md#dedicated-pi-reboot-trial) verified a signed
+threaded reply before and after reboot using the packaged worker and a
+local model fixture. Choose `--harness goose` to use the worker's pinned
+[Goose integration](testing.md#v050-dedicated-goose-trial). Same-account
+agents use Goose. A CLI update leaves existing agents on their chosen harness.
+
+Codex and Claude Code remain experimental. Verify a signed threaded reply,
+authorization renewal and lifecycle behavior on your host before relying
+on an integration.
 
 ## Prepare the host
 
@@ -19,8 +24,9 @@ Ensure all interpreter and package dependencies are trusted, including Node
 on the fixed system path for JavaScript launchers.
 
 Buzz Server checks entry points during creation and again at setup and launch.
-It does not install or pin these external tools, authenticate the packages, or
-run them as root. Keep versions and checksums for the complete installation.
+Pi preflight also checks the npm package versions. The administrator is
+responsible for installation and package authenticity. Keep versions and
+checksums for the complete installation. Never run these tools as root.
 The usual worker still includes its pinned Buzz tools and Goose. Worker upgrade
 and rollback affect that payload. They leave the external runtime unchanged.
 
@@ -49,15 +55,18 @@ system role or rely on prompt text to enforce access.
 
 ### Pi
 
+- [Check the host and review Pi's tool access](pi.md) with
+  `buzz-server doctor --account buzz-assistant --harness pi` before creation.
 - Provide [Pi](https://github.com/earendil-works/pi/tree/main/packages/coding-agent)
   at `/usr/local/bin/pi` and [pi-acp](https://github.com/svkozak/pi-acp) at
-  `/usr/local/bin/pi-acp`. Candidate versions are Pi 1.10.0 and pi-acp 0.0.36
-  with Node 22.19 or later. Use `--harness pi`, or set the JSON harness kind
+  `/usr/local/bin/pi-acp`. Use Pi 1.10.0 and pi-acp 0.0.36
+  with Node 22.19 or later. For scripted creation set the JSON harness kind
   to `pi`, command to `/usr/local/bin/pi-acp` and provider kind to `pi-managed`.
 - Setup opens Pi with sessions, tools and extensions disabled. Run `/login`
   to authorize a built-in provider, then exit Pi. The worker uses the same
   private `HOME/.pi/agent` directory. Its adapter launches Pi in RPC mode,
-  with the version check disabled. Pi tools may run without approval.
+  with automatic version and model catalog checks disabled. Pi tools may
+  run without approval. For [Iron](iron.md), use the proxy setup path.
 
 ### Claude Code
 

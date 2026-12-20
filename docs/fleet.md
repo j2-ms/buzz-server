@@ -1,0 +1,161 @@
+# Check the fleet before you sign off
+
+From the operator login, start with the whole host, narrow the report to
+items that need attention, then inspect one agent.
+
+```sh
+buzz-server fleet
+buzz-server fleet --attention
+buzz-server fleet assistant
+```
+
+These commands read local records and systemd. They skip update offers,
+sudo, target logins, private provider settings, relay traffic and model
+requests. An unreadable entry stays in the report and doesn't hide its
+neighbors. Check **Coverage incomplete** before relying on the totals.
+The scan covers this operator's state directory. Other installations,
+deleted agents and services outside Buzz Server are outside its scope.
+Terminal headings use color when supported. Set `NO_COLOR=1` for plain
+output. Pipes and JSON always use plain output.
+A concurrent start, stop or configuration change can span a scan. Run it
+again after the change settles.
+
+## Decide what needs attention
+
+| Group | What to check |
+| --- | --- |
+| Act now | An unexpected stop, a requested stop with a service or autostart still present, a recent worker, relay or harness failure, or a past login reminder for an agent meant to run. |
+| Check | Missing evidence of service readiness or stop, a transition, an interrupted change, a shared dedicated UID or an unreadable record. Inspect before acting. |
+| Plan ahead | A login reminder for an agent meant to run falls within the window. |
+| Running | Local startup observed. Check the separate reply and relay evidence before assuming anyone can reach the agent. |
+| Stopped by request | The agent was meant to stop. The unit is inactive or failed, the main PID is clear, the service cgroup is empty and autostart is off. |
+
+`--attention` keeps the first three groups and the full counts. Use
+`buzz-server status assistant` for further startup and recovery advice.
+A stale observation describes the past. Unknown means evidence is missing.
+Neither alone indicates failure. A fresh authorization error doesn't tell
+you whether a login expired.
+
+### Block restarts for one agent
+
+Use `buzz-server stop assistant` for an ordinary stop. To keep the agent
+out of service while you investigate, use a hold.
+
+```sh
+buzz-server hold assistant
+buzz-server fleet assistant
+```
+
+The hold removes the managed systemd unit and checks that the service
+is absent and no processes remain in its cgroup. Managed starts and
+changes stay blocked. The account, private files, keys, external access
+and sign-ins remain. Check other processes, revoke external access and
+handle account restrictions separately as needed. A hold only covers the
+managed service.
+
+Run `buzz-server release assistant` to restore the service **stopped**
+with autostart disabled. Start explicitly when ready. Dedicated service
+changes use operator sudo. If interrupted, check `buzz-server status assistant`
+and retry the interrupted hold or release before relying on it.
+
+### Plan sign-ins through Monday
+
+If your provider tells you when a login needs renewal, save a reminder
+for the next scan. A date alone means midnight UTC at the start of that day.
+After renewing, change the date or clear it.
+
+```sh
+buzz-server inference remind assistant 2027-02-01T09:00:00Z
+buzz-server fleet --attention
+buzz-server inference remind assistant --clear
+```
+
+This edits the operator's local reminders only. It never schedules a job,
+changes the worker or accesses provider settings. You can also supply a
+private JSON file you own (mode 0600, up to 128 KiB). Use agent IDs and
+UTC timestamps only. Leave out tokens, account details and prompts.
+
+```json
+{
+  "assistant": "2027-02-01T09:00:00Z",
+  "editor": "2027-02-03T18:30:00Z"
+}
+```
+
+Save it as `login-deadlines.json` inside the state directory (normally
+`~/.local/share/buzz-server`) to include it automatically. To use another
+file for one scan, pass `--deadlines`.
+
+```sh
+buzz-server fleet --attention
+buzz-server fleet --through 2027-02-04
+buzz-server fleet --deadlines ~/buzz-logins.json
+```
+
+The default window ends at the end of the next Monday in UTC. On Monday
+it covers the following Monday too. Use `--through YYYY-MM-DD` for today
+or any later UTC day. A later reminder stays visible in the full scan.
+Stopped agents retain their reminders without prompting a restart. Revise
+the file after renewal. Omitted dates stay
+unknown. Invalid entries trigger a coverage warning. A duplicate key or
+unreadable file invalidates the whole reminder list.
+
+These reminders come from the operator. The scan never checks the login
+with the provider. Confirm the need for renewal first. For agents using
+[Iron](iron.md), manage provider access on the proxy host. Otherwise
+follow the [stopped-agent setup procedure](quickstart.md#renew-provider-access).
+
+## Check what the evidence means
+
+- **Worker and relay.** For dedicated workers the CLI uses the same bounded
+  service observations as `status`. Events older than 15 minutes or from
+  an inactive worker are historical. A quiet connection can go stale.
+  Same-account workers report local startup via their readiness marker.
+  Detailed relay and reply observations are unavailable there.
+- **Reply.** For an explicit check, follow [First reply](quickstart.md#first-reply).
+  After seeing a new threaded reply from the dedicated agent, run
+  `buzz-server diagnostics confirm-reply assistant`. The report shows when
+  the operator recorded it. A changed worker invocation or configuration
+  revision makes it historical. The CLI doesn't independently verify that
+  message or send a test during a scan.
+- **Versions.** A [dedicated deployment](service-accounts.md#maintain-an-existing-agent)
+  can record a selected worker, a running worker and bundled Buzz and Goose
+  versions. Original unversioned workers stay unknown. The same-account
+  launcher follows the CLI installation. Its active process can predate an
+  update. External tools such as Pi are managed on the host. A scan doesn't
+  execute them or infer their versions from the CLI.
+- **Access.** Same-account agents share the operator's login. A dedicated
+  account separates UIDs but shares access with other processes under that
+  UID. The scan can spot multiple visible bindings to the same UID. It
+  cannot prove exclusive account use, file or network isolation, or
+  provider-side revocation. Pi's configured permissions describe the
+  unattended grant. Native extensions and the live tool set are outside
+  the scan.
+
+## Read the report from a script
+
+```sh
+buzz-server --json fleet
+buzz-server --json fleet assistant
+```
+
+The version 1 envelope uses operation `fleet`. A completed scan exits
+zero with one object on stdout, including when it found problems. Check
+`data.complete`, `data.warnings` and `data.summary` before processing
+`data.agents`. A fatal input or state error exits nonzero and sends the
+error object to stderr. Timestamps are Unix seconds, except the inclusive
+UTC date `through`.
+
+- `summary` counts `now`, `check`, `soon`, `running` and `stopped` before
+  `--attention` filtering. Selecting an ID scopes the counts to that ID.
+- Each agent has an `id`, `scope` (`system` or `user`), `priority`, `reasons`
+  and an `error` code or null. `desired`, `service`, `autostart` and
+  `runtime_started` are separate signals. Unavailable values can be null.
+- `diagnostics` separates `worker`, `relay`, `harness` and `reply`. Check
+  `outcome`, `observed_at` and `stale` together. `login` includes a
+  `source` of `operator` or `unknown`, a `deadline` and a `status` of
+  `past`, `due`, `later` or `unknown`.
+- `versions`, `worker_owner` and `harness_owner` distinguish deployment,
+  CLI and external management. `uid`, `shared_uid`, `tool_permissions`
+  and `iron` describe observable access. A verified hold is included
+  in `hold`. Treat this report as local operator data.

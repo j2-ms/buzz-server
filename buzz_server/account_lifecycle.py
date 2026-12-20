@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from . import config, dependencies, enrollment, observations, worker_payload
+from . import config, dependencies, enrollment, hold, iron, iron_route, observations, pi, worker_payload
 from .accounts import Bindings
 from .account_commands import Commands
 from .account_deployment import Deployment, SUFFIX as DEPLOYMENT_SUFFIX
@@ -23,6 +23,7 @@ from .storage import read_json, read_private, write_json
 
 RECORD_SUFFIXES = (".agent.json", ".unit-operation.json", DEPLOYMENT_SUFFIX)
 STARTUP_ACTIONS = {
+    "iron_unavailable": "Check Iron availability, the trusted CA, blocked destinations and allowed HTTPS route. Keep direct egress blocked.",
     "local_setup": "Check the dedicated worker prerequisites and agent configuration.",
     "profile_unconfirmed": "Check the relay URL, connectivity and admission for the printed Buzz identity.",
     "profile_refused": "Ask the relay administrator to check write access for the printed Buzz identity.",
@@ -100,8 +101,11 @@ def load(bindings, ident):
     optional = {"creation_id", "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
                 "enrolled_owner", "owner_expires", "profile_change_pending", "owner_full",
-                "initial_full_ownership_supported"}
+                "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
+            or not iron_route.valid_manifest(value)
+            or "hold" in value and (value["hold"] not in ("holding", "held", "releasing")
+                                    or value["phase"] != "ready" or value["desired"] != "stopped")
             or "creation_id" in value and (value.get("phase") != "creating"
                                            or not isinstance(value["creation_id"], str)
                                            or not re.fullmatch("[0-9a-f]{32}", value["creation_id"]))
@@ -158,18 +162,18 @@ def require_detached(store):
             doc = load(bindings, ident)
             if doc["phase"] != "deleted" or doc["desired"] != "stopped":
                 raise ValueError()
-            if not Lifecycle(store, binding).supervisor.detached():
+            if not Lifecycle(store, binding, doc=doc).supervisor.detached():
                 raise ValueError()
     except (Error, OSError, ValueError, TypeError, KeyError):
         raise Error("dedicated_attached", "Uninstall refused: dedicated-account bindings may still own system units. Finish or retry create/delete with this installed CLI, delete each attached agent, then retry uninstall. Keep the operator state and bindings; inspect corrupt records offline.") from None
 
 
 class Lifecycle:
-    def __init__(self, store, binding, *, interactive=False):
+    def __init__(self, store, binding, *, interactive=False, doc=None):
         self.bindings = Bindings(store)
         self.binding = binding
         self.commands = Commands(self.bindings, binding, interactive=interactive)
-        self.supervisor = AccountSystemd(self.commands)
+        self.supervisor = AccountSystemd(self.commands, iron=(doc or {}).get("iron"))
         self.deployment = Deployment(self)
         self.deployment.select()
 
@@ -367,6 +371,8 @@ class Lifecycle:
 
     def view(self, doc, state=None):
         self.deployment.guard(None)
+        if "hold" in doc:
+            state = hold.system_state(self, doc)
         state = self.supervisor.inspect() if state is None else state
         raw = self.status_text() if state["Type"] == "notify" else b""
         startup = self.startup(state, raw)
@@ -384,6 +390,7 @@ class Lifecycle:
                 "runtime_started": startup["local_runtime"] == "ready", "buzz_response_verified": False, "startup": startup,
                 "service_account": {"uid": self.binding.uid, "name": self.binding.account},
                 "configuration": {"harness": kind, "provider": kind + "-managed", "model": None,
+                                  **({"tool_permissions": pi.permissions()} if kind == "pi" else {}),
                                   "profile_configured": True, "prompt_configured": True, "prompt_source": prompt_source,
                                   "full_ownership_supported": self.deployment.supports_full_ownership(doc),
                                   **enrollment.summary(doc, current_worker=self.deployment.supports_owner_lifetime(doc)),
@@ -391,7 +398,8 @@ class Lifecycle:
                                   "sender_policy": (None if doc.get("sender_policy_pending")
                                                     else config.sender_summary(doc))},
                 "unit": self.binding.service, "service_scope": "system", "phase": doc["phase"],
-                "deployment": deployment, "diagnostics": diagnostics}
+                "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
+                **({"iron": iron.report(doc, state)} if "iron" in doc else {})}
 
     def desired(self, doc, value):
         doc["desired"] = value
@@ -459,6 +467,13 @@ class Lifecycle:
 
     def execute(self, args, doc):
         op = args.operation
+        if op == "stop" and "iron_pending" in doc:
+            return iron.stop_pending(doc, self)
+        iron.guard(args, doc)
+        if op in {"hold", "release"}:
+            self.deployment.guard(None)
+            return hold.system_change(self, doc, op)
+        hold.guard(doc, op)
         if doc.get("profile_change_pending") and op not in {"profile", "configure", "stop", "delete", "show", "status"}:
             raise Error("configuration_incomplete", "Retry profile set from the operator terminal with the same profile or supply a complete configuration.")
         if doc.get("owner_change_pending") and op not in {"owner", "stop", "delete", "show", "status"}:
@@ -472,6 +487,8 @@ class Lifecycle:
             self.commands.authenticate()
             return self.deployment.stop_pending(doc)
         self.deployment.guard(None)
+        if op == "iron":
+            return iron.manage(args, doc, self)
         if op == "profile":
             return self.profile(args, doc)
         if op == "owner":
@@ -511,11 +528,16 @@ class Lifecycle:
             self.apply(doc, candidate, prompt)
             return self.start(doc) if running else self.view(doc)
         if op == "inference":
+            if "iron" in doc:
+                raise Error("iron_required", "Native setup cannot guarantee the required Iron route. Manage provider access on the proxy host.")
             if doc["desired"] != "stopped":
                 raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
             self.commands.authenticate()
             if not self.supervisor.stopped():
                 raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
+            if doc.get("harness") == "pi":
+                self.commands.progress("In Pi, use /login to sign in, /model to choose a model and /quit to finish. "
+                                       "For Iron, quit without signing in and follow docs/iron.md.")
             self.target("inference", {"identity": doc["identity"]}, terminal=True)
             return {"id": doc["id"], "harness": doc.get("harness", "goose"), "setup_exited": True, "buzz_response_verified": False}
         if op == "delete":

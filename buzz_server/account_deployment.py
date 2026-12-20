@@ -33,7 +33,8 @@ def valid_worker(value):
     if set(value) == {"legacy"}:
         return value["legacy"] in ("exec", "notify")
     if (set(value) - {"sender_policy_supported", "enrollment_supported", "owner_lifetime_supported",
-                      "full_ownership_supported"} != {"slot", "version", "sha256", "tools"}
+                      "full_ownership_supported", "iron_supported"} != {"slot", "version", "sha256", "tools"}
+            or value.get("iron_supported", True) is not True
             or value.get("enrollment_supported", True) is not True
             or value.get("full_ownership_supported", True) is not True
             or value.get("owner_lifetime_supported", True) is not True
@@ -68,7 +69,7 @@ def same_slot(left, right):
 
 def worker_metadata(payload):
     return {"version": __version__, "sha256": hashlib.sha256(payload).hexdigest(), "sender_policy_supported": True,
-            "enrollment_supported": True, "owner_lifetime_supported": True, "full_ownership_supported": True,
+            "enrollment_supported": True, "owner_lifetime_supported": True, "full_ownership_supported": True, "iron_supported": True,
             "tools": {p["name"]: {"version": p["version"], "sha256": p["sha256"]} for p in dependencies.PACKAGES}}
 
 
@@ -126,11 +127,15 @@ class Deployment:
     def supervisor(self, selected):
         return AccountSystemd(self.commands, worker_slot=selected["worker"].get("slot"),
                               prompt_slot=selected["prompt"]["slot"] if selected["prompt"] else None,
-                              legacy_type=selected["worker"].get("legacy"))
+                              legacy_type=selected["worker"].get("legacy"), iron=self.lifecycle.supervisor.iron)
 
     def select(self):
         if self.record:
             self.lifecycle.supervisor = self.supervisor(self.record["active"])
+
+    def remember_original(self, unit_type):
+        self.record = {"version": 1, "active": {"worker": {"legacy": unit_type}, "prompt": None},
+                       "previous": {"worker": None, "prompt": None}, "pending": None}
 
     def supports_sender_policy(self, doc, worker=None):
         if worker is None and self.record:
@@ -254,8 +259,7 @@ class Deployment:
 
         state = lifecycle.supervisor.inspect()
         if self.record is None:
-            self.record = {"version": 1, "active": {"worker": {"legacy": state["Type"]}, "prompt": None},
-                           "previous": {"worker": None, "prompt": None}, "pending": None}
+            self.remember_original(state["Type"])
         active, previous = self.record["active"], self.record["previous"]
         field = args.operation
         if field == "prompt" and "legacy" in active["worker"]:
@@ -272,6 +276,8 @@ class Deployment:
             candidate = previous[field]
             if candidate is None:
                 raise Error("rollback_unavailable", f"No previous {field} revision is available.")
+            if field == "worker" and "iron" in doc and not candidate.get("iron_supported"):
+                raise Error("iron_required", "This previous worker cannot preserve the required Iron route.")
             if field == "worker" and "legacy" in candidate and active["prompt"] is not None:
                 raise Error("prompt_active", f"Run buzz-server prompt clear {doc['id']} before rolling back to the original worker.")
             if field == "worker" and "enrolled_owner" in doc and (
