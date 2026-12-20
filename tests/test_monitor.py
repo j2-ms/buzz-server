@@ -135,6 +135,20 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.call()["collector"], "coverage_stale")
         self.assertEqual(self.call("send")["kuma"]["status"], "up")
 
+    def test_backward_step_keeps_kuma_running_and_holds_recovery(self):
+        self.call(*self.setup[:-2])
+        self.states["private"] = test_fleet.STOPPED
+        self.call("send")
+        self.states["private"] = test_fleet.ACTIVE
+        with patch("time.time", return_value=test_fleet.NOW - 3600):
+            self.assertEqual(self.call("preview")["signals"][0]["reason"], "coverage_stale")
+            report = self.call("send")
+            self.assertEqual(report["kuma"], {"status": "down", "msg": "coverage_stale"})
+            self.assertEqual(report["incidents"]["open"], 2)
+            self.assertEqual(self.call()["collector"], "coverage_stale")
+        self.assertEqual(self.call("send")["kuma"]["status"], "up")
+        self.assertEqual(self.deliver.call_count, 3)
+
     def test_guided_setup_and_hidden_input(self):
         argv = ["--unit-dir", str(self.units), "--state-dir", str(self.store.root), "monitor", "setup"]
         out, err = io.StringIO(), io.StringIO()

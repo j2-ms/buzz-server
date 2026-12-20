@@ -48,7 +48,13 @@ def plan(args, doc):
             samples = signals.scan(args, settings["agents"])
     except transport.Deadline:
         samples = signals.timed_out(settings["agents"])
-    history, due = events.plan(settings["host"], samples, doc["history"], int(time.time()),
+    now = int(time.time())
+    if samples[0]["observed_at"] > now:
+        samples = signals.timed_out(settings["agents"])
+        now = samples[0]["observed_at"]
+    if events.clock_regressed(doc["history"], now) or doc["last"]["scan"] > now:
+        samples[0] = {**samples[0], "status": "critical", "reason": "coverage_stale"}
+    history, due = events.plan(settings["host"], samples, doc["history"], now,
                                webhook=bool(settings["webhook"]))
     pending = events.unresolved(history)
     heartbeat = None
@@ -80,7 +86,7 @@ def send(root, doc, history, report):
         config.save(root, doc)
     for event in report["webhook"] or ():
         success = transport.deliver(settings["webhook"], "webhook", event)
-        events.settle(history, event, success, int(time.time()))
+        events.settle(history, event, success, max(last["scan"], int(time.time())))
         last["failed"] |= not success
         config.save(root, doc)
     last["complete"] = True

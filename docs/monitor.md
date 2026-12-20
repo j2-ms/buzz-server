@@ -78,7 +78,11 @@ There is no listener, privilege elevation, update check, credential
 renewal, synthetic model request or automatic worker repair. The oneshot
 has a 55-second systemd timeout. A scan exceeding 12 seconds reports stale
 coverage when it can. A run older than 150 seconds or in the future is
-stale in local status. Only an independent receiver can notice silence
+stale in local status. If the clock moves behind an incident or delivery
+attempt, the collector reports stale coverage. Kuma continues to get down
+heartbeats. Affected events keep their IDs and retry order until the clock
+catches up. Check time synchronization and keep the journal intact.
+Only an independent receiver can notice silence
 while the host itself is down.
 
 ## Reading the evidence

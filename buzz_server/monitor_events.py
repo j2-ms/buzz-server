@@ -166,6 +166,18 @@ def _payload(host, agent, signal, record):
             "reason": record["reason"], "observed_at": record["observed_at"]}
 
 
+def _ahead(stream, now):
+    # A retry can legitimately be in the future. Only its attempt time
+    # (the scheduled retry minus the backoff) is evidence of clock skew.
+    return (stream["seen"] > now or
+            stream["failures"] > 0 and stream["retry_at"] - RETRIES[stream["failures"] - 1] > now)
+
+
+def clock_regressed(state, now):
+    _validate(state)
+    return any(_ahead(stream, now) for stream in state.get("streams", {}).values())
+
+
 def plan(host, signals, previous, now, *, webhook=True):
     """Return a new journal and the oldest due front event for up to eight streams."""
     _require(_alias(host) and _integer(now) and type(webhook) is bool
@@ -190,7 +202,11 @@ def plan(host, signals, previous, now, *, webhook=True):
         stream = state["streams"].setdefault(key, {"last": None, "queue": [], "seen": 0, "exhausted": False,
                                                    "failures": 0, "retry_at": 0, "deferred": None})
         queue = stream["queue"]
-        _require((webhook or not queue) and stream["seen"] <= now and stream["retry_at"] <= now + max(RETRIES))
+        _require(webhook or not queue)
+        if _ahead(stream, now):
+            # Preserve this stream's ordering, retry schedule and IDs. Other
+            # streams, including new failures, can still make progress.
+            continue
         if sample["observed_at"] >= stream["seen"]:
             stream["seen"] = sample["observed_at"]
             change = _transition(_latest(stream), sample)

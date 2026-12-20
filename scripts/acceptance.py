@@ -92,8 +92,11 @@ class Acceptance:
                               "--kuma-file", str(receiver.kuma_file))
             assert any(s["reason"] == "requested_stop" for s in preview["signals"])
             assert preview["kuma"]["status"] == "up" and not receiver.pings["new"]
-            # Only a timer-launched process has the fixture trust anchor.
-            self.systemctl("set-environment", "SSL_CERT_FILE=" + str(receiver.cert))
+            # A systemd-managed scan runs outside the CLI's login environment.
+            # Keep its systemctl reads on this disposable manager and bus too.
+            self.systemctl("set-environment", "SSL_CERT_FILE=" + str(receiver.cert),
+                           *[name + "=" + self.env[name] for name in (
+                               "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS")])
             try:
                 monitor("enable", "--session")
                 wait_until(lambda: receiver.pings["new"], (manager,))
@@ -101,8 +104,9 @@ class Acceptance:
                 wait_until(lambda: self.systemctl("show", service, "--property=ActiveState", "--value")
                            .stdout.strip() == b"inactive", (manager,))
                 report = monitor("status")
-                assert report["timer"] in ("active", "session")
-                assert report["collector"] == "recent" and report["last"]["heartbeat"] > 0
+                assert report["timer"] in ("active", "session"), "Timer state " + report["timer"]
+                assert report["collector"] == "recent", "Scheduled scan " + report["collector"]
+                assert report["last"]["heartbeat"] > 0, "Missing heartbeat acknowledgement"
                 if self.releases:
                     error = self.run("uninstall", ok=False, private=receiver.tokens)
                     assert error["code"] == "monitor_installed" and self.binary.is_file()

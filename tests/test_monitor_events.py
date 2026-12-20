@@ -20,6 +20,26 @@ def tick(state, item, now=None):
 
 
 class EventTests(unittest.TestCase):
+    def test_clock_regression_preserves_retry_and_incident_while_other_streams_progress(self):
+        state, (first,) = tick({}, sample(at=5000))
+        events.settle(state, first, False, 5002)
+        for now in (5001, 4970, 1400):
+            self.assertTrue(events.clock_regressed(state, now))
+            before = deepcopy(state)
+            state, due = tick(state, sample("ok", "worker_ready", at=now))
+            self.assertEqual((state, due), (before, []))
+        state, (other,) = events.plan(HOST, [sample("ok", "worker_ready", at=1410),
+                                            sample(agent="second", at=1410)], state, 1410)
+        self.assertEqual(other["agent"], "second")
+        events.settle(state, other, True, 1410)
+        self.assertFalse(events.clock_regressed(state, 5002))
+        healthy = [sample("ok", "worker_ready", at=5062), sample(agent="second", at=5062)]
+        state, (retry,) = events.plan(HOST, healthy, state, 5062)
+        self.assertEqual(retry, first)
+        events.settle(state, retry, True, 5062)
+        state, (recovery,) = events.plan(HOST, healthy, state, 5063)
+        self.assertEqual((recovery["incident_id"], recovery["event"]), (first["incident_id"], "recovered"))
+
     def test_quiet_then_open_material_change_recovery_and_same_second_recurrence(self):
         healthy = sample("ok", "worker_ready")
         state, due = tick({}, healthy)
