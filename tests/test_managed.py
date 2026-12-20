@@ -136,6 +136,20 @@ class ManagedTests(unittest.TestCase):
         self.supervisor.stop.assert_not_called()
         self.assertIn("agent_held", self.invoke("start", "agent")[1])
 
+    def test_status_recommends_retrying_the_interrupted_action_with_fragment_present(self):
+        doc = self.create()
+        self.supervisor.unit_dir = self.base / "units"
+        self.supervisor.unit_dir.mkdir()
+        (self.supervisor.unit_dir / "synthetic.service").touch()
+        self.supervisor.inspect.return_value.update(ActiveState="active", MainPID="37")
+        for phase, action in (("releasing", "release"), ("holding", "hold")):
+            Store(self.root).save({**doc, "hold": phase})
+            code, result = self.invoke("status", "agent")
+            self.assertEqual(code, 1)
+            self.assertIn(f"retry buzz-server {action} agent", result)
+            self.assertNotIn("systemctl", result)
+        self.supervisor.stop.assert_not_called()
+
     def test_clean_create_status_and_runtime_without_model_overrides(self):
         doc = self.create()
         self.assertEqual(doc["desired"], "stopped")

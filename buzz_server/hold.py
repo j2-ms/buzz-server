@@ -58,11 +58,17 @@ def system_state(lifecycle, doc):
 
 def user_state(supervisor, doc):
     ident = doc["id"]
+    if doc["hold"] == "releasing":
+        # Retrying release revalidates, disables and stops the restored unit.
+        unverified(doc)
+    path = supervisor.unit_dir / supervisor.name(ident)
+    if doc["hold"] == "holding" and os.path.lexists(path):
+        unverified(doc)
     state = supervisor.inspect(ident, missing=True)
     if state.get("ActiveState") not in {"inactive", "failed"} or state.get("MainPID") != "0":
         raise Error("hold_unverified", f"Check systemctl --user status {supervisor.name(ident)} locally. "
                     f"Verify ownership and stop the remaining service before retrying buzz-server hold {ident}.")
-    if (doc["hold"] != "held" or os.path.lexists(supervisor.unit_dir / supervisor.name(ident))
+    if (doc["hold"] != "held" or os.path.lexists(path)
             or state.get("LoadState") != "not-found" or state.get("FragmentPath") != ""
             or state.get("DropInPaths") != "" or "ControlGroup" not in state or not cgroup_empty(state["ControlGroup"])):
         unverified(doc)

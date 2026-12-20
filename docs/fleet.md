@@ -61,6 +61,9 @@ Release also disables stale enablement links. If the service file went
 missing while a worker was still active, inspect the service locally and
 establish its ownership before stopping it. The CLI cannot authorize a
 stop based only on a unit name. Retry the hold after a verified stop.
+For a dedicated unit the CLI accepts only the expected system manager
+states (`enabled`, `disabled` or `static`). Unexpected overrides or
+runtime-only enablement require administrator inspection before retrying.
 
 ### Plan sign-ins through Monday
 
