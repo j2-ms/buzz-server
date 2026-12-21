@@ -28,6 +28,12 @@ the binary to a private, versioned directory. It refuses an occupied path.
 Verify upstream provenance separately. No daemon starts, and CLI or worker
 upgrades leave this installation alone.
 
+For [batch worker upgrades](maintenance.md#protected-agents), check the
+gateway version with its operator before accepting the separate Iron
+compatibility code. Confirm fresh traffic for the baseline, the upgraded
+worker and any restored running worker. Keep egress restrictions in place
+throughout, including on a failed pilot.
+
 Follow [Iron's configuration guide](https://github.com/paradigmxyz/iron-proxy/blob/v0.65.0/README.md)
 to generate a dedicated CA, keep the private key on the proxy host, and
 supply the real credential through a proxy-side secret source. This example

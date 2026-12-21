@@ -33,6 +33,13 @@ def plan_id(value):
     return value
 
 
+def directory(store, kind):
+    """Keep charter receipts in place and isolate other maintenance histories."""
+    require(kind in {"charter", "worker", "renew"})
+    base = store.root / "rollouts"
+    return base if kind == "charter" else base / kind
+
+
 def encode(value):
     return (json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode()
 
@@ -64,12 +71,14 @@ class Rollout:
         self.order = plan["order"]
         self.pilot = self.order[0]
         self.entries = entries
+        self.reverse_requested = False
 
     @classmethod
     def create(cls, store, plan):
         raw = encode(plan)
         require(len(raw) <= MAX_PLAN)
-        folder = private_dir(store.root / "rollouts") / sha256(raw).hexdigest()[:20]
+        private_dir(store.root / "rollouts")
+        folder = private_dir(directory(store, plan["kind"])) / sha256(raw).hexdigest()[:20]
         folder.mkdir(mode=0o700)
         atomic(folder / "plan.json", raw)
         journal = cls(folder, plan, {ident: {"step": "untouched", "result": None, "failure": None}
@@ -79,8 +88,9 @@ class Rollout:
 
     @classmethod
     def load(cls, store, code, kind, validate):
-        folder = store.root / "rollouts" / plan_id(code)
+        folder = directory(store, kind) / plan_id(code)
         try:
+            private_dir(store.root / "rollouts", create=False)
             private_dir(folder.parent, create=False)
             private_dir(folder, create=False)
             plan = _load(folder / "plan.json", MAX_PLAN)
@@ -93,12 +103,17 @@ class Rollout:
             require(isinstance(order, list) and order and len(order) == len(set(order))
                     and isinstance(plan["before"], dict) and all(agent_id(i) in plan["before"] for i in order))
             receipt = _load(folder / "receipt.json", 1024 * 1024)
-            require(set(receipt) == {"plan", "entries", "checksum"} and receipt["plan"] == code)
+            fields = {"plan", "entries", "checksum"}
+            if kind == "worker":
+                fields.add("rollback")
+                require(type(receipt["rollback"]) is bool)
+            require(set(receipt) == fields and receipt["plan"] == code)
             checksum = receipt.pop("checksum")
             require(sha256(encode(receipt)).hexdigest() == checksum)
             entries = receipt["entries"]
             require(isinstance(entries, dict) and set(entries) == set(order))
             journal = cls(folder, plan, entries)
+            journal.reverse_requested = receipt.get("rollback", False)
             journal._check_steps()
             validate(journal)
             return journal
@@ -125,6 +140,8 @@ class Rollout:
 
     def save(self):
         receipt = {"plan": self.id, "entries": self.entries}
+        if self.plan["kind"] == "worker":
+            receipt["rollback"] = self.reverse_requested
         receipt["checksum"] = sha256(encode(receipt)).hexdigest()
         raw = encode(receipt)
         require(len(raw) <= 1024 * 1024)
@@ -145,25 +162,34 @@ class Rollout:
 
     @property
     def reversing(self):
-        return any(e["step"] in {"reverting", "reverted"} for e in self.entries.values())
+        return self.reverse_requested or any(e["step"] in {"reverting", "reverted"} for e in self.entries.values())
 
-    def advance(self, *, pilot_only, recheck, gate, install):
+    def advance(self, *, pilot_only, recheck, gate, install, ready=None):
+        """Pause cleanly before recording intent if per-target consent or evidence is missing."""
         if self.reversing:
             raise Error("rollout_closed", "Rollback has begun. Finish rollback or prepare a new plan.")
         if not pilot_only and self.entries[self.pilot]["step"] != "installed":
             raise Error("pilot_required", f"Pilot {self.pilot} first. No other agent was changed.")
         recheck()
         if pilot_only:
-            if self.entries[self.pilot]["step"] != "installed":
+            if self.entries[self.pilot]["step"] != "installed" and (ready is None or ready(self.pilot)):
                 self._switch(self.pilot, install)
             return
         for ident in self.order[1:]:
             if self.entries[ident]["step"] == "installed":
                 continue
+            if ready is not None and not ready(ident):
+                break
             gate(self.pilot)
             self._switch(ident, install)
 
-    def rollback(self, restore):
+    def rollback(self, restore, *, ready=None):
+        if self.plan["kind"] == "worker" and not self.reverse_requested:
+            # Remember the direction even if the first agent isn't idle.
+            self.reverse_requested = True
+            self.save()
         for ident in reversed(self.order):
             if self.entries[ident]["step"] not in {"untouched", "reverted"}:
+                if ready is not None and not ready(ident):
+                    break
                 self._switch(ident, restore, reverse=True)

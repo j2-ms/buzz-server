@@ -32,8 +32,13 @@ def valid_worker(value):
         return False
     if set(value) == {"legacy"}:
         return value["legacy"] in ("exec", "notify")
+    if "maintenance" in value:
+        receipt = value["maintenance"]
+        if (not isinstance(receipt, dict) or set(receipt) != {"plan", "configuration"}
+                or not digest(receipt["plan"], 20) or not digest(receipt["configuration"], 64)):
+            return False
     if (set(value) - {"sender_policy_supported", "enrollment_supported", "owner_lifetime_supported",
-                      "full_ownership_supported", "iron_supported"} != {"slot", "version", "sha256", "tools"}
+                      "full_ownership_supported", "iron_supported", "maintenance"} != {"slot", "version", "sha256", "tools"}
             or value.get("iron_supported", True) is not True
             or value.get("enrollment_supported", True) is not True
             or value.get("full_ownership_supported", True) is not True
@@ -109,13 +114,23 @@ class Deployment:
         if any(same_slot(active[field], previous[field]) for field in ("worker", "prompt")):
             conflict()
         if pending is not None:
-            if (not isinstance(pending, dict) or set(pending) - {"charter"} != {"action", "desired", "next"}
+            if (not isinstance(pending, dict) or set(pending) - {"charter", "maintenance"} != {"action", "desired", "next"}
                     or not isinstance(pending["action"], str) or pending["action"] not in ACTIONS
                     or pending["desired"] not in ("stopped", "running") or not valid_selection(pending["next"])):
                 conflict()
             field, verb = pending["action"].split()
             other = "prompt" if field == "worker" else "worker"
             candidate = pending["next"][field]
+            if verb == "upgrade" and candidate and "maintenance" in candidate and "maintenance" not in pending:
+                conflict()
+            if "maintenance" in pending:
+                worker = candidate if verb == "upgrade" else active["worker"]
+                marker = pending["maintenance"]
+                if (field != "worker" or not worker or "maintenance" not in worker
+                        or not isinstance(marker, dict) or set(marker) != {"plan", "invocation"}
+                        or marker["plan"] != worker["maintenance"]["plan"]
+                        or marker["invocation"] is not None and not digest(marker["invocation"], 32)):
+                    conflict()
             if verb == "activate" and candidate and "configuration" in candidate and "charter" not in pending:
                 conflict()
             if "charter" in pending:
@@ -210,6 +225,10 @@ class Deployment:
 
     def guard(self, action):
         if self.record and self.record["pending"]:
+            if "maintenance" in self.record["pending"]:
+                plan = self.record["pending"]["maintenance"]["plan"]
+                raise Error("deployment_incomplete", f"A worker switch was interrupted. Check buzz-server maintain status {plan} "
+                            f"or run buzz-server stop {self.lifecycle.binding.id} to cancel and stay offline.")
             if "charter" in self.record["pending"]:
                 plan = self.record["pending"]["charter"]["revision"][:20]
                 raise Error("deployment_incomplete", f"A charter switch was interrupted. Check buzz-server charter status {plan} "
@@ -221,9 +240,11 @@ class Deployment:
                     command += " --file PATH"
                 raise Error("deployment_incomplete", f"Retry the original {command} command to finish the interrupted deployment.")
 
-    def stage_worker(self, active, previous, *, structured):
+    def stage_worker(self, active, previous, *, structured, authorize=None, expected=None):
         payload = worker_payload.build()
         version = worker_metadata(payload)
+        if expected is not None and expected != version:
+            raise Error("maintenance_changed", "The CLI built a different worker. Review a new maintenance preview.")
         if matches_worker(active, version):
             return active
         slot = slot_for(active, previous)
@@ -239,6 +260,8 @@ class Deployment:
             (stage / "buzz-acp.toml").touch()
             dependencies.stage_pins(stage, local=local, show_progress=not structured and dependencies.interactive())
             self.commands.authenticate()
+            if authorize:
+                authorize()
             self.commands.stage_deployment(slot, {name: stage / name for name in PAYLOAD_MODES})
         return {"slot": slot, **version}
 
@@ -333,6 +356,10 @@ class Deployment:
             # The new selection is installed. Keep both revisions available
             # even if local readiness failed or is still pending.
             self.commit(pending)
+            if "maintenance" in pending:
+                plan = pending["maintenance"]["plan"]
+                raise Error(error.code, f"{error} The worker selection changed. Check buzz-server maintain status {plan} "
+                            "before resuming or rolling back.") from None
             if "charter" in pending:
                 plan = pending["charter"]["revision"][:20]
                 raise Error(error.code, f"{error} The prompt selection changed. Check buzz-server charter status {plan} "

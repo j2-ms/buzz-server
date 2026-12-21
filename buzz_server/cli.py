@@ -43,8 +43,9 @@ def parser():
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
-    from . import charter_cli, fleet, iron, monitor, move, recovery
+    from . import charter_cli, fleet, iron, maintenance_cli, monitor, move, recovery
     charter_cli.register(commands, Parser)
+    maintenance_cli.register(commands, Parser)
     recovery.register(commands, Parser)
     fleet.register(commands, Parser)
     monitor.register(commands, Parser)
@@ -258,6 +259,9 @@ def execute(args):
     if args.operation == "charter":
         from . import charter_cli
         return charter_cli.execute(args)
+    if args.operation == "maintain":
+        from . import maintenance_cli
+        return maintenance_cli.execute(args)
     if args.operation == "fleet":
         from . import fleet
         return fleet.execute(args)
@@ -592,6 +596,9 @@ def account_plan(name):
 
 
 def render(operation, data):
+    if operation == "maintain":
+        from . import maintenance_cli
+        return maintenance_cli.render(data)
     if operation == "charter":
         from . import charter_cli
         return charter_cli.render(data)
@@ -760,7 +767,7 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if (operation not in {"move", "recover", "fleet", "monitor", "iron", "hold", "release", "charter"}
+        if (operation not in {"move", "recover", "fleet", "monitor", "iron", "hold", "release", "charter", "maintain"}
                 and (operation != "doctor" or not args.account)
                 and (operation != "inference" or args.inference_operation != "remind")):
             release.before_command(prefix, operation, structured,

@@ -36,6 +36,39 @@ window. It doesn't establish real linger across logout or boot, a second
 60-second activation, or delivery through a site's notification system.
 Use the [operator drill](monitor.md#cutover-drill) for that environment.
 
+## Protected worker maintenance
+
+Run the [interrupted upgrade trial](../scripts/acceptance_maintenance.py)
+on a disposable Ubuntu amd64 runner with only loopback. Use the verified
+Buzz binaries, staged Pi packages, Node and disposable Iron archive, CA
+and key from the [Iron trial](iron.md#disposable-verification). As in
+[Verify](../.github/workflows/verify.yml), run serially as a non-root user
+with at most two CPUs, 2 GiB and 256 tasks.
+
+```sh
+timeout 240s /usr/bin/python3 -IB scripts/acceptance_maintenance.py \
+  --disposable --stage "$stage" --tools "$tools" --node "$node" \
+  --ca /etc/iron-trial.pem --key "$key" --archive "$archive"
+```
+
+Expect a fresh signed Pi reply under the same key at baseline, after
+upgrade and after rollback. The HTTPS model accepts only Iron's substituted
+credential. The test loses the start acknowledgement after the new worker
+is ready. Resume must keep that process, reject the previous invocation's
+traffic confirmation and use the same proxy rules. Rollback uses retained
+files with the cache and downloads unavailable. Closing the gateway must
+block both archives at launch. A proxy 503 must cause no direct connection
+to the model.
+
+The trial runs two local worker archives from this source with distinct
+version numbers. It substitutes a synthetic manager, account, file ownership,
+Pi installation paths and an inert Goose member. It exercises the CLI
+from preview and separate Iron approval through pilot, interrupted status,
+resume, verification, apply and rollback. The plan must stay paused before
+idle confirmation and refuse verification until fresh proxy evidence
+is confirmed. Qualify actual release pairs, external runtimes, firewall
+isolation and gateway policy separately before production use.
+
 ## Dedicated Pi recovery
 
 The [recovery tests](../tests/test_recovery.py) drive the CLI through

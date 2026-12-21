@@ -89,7 +89,8 @@ class Systemd:
         raise Error("unit_conflict", "A foreign or modified unit exists. Restore the managed unit before retrying.")
 
     def inspect(self, ident, missing=False):
-        properties = "LoadState,ActiveState,SubState,MainPID,FragmentPath,UnitFileState,Result,DropInPaths,NeedDaemonReload,KillMode,ControlGroup"
+        properties = ("LoadState,ActiveState,SubState,MainPID,FragmentPath,UnitFileState,Result,DropInPaths,"
+                      "NeedDaemonReload,KillMode,ControlGroup,InvocationID")
         output = self.call("show", self.name(ident), "--all", f"--property={properties}", allow_missing=missing)
         result = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
         if result.get("DropInPaths"):
