@@ -1,31 +1,34 @@
 # Monitor agents after logout
 
-Start with `buzz-server monitor setup`. Give the host a short public name,
-choose an alias for each agent you want to include and leave the rest blank.
-Paste each URL at its **hidden prompt**. Setup saves the choices and shows
-the first local preview. Nothing is scheduled yet.
+Use a fresh destination to test alerts alongside your existing checks.
+[Set up one heartbeat](#a-first-heartbeat), [run after logout](#running-unattended)
+and [test the handover](#cutover-drill). For an existing monitor, see
+[the evidence](#reading-the-evidence) and [endpoint privacy](#keep-endpoint-urls-private).
 
 ## A first heartbeat
 
-1. On a **separate** monitoring host, create a new Uptime Kuma Push monitor
-   for this host. Give it its own token. Start with a 150-second interval
-   for the one-minute sender. Enable the notifications you want to test.
-   Keep your existing monitors, recipients and checks in place.
-2. Run the commands below. Use either destination or both. The example
-   shares the aliases `east` and `helper`. Add another `--agent ID=ALIAS` for
-   each additional agent, up to 24. Use lowercase names starting with a
-   letter, up to 32 characters with digits, underscores or hyphens.
-3. Confirm receipt in Kuma and verify the notification path with the
-   [drill](#cutover-drill). A successful HTTP exchange alone cannot verify
-   delivery to the person on call.
+On a **separate** monitoring host, create a new Uptime Kuma Push monitor
+for this host. Give it its own token. Start with a 150-second interval
+for the one-minute sender. Enable the notifications you want to test.
+Keep your existing monitors, recipients and checks in place.
+
+**Configure locally.** Run `buzz-server monitor setup` for guided setup
+or use the example below to select destinations. Give the host a short
+public name and an alias to each agent you want included. Paste each URL
+at its **hidden prompt**. Setup saves your choices and shows a preview.
+Nothing is scheduled yet.
+
+The example selects both destinations and shares the aliases `east` and
+`helper`. Omit `--webhook` for Kuma only. Add `--agent ID=ALIAS` for each
+additional agent, up to 24. Use lowercase names starting with a letter,
+up to 32 characters with digits, underscores or hyphens.
 
 ```sh
 buzz-server monitor setup --host east --agent assistant=helper --kuma --webhook
-buzz-server --json monitor preview
-buzz-server monitor send
-buzz-server monitor enable
-buzz-server monitor status
 ```
+
+**Review what will leave the host.** Check the aliases, destinations and
+incident details with `buzz-server --json monitor preview` before sending.
 
 A typical preview for an intentionally stopped same-account agent looks
 like this.
@@ -54,7 +57,7 @@ The other fields describe the local decision. New IDs and timestamps in
 a preview are provisional until the actual scan. Preview never acknowledges
 an alert or refreshes the heartbeat.
 
-`monitor send` runs once. Exit 0 includes successful reports of a down
+**Send once.** When the preview is correct, run `buzz-server monitor send`. Exit 0 includes successful reports of a down
 worker. A failed delivery exits 1 with a fixed error on stderr. Check
 `monitor status` for the last run, acknowledgement time and queue.
 `--json` uses the normal version 1 success and error envelopes.
@@ -63,7 +66,13 @@ Kuma if you need to detect the loss of the sender itself.
 
 ## Running unattended
 
-Use your regular unprivileged operator installation. `monitor enable`
+Confirm receipt in Kuma first. When you want to schedule checks, run
+`buzz-server monitor enable` as your unprivileged operator. Check
+`buzz-server monitor status` and verify the notification path with the
+[cutover drill](#cutover-drill). A successful HTTP exchange alone cannot
+verify delivery to the person on call.
+
+`monitor enable`
 checks for existing linger with `loginctl`, installs
 `buzz-server.monitor.timer` and `buzz-server.monitor.service` in your
 systemd user manager and schedules a first run within a few seconds.
@@ -113,12 +122,12 @@ bound to the agent identity and configuration revision.
 
 Run **one** command to record what your own provider check established.
 
-```sh
-buzz-server monitor login assistant expired
-buzz-server monitor login assistant inconclusive
-buzz-server monitor login assistant verified
-buzz-server monitor login assistant clear
-```
+| What you observed | Run |
+| --- | --- |
+| Provider confirmed expiry | `buzz-server monitor login assistant expired` |
+| Access could not be established | `buzz-server monitor login assistant inconclusive` |
+| You verified access | `buzz-server monitor login assistant verified` |
+| You want to remove your previous observation | `buzz-server monitor login assistant clear` |
 
 Only use `expired` for a confirmed expiry. A harness authorization error
 and an overdue reminder have different reasons. A check ages out after

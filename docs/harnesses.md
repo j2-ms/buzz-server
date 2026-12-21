@@ -11,6 +11,11 @@ Codex and Claude Code remain experimental. Verify a signed threaded reply,
 authorization renewal and lifecycle behavior on your host before relying
 on an integration.
 
+For a new Codex or Claude Code agent, [prepare the host](#prepare-the-host),
+[create and configure the agent](#create-and-operate), then
+[authorize the reply tool](#authorize-a-thread-reply-tool) while stopped.
+For Pi, follow [the Pi guide](pi.md).
+
 ## Prepare the host
 
 Use one pre-existing [dedicated Linux account](service-accounts.md) per agent.
@@ -171,16 +176,17 @@ and repeat the registration before restarting.
 
 ## Create and operate
 
-With the prerequisites in place, run from the operator login.
+From the operator login, run `buzz-server doctor --account buzz-assistant`.
+Fix any account or system manager errors first. The following example uses
+Codex. For Claude Code, substitute `--harness claude-code` before creation.
 
 ```sh
-buzz-server doctor --account buzz-assistant
 buzz-server create assistant --account buzz-assistant --harness codex
-buzz-server inference configure assistant
 ```
 
-The host checks entry points during creation. Keep the same harness when
-reconfiguring. Use the operator terminal for native login and renewal.
+Creation checks the host entry points. Confirm that you created the intended
+agent and that it is stopped. In a private operator terminal, sign in with
+`buzz-server inference configure assistant`.
 
 For automation, omit `--harness` and use [scripted creation](quickstart.md)
 with `--account` and `--config`. Replace both entries as shown below.
@@ -199,9 +205,8 @@ account and identity to evaluate another harness. Stop before repeating
 ordinary operator sudo authorization. Do not record setup or pass credentials
 in configuration. A clean exit alone does not establish provider readiness.
 
-Follow [relay admission and first reply](quickstart.md#admit-the-key-and-start).
-Check the reported harness with `buzz-server status assistant`. Retain the
-default owner-only sender policy during testing. The bridge uses `dont-ask`.
+Before starting, check the reported harness with `buzz-server status assistant`.
+Keep the default owner-only sender policy during testing. The bridge uses `dont-ask`.
 **An ACP tool request can be approved automatically.** The pinned
 [Buzz permission handler](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-acp/src/acp.rs)
 selects `allow_once` whenever offered. The bridge requests `dont-ask`
@@ -214,35 +219,12 @@ without a permission mechanism may execute tools directly. Treat the working
 directory, agent identity, private settings and other resources accessible
 to the service UID as accessible to those tools.
 
+[Authorize the reply tool](#authorize-a-thread-reply-tool) for Codex or
+Claude Code while stopped. Then follow [relay admission and first reply](quickstart.md#admit-the-key-and-start).
+
 Stop and delete through the usual lifecycle. Deletion retains the private
 agent home, including native credentials. Revoke provider access separately.
 
 ## Verification
 
-The disposable Ubuntu runner verifies package integrity, native setup
-interfaces and ACP initialization separately. It then starts each adapter
-in a private network namespace with its own synthetic home, identity,
-relay and loopback model. Each trial requires a signed owner mention, the
-actual event ID in the model input, a completed turn and exactly one signed
-reply under the expected key in the original channel and thread.
-
-| Harness | Loopback fixture | Reply path |
-| --- | --- | --- |
-| [Codex](../scripts/acceptance_codex.py) | Responses | Codex discovers and invokes the worker's `buzz_thread` tool. The fixture authorizes this tool explicitly. |
-| [Pi](../scripts/acceptance_pi.py) | Chat Completions | Pi runs one fixed Buzz command through its native Bash tool. |
-| [Claude Code](../scripts/acceptance_claude.py) | Messages | The disposable user registers the worker and approves only its reply tool. The fixture loads tools upfront using [Claude Code's tool search setting](https://code.claude.com/docs/en/mcp). |
-
-The Codex [shell trial](https://github.com/j2-ms/buzz-server/actions/runs/50123421743)
-could not start Bubblewrap. The worker tool avoids requiring a shell for
-replies. Keep the sandbox intact. The [workflow](../.github/workflows/verify.yml)
-requires signed readback. Text-only test runs do not establish reply delivery.
-These checks do not exercise hosted inference or real provider login.
-
-`tests/test_harnesses.py` exercises the setup and worker invocation contracts
-with synthetic tools. `tests/test_account_cli.py` checks the operator lifecycle.
-Neither invokes a provider. For each pair of upstream tools, record exact
-versions and follow the [dedicated worker qualification](testing.md#qualify-a-dedicated-worker-release)
-with the corresponding native login and an approved isolated model fixture.
-Verify identity, sender policy, prompt delivery and signed readback again
-after restart, reboot and a worker switch. The Goose backup and restore
-procedure has no qualification for alternate harness state.
+See [the contributor trials](integration-tests.md#harness-checks) for tested reply paths and limits.

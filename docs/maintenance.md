@@ -1,16 +1,20 @@
 # Upgrade workers one agent at a time
 
-Start in the unprivileged operator login that manages the agents on this
-host. For expiring credentials use the [private sign-in queue](renew.md)
-first. A worker change needs no provider tokens or prompts on the command
-line. Keep the state directory private.
+Try a new worker on one running dedicated agent. Check its reply, then
+move to the next agent when it can safely restart. In this example Alice
+is the pilot and Bob follows. Use your own IDs and the unprivileged
+operator login that manages them on this host.
+
+Already have a plan? [Check its status](#reconnect-or-undo) before
+continuing. For expiring credentials use the [private sign-in queue](renew.md)
+first. Keep the state directory private. No provider tokens or prompts
+belong on the command line.
 
 ## Find a safe first change
 
 ```sh
 buzz-server fleet --attention
 buzz-server maintain preview
-buzz-server maintain preview alice bob
 ```
 
 Preview reads the local inventory, checks worker and rollback files and
@@ -25,7 +29,7 @@ candidate comes from **this installed CLI**. Check the release and
 | Host Pi | Pi, pi-acp and Node stay under host administration. The plan checks and pins their versions and entry points. Coordinate shared runtime changes separately. |
 | External Iron | Members share a configured route. The CLI knows the qualified version. It cannot observe the deployed gateway version. Only the proxy operator changes the gateway or its rules. |
 
-Current members need no switch. A batch needs dedicated agents with
+Agents marked `current` need no switch. A batch needs dedicated agents with
 versioned workers, known tool pins and verified runtime state. Same-account
 workers follow the CLI. For a legacy worker, review the [single-agent
 procedure](service-accounts.md#maintain-an-existing-agent). Experimental
@@ -36,30 +40,41 @@ deferral by changing a protected agent to direct access.
 
 ## Save the reviewed selection
 
-Compare the account, public key, prior state and proposed worker for each
-member. Copy the command from the preview only after checking the IDs.
-Use a fresh preview for a smaller selection. Replace the example names and
-`CODE` with your selection and its exact approval code.
+Preview just the agents you want to upgrade together.
 
 ```sh
-buzz-server maintain plan alice bob --pilot alice --approve CODE
+buzz-server maintain preview alice bob
 ```
 
-A plan names up to 64 distinct eligible IDs. Pick **one running pilot**.
-The remaining members follow in ID order. A worker stopped on purpose can
-join the plan and stays disabled and stopped. You cannot plan a batch if
-all selected agents are stopped. Planning saves a private host-bound receipt without sudo
-or service changes. Keep its 20-character ID in place of `PLAN` below.
+Compare each account, public key, prior state and proposed worker. A plan
+can include up to 64 distinct eligible IDs. Pick **one running pilot**.
+The rest follow in ID order. Deliberately stopped agents stay disabled
+and stopped. If all selected agents are stopped, planning is refused.
 
 ### Protected agents
 
-Include a running protected pilot if any member requires Iron. Check
-[Iron traffic](iron.md) for each running protected agent before planning.
+If any selected agent requires Iron, pick a **running protected pilot**.
+Check [Iron traffic](iron.md#verify-an-existing-route) for each running
+protected agent before planning. If an agent was deferred because
+traffic was unverified, confirm the evidence and preview again.
 Confirm the separately qualified Iron version, destination, CA, allowlist
 and enforced egress with the gateway operator. Only then include the
 preview's `--iron-compatible CODE` in the plan command. This second code
 binds the qualified Iron version, routes and host runtime. It does not
 probe the gateway's installed version, install it or edit policy.
+
+### Save the plan
+
+Copy the command from your preview after checking the IDs. The following
+example is for two unprotected agents. Replace `CODE` with the exact
+worker approval code. If you change the selection, preview it again.
+
+```sh
+buzz-server maintain plan alice bob --pilot alice --approve CODE
+```
+
+Planning saves a private receipt on this host without sudo or service
+changes. Replace `PLAN` below with the 20-character ID it prints.
 
 ## Pilot, check a reply and continue
 
@@ -81,21 +96,32 @@ Check the actual reply and thread independently. The CLI records **your
 confirmation** bound to the exact running invocation. It does not read a
 channel, validate the message itself or make a model call.
 
-For a protected worker, check fresh gateway audit evidence for the test
-request before recording the reply. Replace `INVOCATION` with the token
-from this check. Omit the first command for an unprotected worker.
+**If the test failed**, record the failure with
+`buzz-server maintain verify PLAN alice --failed INVOCATION` using the
+invocation ID shown in status. This blocks further upgrades. Investigate
+the cause and [roll back](#restore-the-previous-workers). If evidence is
+missing, leave the check pending.
+
+**For Iron only**, match the test request to fresh gateway audit evidence.
+After checking the route and policy, record traffic for the exact
+`INVOCATION` shown in plan status.
 
 ```sh
 buzz-server iron verify alice --confirm INVOCATION
+```
+
+**After a successful reply**, record it for that running invocation.
+Copy `INVOCATION` from plan status. If the service restarted, check
+status again. A stale token cannot establish a pass.
+
+```sh
 buzz-server maintain verify PLAN alice --confirm INVOCATION
 ```
 
-If the test failed, use `buzz-server maintain verify PLAN alice --failed INVOCATION`
-instead. That blocks expansion. Check the failure and roll back. A stale
-token cannot establish a pass. An unverified pilot blocks every peer.
+### Continue to the next agent
 
-After a successful pilot, check Bob's active turns before authorizing
-his restart.
+Check that Alice's reply is confirmed. Wait for Bob's active turns to
+finish before authorizing his restart.
 
 ```sh
 buzz-server maintain apply PLAN --idle bob
@@ -114,22 +140,17 @@ start them later.
 
 ## Reconnect or undo
 
+Find the plan ID with `buzz-server maintain status`. Check outstanding
+work on the original host, using the same login and state directory.
+
 ```sh
-buzz-server maintain status
 buzz-server maintain status PLAN --attention
-buzz-server maintain resume PLAN --idle bob
 ```
 
-First read the status and follow its next step. Resume checks the same
-host, operator, state directory, approval, worker build, agent identities
-and actual selection. Even an automatic restart of an untouched peer
-changes the invocation and blocks the entire upgrade. Inspect the change,
+Follow the next step shown by status. Even an automatic restart of an
+untouched agent changes its invocation and blocks the upgrade. Inspect the change,
 then prepare a new plan for remaining targets or roll back the original.
-Resume never adds a new fleet member. A switch records
-intent before changing a service. If the manager already started the new
-worker, resume checks that invocation without starting it again. When a
-change cannot be reconciled, inspect the service before retrying. Keep the
-original CLI available for an interrupted upgrade.
+Keep the original CLI available for an interrupted upgrade.
 
 | What you see | What to do |
 | --- | --- |
@@ -139,22 +160,38 @@ original CLI available for an interrupted upgrade.
 | Reply pending | Check a new reply and, if protected, its gateway traffic. |
 | Restored with a check pending or failed | The earlier selection and service state have been checked. Rollback pauses before the next member until the running pilot or protected worker passes. If Iron is down, follow the stopped-service procedure below. |
 
-Withdraw approval with `buzz-server maintain revoke PLAN`. This cancels
-an untouched plan and prevents further upgrades in a partially applied
-one. Revocation leaves already installed changes in place. To undo
-attempted changes in reverse order, run
+### Continue in the recorded direction
+
+Resume checks approval for forward changes, the worker build, agent
+identities and actual selection. It never adds agents. The CLI records
+the intended switch before changing a service. If the manager already
+started the new worker, resume checks it without repeating the start.
+If status calls for Bob next, check his active turns again before using
+`--idle bob`.
+
+```sh
+buzz-server maintain resume PLAN --idle bob
+```
+
+### Restore the previous workers
+
+To withdraw approval without undoing installed changes, use
+`buzz-server maintain revoke PLAN`. This cancels an untouched plan
+and prevents further upgrades in a partially applied one.
+
+**Rollback commits the plan to restoring attempted changes in reverse
+order.** It can immediately restore stopped agents. Use it only when
+you want to undo those changes. After this, `resume` continues rollback.
 
 ```sh
 buzz-server maintain rollback PLAN
 buzz-server maintain status PLAN --attention
 ```
 
-Rollback immediately records the direction. It can restore stopped agents
-without asking. Follow the displayed `rollback PLAN --idle ID` command
-after checking that a restart is safe. Resume now continues rollback only.
-The previous selection comes from retained, verified local files. No
-download or forward approval is needed. Rollback respects later deliberate
-stops and leaves untouched agents alone.
+Follow the displayed `rollback PLAN --idle ID` command only after checking
+that a restart is safe. The previous selection comes from retained,
+verified local files. No download or forward approval is needed. Rollback
+respects later deliberate stops and leaves untouched agents alone.
 
 **Rollback pauses after each restored running protected worker and the
 running pilot.** Even if you supplied several `--idle` flags, the next
@@ -172,14 +209,25 @@ returning to the earlier bundles while offline, first check for active
 turns and decide whether the affected services can stay **stopped**.
 
 For example, Bob is restored but cannot reach Iron. Alice is still on the
-candidate. Once both are safe to stop, use the ordinary operator stop for
-each and inspect their status.
+candidate. Once Bob is safe to stop, use the ordinary operator stop and
+inspect his status.
 
 ```sh
 buzz-server stop bob
-buzz-server stop alice
 buzz-server status bob
+```
+
+Confirm Bob is stopped. When Alice can safely stop, do the same for her.
+
+```sh
+buzz-server stop alice
 buzz-server status alice
+```
+
+Continue only after verifying both stops. If either is uncertain,
+investigate first.
+
+```sh
 buzz-server maintain rollback PLAN --idle alice
 buzz-server maintain status PLAN --attention
 ```

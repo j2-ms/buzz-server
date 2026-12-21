@@ -1,34 +1,85 @@
-# Contributing
+# Contributing to Buzz Server
 
-Use a topic branch and open a pull request for review. Describe the operator-visible change, the checks you ran, and what remains untested. File ordinary bugs in [GitHub Issues](https://github.com/j2-ms/buzz-server/issues) with versions, steps, and sanitized output. Use [GitHub Discussions](https://github.com/j2-ms/buzz-server/discussions) for setup questions and reports from other environments.
+[Run an agent](README.md#run-an-agent-from-your-operator-login) ·
+[Report a problem](#report-a-problem) · [Make a change](#develop-and-verify) ·
+[Find the code](#code-map) · [Prepare a release](docs/releasing.md)
 
-For a security concern, use private vulnerability reporting under the repository's Security tab if available. Otherwise, open an issue asking for a private contact without describing the finding. Do not post credentials, private prompts, or vulnerability details in an issue or pull request.
+## Report a problem
 
-## Maintenance
-
-Buzz Server has one human maintainer and uses AI-assisted development. Merges and releases remain human decisions. If the maintainer is unavailable, reviews and releases may pause; there is no guaranteed support or release schedule.
+- For help setting up an agent, ask in [Discussions](https://github.com/j2-ms/buzz-server/discussions).
+- For a reproducible bug, open an [issue](https://github.com/j2-ms/buzz-server/issues).
+  Include the CLI version, OS, account type, harness, steps and sanitized result.
+  Remove private prompts, keys, credentials and endpoint URLs.
+- For a security concern, use private vulnerability reporting under the
+  repository's [Security tab](https://github.com/j2-ms/buzz-server/security)
+  if available. Otherwise ask for a private contact in an issue without
+  describing the finding. Keep details out of public issues and PRs.
 
 ## Develop and verify
 
-Use Python 3.12+ on Linux. The CLI uses the standard library; there is no dependency installation or build step. See the [release guide](docs/releases.md) for local tools and the reference test environment.
+Create an isolated worktree and topic branch. Read the [project rules](AGENTS.md),
+[vision](VISION.md) and [glossary](UBIQUITOUS_LANGUAGE.md) before changing
+scope or terminology. Use Linux and Python 3.12+ as an ordinary user. The
+CLI uses only the standard library. You can run it straight from the checkout.
 
 ```sh
-python3 -B -m unittest discover -s tests -v
+/usr/bin/python3 -B entry.py --help
 ```
 
-Add a regression test for behavior changes. For changes to installation, the worker, or systemd, also run the [disposable lifecycle test](docs/testing.md) in an isolated Linux environment. Use synthetic identities and data. Keep lifecycle, real relay, and live model results separate in the PR.
+1. Pick the relevant [code and tests](#code-map). Add a regression test for
+   behavior changes. Use synthetic identities, messages, prompts and credentials.
+   Preserve agent identity and private state. Check both terminal guidance and
+   the v1 JSON contract, including stdout, stderr and exit status on failure.
+2. Run one job at a time in a resource-limited cgroup. Use Bash for these
+   additional memory, CPU and wall-clock limits. A nonzero exit means the
+   check needs attention.
+
+```bash
+(
+  set -e
+  ulimit -v 524288
+  ulimit -t 120
+  timeout 180s /usr/bin/python3 -B -m unittest discover -s tests -v
+  git diff --check
+)
+```
+
+3. For installation, worker or systemd changes, run the
+   [disposable lifecycle test](docs/testing.md#disposable-lifecycle-test)
+   on isolated Linux. Choose additional [checks by change](docs/testing.md).
+   Never run project or agent code as root. Keep production relays and model
+   APIs out of testing unless explicitly authorized.
+4. Open a pull request for independent review. Describe what changes for
+   operators, how to recover if interrupted, the checks you ran and what
+   remains untested. Distinguish local fixtures, real systemd, real relays
+   and live provider results.
 
 ## Code map
 
-- [Fleet maintenance](docs/maintenance.md) uses [qualification and approval](buzz_server/maintenance_plan.py), [the worker coordinator](buzz_server/maintenance.py) and [the bundle adapter](buzz_server/maintenance_worker.py). Workers and charters share [dedicated service reconciliation](buzz_server/rollout_deployment.py). [Sign-in queues](buzz_server/maintenance_renew.py) use the same private journal with their own attended steps.
+| If you are changing… | Start in | Check |
+| --- | --- | --- |
+| Commands, output or state | [CLI](buzz_server/cli.py), [configuration](buzz_server/config.py), [storage](buzz_server/storage.py), [identity](buzz_server/identity.py) | [CLI tests](tests/test_cli.py) |
+| Installation or updates | [Bootstrap](scripts/bootstrap.py), [release](buzz_server/release.py), [builder](scripts/build_release.py) | [Transport parity](tests/test_public_transport.py), [update consent](docs/testing.md#installed-cli-and-update-consent-offline) |
+| Services or harnesses | [User units](buzz_server/supervisor.py), [worker runtime](buzz_server/runtime.py), [Pi](buzz_server/pi.py), [Iron](buzz_server/iron_route.py) | [Integration trials](docs/integration-tests.md), [runtime decisions](docs/qualification.md) |
+| Dedicated accounts | [Lifecycle](buzz_server/account_lifecycle.py), [bindings](buzz_server/accounts.py), [system units](buzz_server/account_supervisor.py), [worker bundle](buzz_server/worker_payload.py) | [Dedicated checks](docs/testing.md#dedicated-account-offline-checks) |
+| Fleet inspection and holds | [Fleet](buzz_server/fleet.py), [hold and release](buzz_server/hold.py) | [Fleet tests](docs/testing.md#fleet-inspection-and-control) |
+| Monitoring | [Coordinator](buzz_server/monitor.py), [signals](buzz_server/monitor_signals.py), [incidents](buzz_server/monitor_events.py), [timer](buzz_server/monitor_timer.py) | [Cutover trial](docs/testing.md#outbound-monitoring) |
+| Fleet maintenance | [Planning](buzz_server/maintenance_plan.py), [coordinator](buzz_server/maintenance.py), [worker switches](buzz_server/maintenance_worker.py), [attended sign-ins](buzz_server/maintenance_renew.py) | [Protected workers](docs/testing.md#protected-worker-maintenance), [renewal tests](tests/test_maintenance_renew.py) |
+| Shared charters | [Git inputs](buzz_server/charter_sources.py), [coordinator](buzz_server/charter.py), [prompt switches](buzz_server/charter_deployment.py) | [Pilot and rollback](docs/testing.md#shared-charters) |
+| Pi recovery | [Coordinator](buzz_server/recovery.py), [receipts](buzz_server/recovery_record.py), [dedicated files](buzz_server/recovery_target.py), [reply proof](buzz_server/recovery_reply.py) | [Recovery trials](docs/testing.md#dedicated-pi-recovery) |
+| Owner enrollment | [Verifier](buzz_server/enrollment.py), [offline profile signer](scripts/sign_owner.py) | [Ownership and replies](docs/testing.md#owner-enrollment-and-signed-replies) |
 
-- [Shared charters](docs/charters.md) use [the local Git resolver](buzz_server/charter_sources.py), [the coordinator](buzz_server/charter.py) and [the dedicated prompt adapter](buzz_server/charter_deployment.py). [The rollout journal](buzz_server/rollout.py) owns the frozen plan, pilot gate, serial switches and reverse rollback order. A new adapter must recheck approval and identity, reconcile uncertain effects against the actual installation and supply its own evidence for success.
+**Changing a rollout?** Workers and charters share the [journal](buzz_server/rollout.py)
+and [dedicated service checks](buzz_server/rollout_deployment.py). The journal
+freezes the plan, requires a pilot, serializes switches and tracks reverse
+rollback order. Each adapter must recheck approval and identity, compare
+interrupted actions with the actual installation and define what proves
+success. Sign-in queues share the journal and keep their own attended steps.
 
-- [`cli.py`](buzz_server/cli.py) handles commands and output. [`config.py`](buzz_server/config.py), [`storage.py`](buzz_server/storage.py), and [`identity.py`](buzz_server/identity.py) own configuration and local state.
-- [`supervisor.py`](buzz_server/supervisor.py) manages user units. [`runtime.py`](buzz_server/runtime.py) launches [`buzz-acp`](https://github.com/block/buzz/tree/desktop-v0.5.30/crates/buzz-acp), which connects to the selected harness over ACP.
-- [`fleet.py`](buzz_server/fleet.py) collects read-only evidence. [`hold.py`](buzz_server/hold.py) removes and restores a selected service. [`pi.py`](buzz_server/pi.py) checks external Pi tools and [`iron_route.py`](buzz_server/iron_route.py) validates required Iron routes at launch.
-- [`account_lifecycle.py`](buzz_server/account_lifecycle.py) routes dedicated-account operations; [`accounts.py`](buzz_server/accounts.py) owns private operator bindings. [`account_supervisor.py`](buzz_server/account_supervisor.py) verifies native system units before fixed system-tool effects. [`worker_payload.py`](buzz_server/worker_payload.py) assembles the separate worker archive.
-- [`monitor.py`](buzz_server/monitor.py) coordinates [outbound monitoring](docs/monitor.md). [`monitor_signals.py`](buzz_server/monitor_signals.py) reduces fleet observations, [`monitor_events.py`](buzz_server/monitor_events.py) tracks incidents and [`monitor_timer.py`](buzz_server/monitor_timer.py) owns the user timer.
-- [`recovery.py`](buzz_server/recovery.py) coordinates [dedicated Pi recovery](docs/recover.md). [`recovery_record.py`](buzz_server/recovery_record.py) owns operator receipts, [`recovery_target.py`](buzz_server/recovery_target.py) handles private files under the dedicated UID and [`recovery_reply.py`](buzz_server/recovery_reply.py) verifies the fresh signed thread.
-- [Owner enrollment](docs/enrollment.md) uses [the CLI verifier](buzz_server/enrollment.py) and an optional [offline profile signer](scripts/sign_owner.py).
-- See the [vision](VISION.md), [glossary](UBIQUITOUS_LANGUAGE.md), and [agent instructions](AGENTS.md) before changing the project boundaries.
+## Maintenance
+
+Buzz Server has one human maintainer and uses AI-assisted development.
+Merges and releases remain human decisions. Reviews and releases may pause
+when the maintainer is unavailable. There is no guaranteed support or release
+schedule. Use the [maintainer checklist](docs/releasing.md) to prepare a
+release candidate.

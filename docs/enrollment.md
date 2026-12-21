@@ -53,20 +53,17 @@ configuration and private state. No prior clear or deletion is necessary.
 Earlier grants retain their signed conditions.
 
 If you used Remote agents, [retire its access before updating](desktop.md).
-From the operator login, update an older installation and stop the agent.
-Replace `assistant` with your agent ID.
+A newly created agent is already stopped. For an existing agent, replace
+`assistant` with its ID and work from your operator login.
 
-```sh
-buzz-server update
-buzz-server stop assistant
-buzz-server worker upgrade assistant  # dedicated accounts only
-```
-
-For full ownership use Buzz Server v0.9.0 or later.
-Updating the CLI leaves older
-dedicated workers in place. Upgrade the worker before choosing full
-ownership. Workers before v0.8.2 can fail to start with an expired grant.
-A newly created agent starts stopped.
+1. [Update the CLI](releases.md#update-the-cli) if needed. Full ownership
+   requires Buzz Server v0.9.0 or later.
+2. Run `buzz-server stop assistant` and check `buzz-server status assistant`.
+   Confirm the expected agent is stopped before continuing.
+3. **Dedicated agents only.** Updating the CLI leaves the worker in place.
+   [Upgrade the stopped worker](service-accounts.md#upgrade-one-worker)
+   before choosing full ownership. Workers before v0.8.2 can fail to start
+   with an expired grant.
 
 Check both public keys before signing. Compare the owner with your Buzz
 profile and the agent with the key you recorded independently at creation.

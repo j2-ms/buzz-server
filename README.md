@@ -1,177 +1,106 @@
 # Buzz Server
 
-Run and manage [Buzz](https://github.com/block/buzz) agents on a Linux host
-without Buzz Desktop. Bring a relay and a model supported by your harness.
-New guided dedicated agents use [Pi](docs/pi.md). Same-account agents use
-[Goose](https://github.com/aaif-goose/goose).
+Run a [Buzz](https://github.com/block/buzz) agent on a Linux host and talk
+to it in a Buzz thread. Manage it from your terminal. The host needs access
+to your relay and a model provider. It can run without a desktop session.
 
-## Before you sign off
+[Set up your first agent](#run-an-agent-from-your-operator-login) ·
+[Manage existing agents](#manage-agents-on-the-host) ·
+[Troubleshoot a missing reply](docs/quickstart.md#if-no-reply-appears) ·
+[Contribute](CONTRIBUTING.md)
 
-```sh
-buzz-server fleet
-buzz-server fleet --attention
-buzz-server fleet assistant
-```
-
-See which services need attention now, which sign-ins are due through
-Monday and which agents were stopped on purpose. An unreadable agent
-gets its own row. [Fleet inspection](docs/fleet.md) stays local, with
-no sudo, updates, login attempts or model calls. Use `buzz-server --json fleet`
-for scripts. To put a sign-in on the list, use
-`buzz-server inference remind assistant 2027-02-01` with your own UTC date.
-The CLI uses your reminders and never reads login secrets.
-
-To keep one agent offline, run `buzz-server hold assistant`. This verifies
-the service is absent and its cgroup is empty. Keys and sign-ins
-remain. `buzz-server release assistant` restores the service **stopped**.
-
-## Work through sign-ins and worker upgrades
-
-```sh
-buzz-server maintain renew preview
-buzz-server maintain preview
-```
-
-[Renew sign-ins](docs/renew.md) in a private terminal, one agent at a time.
-For [worker upgrades](docs/maintenance.md), review the selected agents and
-rollback files, try a running pilot and check a fresh reply before moving on.
-Protected agents need separate Iron confirmation. Both previews leave services
-alone. After a disconnect, find your place with `buzz-server maintain renew status`
-or `buzz-server maintain status`.
-
-## Change a rule for several agents
-
-```sh
-buzz-server charter example
-buzz-server charter preview approved.json
-buzz-server charter plan approved.json --pilot alice
-```
-
-[Shared charters](docs/charters.md) combine reviewed Git files with a role
-and an optional private exception for each dedicated agent. See who would
-restart, check one agent's signed answer and roll out the same pinned rule
-one agent at a time. A merge alone has no effect. After a disconnect, use
-`buzz-server charter status` to find your plan or roll back offline.
-
-## Know when the checks go quiet
-
-```sh
-buzz-server monitor setup
-buzz-server monitor preview
-buzz-server monitor send
-buzz-server monitor enable
-buzz-server monitor status
-```
-
-Give each agent a public alias and paste private URLs at hidden prompts.
-Setup shows a local preview. **Send** tries one check. **Enable** schedules
-it every minute, including after logout with linger. Use a fresh Uptime
-Kuma Push monitor for each host to catch missed checks. Optional HTTPS
-webhooks follow individual incidents through recovery. Keep your existing
-alerts running through the [cutover drill](docs/monitor.md#cutover-drill).
-
-## Take a Pi agent to a new host
-
-Check the new host first. On the source, capture the current settings,
-review them privately, then preview what will travel before any downtime.
-
-```sh
-# Destination
-buzz-server recover check assistant --account buzz-assistant
-
-# Source
-buzz-server recover capture assistant --output review
-buzz-server recover preview assistant --config review/config.json
-```
-
-[Recover or move one dedicated Pi agent](docs/recover.md) with its original
-Buzz key, configuration, supported sessions and workspace. You handle
-encrypted transfer and host fencing. The CLI restores stopped and checks a
-fresh signed thread before enabling autostart. If interrupted, run
-`buzz-server recover status assistant` on the host where you left off.
-
-**Before upgrading from v0.9.x or a source build with Remote agents,**
-[revoke the plugin's SSH keys or revoke clients and disable the old service](docs/desktop.md).
-Do this on every affected host before accepting an update. The new CLI
-has no `desktop` commands or management listener.
+> [!IMPORTANT]
+> **Upgrading an existing host?** If you used Remote agents,
+> [revoke the old management access](docs/desktop.md) before updating or
+> reinstalling. The current CLI cannot revoke those keys or stop the old
+> listener. For v0.11.0, [check pending work and backups](docs/releases.md#moving-from-v0110-to-v0120)
+> before accepting v0.12.0.
 
 ## Run an agent from your operator login
 
-Choose how to run the agent. In both cases, install and run the CLI from your
-own unprivileged operator login.
+Use your ordinary Linux login for installation and management. The CLI
+calls this the **operator**. Choose whose files and permissions the
+agent's tools can use unattended.
 
-- **Same account.** Uses your login and its `systemd --user` manager. You need a
-  working user manager, with no second account or sudo. The agent shares your
-  login's access to files and other resources.
-- **Dedicated account (recommended for isolation).** Uses a system unit and a
-  [pre-existing unprivileged account](docs/service-accounts.md) such as
-  `buzz-assistant`. Privileged actions require explicit operator sudo.
-  `doctor --account` runs without sudo.
+| Run the agent as | What you need | First check after installation |
+| --- | --- | --- |
+| [A dedicated account](docs/service-accounts.md#dedicated-account) (recommended for isolation) | An existing unprivileged user such as `buzz-assistant`, operator sudo for service changes and [host-installed Pi tools](docs/pi.md#host-prerequisites) | `buzz-server doctor --account buzz-assistant --harness pi` |
+| A dedicated account with [Goose](https://github.com/aaif-goose/goose) | The same account setup. The worker includes Goose. | `buzz-server doctor --account buzz-assistant` |
+| [Your own account](docs/service-accounts.md#same-account-alternative) with Goose | A working `systemd --user` manager. No sudo needed. The agent shares your login's access. | `buzz-server doctor` |
 
-For the installation below, use Ubuntu 24.04 or 26.04 (amd64), Bash,
-`/usr/bin/python3` 3.12+ and curl.
+### Install the latest stable CLI
 
-```sh
-(set -o pipefail; curl --proto '=https' -fsSL https://github.com/j2-ms/buzz-server/releases/latest/download/install-buzz-server.py | /usr/bin/python3 -I -)
+Use Bash on Ubuntu 24.04 or 26.04 amd64 with curl and `/usr/bin/python3`
+3.12+. This runs the [published installer](https://github.com/j2-ms/buzz-server/releases/latest)
+as you. Only continue if you trust the release publisher.
+[Review what gets downloaded](docs/releases.md#verify-the-download) first.
+
+```bash
+(
+  set -eu
+  umask 077
+  stage=$(mktemp -d) || exit 1
+  trap 'rm -f -- "$stage/install-buzz-server.py"; rmdir -- "$stage"' EXIT
+  curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 90 \
+    https://github.com/j2-ms/buzz-server/releases/latest/download/install-buzz-server.py \
+    -o "$stage/install-buzz-server.py" &&
+    /usr/bin/python3 -I "$stage/install-buzz-server.py"
+)
 ```
 
-If the installer offers missing runtime tools, press Enter to install them.
-If it offers to remove group and other write bits from your `~/.local/bin`,
-check the proposed change before accepting.
-If your shell can't find `buzz-server`, see the [launcher and PATH instructions](docs/releases.md#find-the-launcher).
-Have your [relay URL and Buzz public key](docs/quickstart.md) ready. Run the
-pair for your chosen route, and continue after its preflight passes.
+Accept the missing runtime tools when prompted. Review any proposed
+permission change to `~/.local/bin` before accepting it. Open a new login
+shell if needed, then check [the launcher](docs/releases.md#find-the-launcher)
+with `buzz-server --version`. The installer follows **Latest**. Commands
+in this checkout can be newer than your installed CLI.
 
-**Same account**
+### Get your first reply
 
-```sh
-buzz-server doctor
-buzz-server create assistant
-```
+Run the **one check** in your row above. When it passes, have your relay
+URL and Buzz **public** key ready. Keep your private key on your Buzz device.
 
-**Dedicated account with host-installed Pi**
-
-```sh
-buzz-server doctor --account buzz-assistant --harness pi
-buzz-server create assistant --account buzz-assistant
-```
-
-Install [Pi, pi-acp and Node](docs/pi.md) separately, or use
-`buzz-server create assistant --account buzz-assistant --harness goose`
-for bundled Goose after `buzz-server doctor --account buzz-assistant`.
-Existing agents and explicit harness choices keep their runtime.
-
-`create` asks for your Buzz public key, relay, and the agent's profile and prompt.
-For [Iron Proxy](docs/iron.md), set up the protected route before first
-start and skip direct sign-in. Otherwise configure the stopped agent.
-
-```sh
-buzz-server inference configure assistant
-```
-
-Follow the quickstart to
-[admit the key if required](docs/quickstart.md#admit-the-key-and-start), start the
-agent, then [add it to a channel and check a reply](docs/quickstart.md#first-reply).
-For a custom OpenAI-compatible endpoint, see [provider setup](docs/quickstart.md#custom-openai-compatible-endpoint).
-
-See the [account guide](docs/service-accounts.md) for isolation, retained data,
-[worker upgrades and approved prompts](docs/service-accounts.md#maintain-an-existing-agent).
-See the [release guide](docs/releases.md) for installer verification, automation
-and recovery, and [Contributing](CONTRIBUTING.md) and [Vision](VISION.md) for
-development and future scope.
+1. [Create a stopped agent](docs/quickstart.md#create-and-configure) and choose its name and prompt.
+2. Set up [Pi](docs/quickstart.md#configure-pi), [Goose](docs/quickstart.md#configure-goose) or [Iron Proxy](docs/iron.md). If Iron is required, skip direct sign-in.
+3. [Admit the agent's key and start it](docs/quickstart.md#admit-the-key-and-start). [Mention it in a test channel](docs/quickstart.md#first-reply) and look for a new answer from that key in the same thread.
 
 ## Manage agents on the host
 
-Use your ordinary operator terminal for [charter changes, worker upgrades
-and retirement](docs/service-accounts.md#change-and-verify-an-agents-charter).
-Buzz Desktop and Mobile can still address agents through Buzz.
+Start here before signing off. This check stays local and needs no sudo.
 
-Optional [owner enrollment](docs/enrollment.md) is separate from host access.
-You can import a full ownership proof from a compatible Buzz Desktop or sign
-a profile-only grant offline. Review the authority each grants before signing.
-See the [platform and runtime decisions](docs/qualification.md)
-for current managed support.
+```sh
+buzz-server fleet --attention
+```
+
+Check **Coverage incomplete** before relying on the counts. Use
+`buzz-server fleet assistant` to inspect one agent or
+[`buzz-server --json fleet`](docs/fleet.md#read-the-report-from-a-script)
+for scripts. Replace `assistant` with your agent's ID.
+
+| I want to… | Where to start |
+| --- | --- |
+| Understand an alert or a silent agent | [Read the fleet report](docs/fleet.md#decide-what-needs-attention) · [Diagnose startup](docs/service-accounts.md#diagnose-a-silent-agent) · [Trace a missing reply](docs/quickstart.md#if-no-reply-appears) |
+| Take an agent offline | [Stop or hold it](docs/fleet.md#block-restarts-for-one-agent). Releasing a hold restores the service **stopped**. |
+| Catch failures after logout | [Preview monitoring](docs/monitor.md) and [test the handover](docs/monitor.md#cutover-drill) before retiring old alerts. |
+| Renew access | [Set a reminder](docs/fleet.md#plan-sign-ins-through-monday) · [Work through sign-ins privately](docs/renew.md) |
+| Update the host | [Update the CLI](docs/releases.md#update-the-cli) · [Upgrade one worker or record its version](docs/service-accounts.md#maintain-an-existing-agent) · [Preview a batch and test a pilot](docs/maintenance.md) |
+| Change how an agent behaves | [Approve one prompt](docs/service-accounts.md#change-and-verify-an-agents-charter) · [Roll out a shared charter](docs/charters.md) |
+| Resume after a disconnect | [Sign-ins](docs/renew.md#after-a-disconnect) · [Worker upgrades](docs/maintenance.md#reconnect-or-undo) · [Charters](docs/charters.md#interrupt-resume-or-undo) · [Pi recovery](docs/recover.md#if-interrupted) |
+| Back up or move an identity | [Dedicated Pi](docs/recover.md) · [Dedicated Goose](docs/recovery.md) · [Offline legacy Desktop Goose](docs/move.md) |
+| Show an owner in Buzz | [Compare a profile-only grant with full ownership](docs/enrollment.md#before-signing) before signing. |
+
+For additional setups, see [custom endpoints](docs/quickstart.md#custom-openai-compatible-endpoint),
+[other harnesses](docs/harnesses.md) and [platform support](docs/qualification.md).
+Ask setup questions in [Discussions](https://github.com/j2-ms/buzz-server/discussions).
+
+## Contribute to Buzz Server
+
+[Start with the contributor guide](CONTRIBUTING.md) for the code map,
+safe test commands, bug reports and private security reporting.
+[Vision](VISION.md) describes the scope of the project.
 
 ## License and upstream tools
 
-Buzz Server is licensed under [Apache-2.0](LICENSE). Buzz and Goose are separately released and are not bundled in Buzz Server's release assets.
+Buzz Server is licensed under [Apache-2.0](LICENSE). Buzz and Goose ship
+separately. The [installer](docs/releases.md#optional-private-prerequisites)
+can extract the two headless Buzz tools without installing Buzz Desktop.
+See [why we still use this archive](docs/qualification.md#can-we-get-buzz-acp-without-desktop).

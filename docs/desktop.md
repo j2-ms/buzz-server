@@ -40,15 +40,13 @@ state and unit directories. Close the plugin on every device and stop new
 requests. List clients and repeat the revoke command for **each** approved
 or pending client ID. These commands work even if Tailscale is offline.
 
-```sh
-buzz-server desktop clients
-buzz-server desktop revoke CLIENT
-buzz-server desktop clients
-buzz-server desktop disable
-buzz-server desktop clients
-```
+1. Run `buzz-server desktop clients` and review the IDs privately.
+2. Run `buzz-server desktop revoke CLIENT` once per listed ID, replacing
+   `CLIENT` each time. Repeat the list command and confirm the list is empty.
+3. Run `buzz-server desktop disable`. Check `buzz-server desktop clients` again
+   and confirm no entries remain.
 
-Confirm no entries remain. Revoke any requests that raced shutdown and
+Revoke any requests that raced shutdown and
 check again. Disable stops and removes only `buzz-remote-agents.service`
 from the operator's user manager. Disable alone retains approvals.
 Do not disable Tailscale, SSH, linger or any agent service.
