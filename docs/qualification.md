@@ -1,6 +1,8 @@
 # Selecting headless runtimes and hosts
 
 For operators, start with [account choice and first reply](../README.md#run-an-agent-from-your-operator-login).
+For a replacement that can run with Desktop closed, see the
+[self-hosting decision and pilot criteria](hosted-agents.md).
 This record explains [harness selection](#choosing-a-harness),
 [where the bridge comes from](#can-we-get-buzz-acp-without-desktop)
 and [which platforms still need testing](#platform-decision).
@@ -69,6 +71,9 @@ establish the package contents only. We did not establish independent
 build provenance or runtime compatibility.
 
 ### Standalone build option for maintainers
+
+We ruled out maintaining this build for [self-hosting](hosted-agents.md).
+These details record the alternative we evaluated.
 
 The [tagged bridge instructions](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-acp/README.md)
 and [CLI manifest](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-cli/Cargo.toml)

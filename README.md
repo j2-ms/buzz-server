@@ -87,6 +87,7 @@ for scripts. Replace `assistant` with your agent's ID.
 | Resume after a disconnect | [Sign-ins](docs/renew.md#after-a-disconnect) · [Worker upgrades](docs/maintenance.md#reconnect-or-undo) · [Charters](docs/charters.md#interrupt-resume-or-undo) · [Pi recovery](docs/recover.md#if-interrupted) |
 | Back up or move an identity | [Dedicated Pi](docs/recover.md) · [Dedicated Goose](docs/recovery.md) · [Offline legacy Desktop Goose](docs/move.md) |
 | Show an owner in Buzz | [Compare a profile-only grant with full ownership](docs/enrollment.md#before-signing) before signing. |
+| Run with Desktop closed | [Check what works today and whether you can replace `buzz-acp`](docs/hosted-agents.md). |
 
 For additional setups, see [custom endpoints](docs/quickstart.md#custom-openai-compatible-endpoint),
 [other harnesses](docs/harnesses.md) and [platform support](docs/qualification.md).
