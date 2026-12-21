@@ -25,6 +25,20 @@ To keep one agent offline, run `buzz-server hold assistant`. This verifies
 the service is absent and its cgroup is empty. Keys and sign-ins
 remain. `buzz-server release assistant` restores the service **stopped**.
 
+## Change a rule for several agents
+
+```sh
+buzz-server charter example
+buzz-server charter preview approved.json
+buzz-server charter plan approved.json --pilot alice
+```
+
+[Shared charters](docs/charters.md) combine reviewed Git files with a role
+and an optional private exception for each dedicated agent. See who would
+restart, check one agent's signed answer and roll out the same pinned rule
+one agent at a time. A merge alone has no effect. After a disconnect, use
+`buzz-server charter status` to find your plan or roll back offline.
+
 ## Know when the checks go quiet
 
 ```sh

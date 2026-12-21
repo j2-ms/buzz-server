@@ -192,6 +192,7 @@ class Commands:
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
                 or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) not in modes):
             conflict()
+        return info
 
     def unlink_unit(self, *, stage=False):
         path = self.stage_path if stage else self.unit_path

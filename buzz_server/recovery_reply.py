@@ -17,7 +17,7 @@ QUERY = '''
 import re
 from urllib.parse import urlsplit
 
-BINDING, payload, relay, owner, agent, challenge, since = json.load(sys.stdin)
+BINDING, payload, relay, owner, agent, challenge, since, charter = json.load(sys.stdin)
 require(Path(BINDING["home"]).is_dir())
 assert_identity()
 data = Path(BINDING["data"])
@@ -33,6 +33,11 @@ from buzz_server.storage import Store, read_private
 
 store = Store(data / "state", create=False)
 doc = store.load(BINDING["id"])
+if charter:
+    from buzz_server.config import validate_relay_transport
+    require(payload is not None and relay is None and doc["desired"] == "running")
+    relay = doc["config"]["relay_url"]
+    validate_relay_transport(relay)
 require(doc["identity"] == agent and doc["config"]["owner"] == owner and doc["config"]["relay_url"] == relay)
 key = read_private(store.directory(BINDING["id"]) / "identity.key", 64).decode("ascii")
 require(public(key) == agent)
@@ -45,20 +50,27 @@ def query(author, tag, value):
 
 mention = next(event for event in query(owner, "#p", agent) if challenge in event["content"])
 require(re.fullmatch("[0-9a-f]{64}", mention["id"]))
-reply = next(event for event in query(agent, "#e", mention["id"]) if event["content"].strip() == challenge)
+# For charters a wrong answer is evidence too. Never send the expected
+# behavior to the target or discard its answer just because it differs.
+reply = next(event for event in query(agent, "#e", mention["id"]) if charter or event["content"].strip() == challenge)
 sys.stdout.buffer.write(profile.json_bytes([mention, reply]))
 '''
 
 
-def _query(lifecycle, relay, owner, agent, challenge, since):
-    if not url(relay, ("ws", "wss")):
+def query_thread(lifecycle, relay, owner, agent, challenge, since, *, charter=False):
+    """Read under the service UID. Only recovery supplies an operator-held relay URL."""
+    if charter:
+        if relay is not None or lifecycle.supervisor.payload is None:
+            raise ValueError()
+    elif not url(relay, ("ws", "wss")):
         raise ValueError()
-    validate_relay_transport(relay)
+    else:
+        validate_relay_transport(relay)
     lifecycle.deployment.guard(None)
     lifecycle.deployment.validate(lifecycle.supervisor)
     payload = lifecycle.supervisor.payload
     request = [lifecycle.binding.document(), str(payload) if payload is not None else None,
-               relay, owner, agent, challenge, since]
+               relay, owner, agent, challenge, since, charter]
     raw = lifecycle.commands.target(worker_payload.source("account_target") + QUERY,
                                     input=profile.json_bytes(request))
     if not isinstance(raw, bytes) or len(raw) > 65536:
@@ -86,6 +98,21 @@ def _channel(event, author, earliest, now):
     return channel[1]
 
 
+def signed_thread(raw, owner, identity, since):
+    """Validate the signed channel, participants, times and thread before checking behavior."""
+    pair = move.load(raw.decode("utf-8"))
+    if not isinstance(pair, list):
+        raise ValueError()
+    mention, reply = pair
+    now = int(time.time())
+    channel = _channel(mention, owner, since, now)
+    if ([t for t in mention["tags"] if t[0] == "p"] != [["p", identity]]
+            or _channel(reply, identity, mention["created_at"], now) != channel
+            or [t for t in reply["tags"] if t[0] == "e"] != [["e", mention["id"], "", "reply"]]):
+        raise ValueError()
+    return mention, reply
+
+
 def verify(lifecycle, config, identity, challenge, since, events=None):
     """Return only the reply ID. Neither path publishes events or changes state."""
     try:
@@ -95,18 +122,9 @@ def verify(lifecycle, config, identity, challenge, since, events=None):
                 or type(since) is not int or not 0 < since <= int(time.time())):
             raise ValueError()
         raw = (move.private(Path(events), 256 * 1024) if events is not None else
-               _query(lifecycle, config["relay_url"], owner, identity, challenge, since))
-        pair = move.load(raw.decode("utf-8"))
-        if not isinstance(pair, list):
-            raise ValueError()
-        mention, reply = pair
-        now = int(time.time())
-        channel = _channel(mention, owner, since, now)
-        if (not re.search(r"\b" + challenge + r"\b", mention["content"])
-                or [t for t in mention["tags"] if t[0] == "p"] != [["p", identity]]
-                or _channel(reply, identity, mention["created_at"], now) != channel
-                or reply["content"].strip() != challenge
-                or [t for t in reply["tags"] if t[0] == "e"] != [["e", mention["id"], "", "reply"]]):
+               query_thread(lifecycle, config["relay_url"], owner, identity, challenge, since))
+        mention, reply = signed_thread(raw, owner, identity, since)
+        if not re.search(r"\b" + challenge + r"\b", mention["content"]) or reply["content"].strip() != challenge:
             raise ValueError()
         return reply["id"]
     except (Error, KeyError, OSError, ValueError, TypeError, RuntimeError):

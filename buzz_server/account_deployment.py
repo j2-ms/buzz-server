@@ -49,7 +49,8 @@ def valid_worker(value):
 
 
 def valid_prompt(value):
-    return (value is None or isinstance(value, dict) and set(value) == {"slot", "revision"}
+    return (value is None or isinstance(value, dict) and set(value) - {"configuration"} == {"slot", "revision"}
+            and ("configuration" not in value or digest(value["configuration"], 64))
             and valid_slot(value["slot"]) and digest(value["revision"], 32))
 
 
@@ -108,13 +109,23 @@ class Deployment:
         if any(same_slot(active[field], previous[field]) for field in ("worker", "prompt")):
             conflict()
         if pending is not None:
-            if (not isinstance(pending, dict) or set(pending) != {"action", "desired", "next"}
+            if (not isinstance(pending, dict) or set(pending) - {"charter"} != {"action", "desired", "next"}
                     or not isinstance(pending["action"], str) or pending["action"] not in ACTIONS
                     or pending["desired"] not in ("stopped", "running") or not valid_selection(pending["next"])):
                 conflict()
             field, verb = pending["action"].split()
             other = "prompt" if field == "worker" else "worker"
             candidate = pending["next"][field]
+            if verb == "activate" and candidate and "configuration" in candidate and "charter" not in pending:
+                conflict()
+            if "charter" in pending:
+                charter = candidate if verb == "activate" else active["prompt"]
+                marker = pending["charter"]
+                if (field != "prompt" or not charter or "configuration" not in charter
+                        or not isinstance(marker, dict) or set(marker) != {"revision", "invocation"}
+                        or marker["revision"] != charter["revision"]
+                        or marker["invocation"] is not None and not digest(marker["invocation"], 32)):
+                    conflict()
             if (pending["next"][other] != active[other] or candidate == active[field]
                     or same_slot(candidate, active[field])
                     or verb == "rollback" and (candidate is None or candidate != previous[field])
@@ -191,12 +202,18 @@ class Deployment:
             return entry["revision"] if entry is not None else None
 
         selected = worker(active["worker"])
+        charter = active["prompt"] and "configuration" in active["prompt"]
         return {"selected_worker": selected, "running_worker": selected if started else None,
+                **({"charter_plan": active["prompt"]["revision"][:20]} if charter else {}),
                 "previous_worker": worker(previous["worker"]), "worker_rollback_available": previous["worker"] is not None,
                 "prompt_revision": prompt(active["prompt"]), "previous_prompt_revision": prompt(previous["prompt"])}
 
     def guard(self, action):
         if self.record and self.record["pending"]:
+            if "charter" in self.record["pending"]:
+                plan = self.record["pending"]["charter"]["revision"][:20]
+                raise Error("deployment_incomplete", f"A charter switch was interrupted. Check buzz-server charter status {plan} "
+                            f"or run buzz-server stop {self.lifecycle.binding.id} to cancel and stay offline.")
             pending = self.record["pending"]["action"]
             if action != pending:
                 command = f"buzz-server {pending} {self.lifecycle.binding.id}"
@@ -297,12 +314,12 @@ class Deployment:
         write_json(self.path, self.record)
         return self.finish(doc)
 
-    def finish(self, doc):
+    def finish(self, doc, *, stopped=False):
         lifecycle = self.lifecycle
         active, pending = self.record["active"], self.record["pending"]
         previous, selected = self.supervisor(active), self.supervisor(pending["next"])
         self.validate(selected)
-        if not selected.replacement_installed():
+        if not selected.replacement_installed() and not stopped:
             lifecycle.supervisor = previous
             lifecycle.stop(doc)
         selected.replace(previous)
@@ -316,6 +333,10 @@ class Deployment:
             # The new selection is installed. Keep both revisions available
             # even if local readiness failed or is still pending.
             self.commit(pending)
+            if "charter" in pending:
+                plan = pending["charter"]["revision"][:20]
+                raise Error(error.code, f"{error} The prompt selection changed. Check buzz-server charter status {plan} "
+                            "before resuming or rolling back.") from None
             rollback = "rollback" if self.record["previous"][field] is not None else "clear"
             raise Error(error.code, f"{error} The new selection is installed. Restore the previous selection with buzz-server {field} {rollback} {doc['id']}.") from None
         self.commit(pending)

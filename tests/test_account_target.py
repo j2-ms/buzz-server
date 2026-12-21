@@ -189,6 +189,21 @@ class TargetFileTests(unittest.TestCase):
         self.assertEqual(marker.read_bytes(), b"synthetic credentials and state")
         self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
 
+    def test_charter_preflight_checks_key_and_fallback_without_exporting_them(self):
+        self.invoke("install", raw=self.bundle)
+        request = {**self.apply(), "harness": "goose", "sender_policy": None}
+        report = self.invoke("charter-check", request)
+        self.assertEqual(set(report), {"configuration", "desired"})
+        self.assertEqual(report["desired"], "stopped")
+        self.assertRegex(report["configuration"], "^[0-9a-f]{64}$")
+        for changed in ({"revision": 2}, {"harness": "pi"}, {"sender_policy": {"mode": "anyone", "allowlist": []}}):
+            self.invoke("charter-check", {**request, **changed}, success=False)
+        agent = self.data / "state/agents/assistant"
+        atomic(agent / "user-prompt.txt", b"changed")
+        self.assertNotEqual(report, self.invoke("charter-check", request))
+        atomic(agent / "identity.key", b"0" * 63 + b"1")
+        self.invoke("charter-check", request, success=False)
+
     def test_interrupted_stage_retry_and_hardlink_refusal_preserve_unrelated_file(self):
         self.invoke("install", raw=self.bundle[:-10], success=False)
         self.invoke("install", raw=self.bundle)

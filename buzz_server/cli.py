@@ -43,7 +43,8 @@ def parser():
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
-    from . import fleet, iron, monitor, move, recovery
+    from . import charter_cli, fleet, iron, monitor, move, recovery
+    charter_cli.register(commands, Parser)
     recovery.register(commands, Parser)
     fleet.register(commands, Parser)
     monitor.register(commands, Parser)
@@ -254,6 +255,9 @@ def execute(args):
         return {"version": __version__}
     if os.getuid() == 0:
         raise Error("root_denied", "Run Buzz Server as an unprivileged service user. For a dedicated account, use the documented, explicitly authorized host-admin procedure.")
+    if args.operation == "charter":
+        from . import charter_cli
+        return charter_cli.execute(args)
     if args.operation == "fleet":
         from . import fleet
         return fleet.execute(args)
@@ -588,6 +592,9 @@ def account_plan(name):
 
 
 def render(operation, data):
+    if operation == "charter":
+        from . import charter_cli
+        return charter_cli.render(data)
     if operation == "monitor":
         from . import monitor
         return monitor.render(data)
@@ -693,6 +700,8 @@ def render(operation, data):
             revision = data.get("deployment", {}).get("prompt_revision")
             if revision:
                 lines.append(f"Buzz Server prompt source: approved snapshot revision {revision}.")
+                if plan := data["deployment"].get("charter_plan"):
+                    lines.append(f"Check shared instructions and behavior with buzz-server charter status {plan}.")
             else:
                 lines.append("Buzz Server prompt source: agent configuration.")
             command = f"buzz-server configure {data['id']} --config PATH"
@@ -751,7 +760,7 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if (operation not in {"move", "recover", "fleet", "monitor", "iron", "hold", "release"}
+        if (operation not in {"move", "recover", "fleet", "monitor", "iron", "hold", "release", "charter"}
                 and (operation != "doctor" or not args.account)
                 and (operation != "inference" or args.inference_operation != "remind")):
             release.before_command(prefix, operation, structured,
