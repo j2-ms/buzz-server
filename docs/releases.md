@@ -13,6 +13,34 @@ before accepting an update or reinstalling. The new CLI cannot revoke old
 SSH keys or stop a running listener. Existing agents and signed grants need
 no conversion. Keep using the same operator, prefix and state directories.
 
+### Moving from v0.11.0 to v0.12.0
+
+Finish any [recovery or move](recover.md) or interrupted worker upgrade
+with the original CLI first. The receiving CLI must match the version that
+created the backup. Keep the verified v0.11.0 CLI available for backups
+made with it.
+
+Updating the operator CLI leaves running agents, staged dedicated workers
+and external runtimes in place. After updating, check the CLI version and
+preview the work ahead. These commands stay local and leave services alone.
+
+```sh
+buzz-server --version
+buzz-server fleet --attention
+buzz-server maintain renew preview
+buzz-server maintain preview
+```
+
+Use [private sign-in queues](renew.md) for reminders and
+[worker plans](maintenance.md) for eligible dedicated agents. Review
+[shared charter changes](charters.md) separately. Finish or roll back one
+plan before changing the same agents in another.
+
+After a v0.12.0 switch, older CLIs may reject the deployment record even
+if the prior worker or prompt is selected again. Keep the v0.12.0 CLI to
+manage these agents. Use the original plan's rollback command to restore
+the previous selection.
+
 ## First install
 
 Use the [public-release instructions in README](../README.md#run-an-agent-from-your-operator-login).
@@ -261,9 +289,12 @@ Metadata requests, consent reads and downloads hold no lifecycle lock; activatio
 revalidates the binding, version, preference and exact downloaded artifact under
 a short write lock.
 
-Dedicated-account workers/tools are staged independently of the operator CLI.
-Updating or reinstalling the CLI does not upgrade those payloads. There is no
-fleet upgrade mechanism. Uninstall checks dedicated bindings under the exclusive
+Dedicated workers and tools are staged separately. To review a group of
+workers, run `buzz-server maintain preview` and follow the
+[pilot and rollback procedure](maintenance.md). For an unversioned worker,
+use the [single-agent procedure](service-accounts.md#maintain-an-existing-agent).
+
+Uninstall checks dedicated bindings under the exclusive
 installation and state locks and refuses any attached, incomplete, corrupt or
 unverifiably removed binding before touching user units or the installation.
 Finish/retry dedicated deletion first; only verified deleted bindings allow

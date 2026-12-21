@@ -377,7 +377,13 @@ setting.
   under the bound account's home, plus the operator binding and removal proof.
   The retained data reserves the ID on both routes. Linux accounts and past
   Buzz messages are retained.
-- Updating or reinstalling the operator CLI does not update staged dedicated workers or tools. There is no fleet upgrade mechanism. Keep the operator state/bindings and do not edit units by hand. CLI uninstall refuses dedicated bindings until delete is verified; incomplete create/delete operations must be retried first. Same-account `start` still refreshes its user unit after a CLI reinstall.
+- Updating or reinstalling the operator CLI leaves staged dedicated workers
+  and tools in place. Use `buzz-server maintain preview` to check eligibility
+  for a [pilot-first worker upgrade](maintenance.md) without changing services.
+  Keep the operator state and bindings. Do not edit units by hand. CLI
+  uninstall requires verified deletion of each dedicated agent. Retry
+  incomplete create or delete operations first. Same-account `start` refreshes
+  its user unit after a CLI reinstall.
 - Loaded unit overrides are not supported. A conflict blocks management commands, including `stop`, `status`, and `show`, and can make `list` fail even when other agents are unaffected. Shared overrides in `service.d/` or `buzz-server-.service.d/` on the applicable manager's search path can affect every managed agent. Inspect the conflicts with `systemctl --system cat UNIT` using the exact `unit` in JSON status; use `systemctl --user cat buzz-server-<id>.service` for same-account units. Ask the administrator responsible for the override to remove the conflict, reload that manager, and retry `stop` before deleting anything. A failed stop is not proof the agent is down.
 
 ### Renew provider access
