@@ -56,7 +56,7 @@ If you used Remote agents, [retire its access before updating](desktop.md).
 A newly created agent is already stopped. For an existing agent, replace
 `assistant` with its ID and work from your operator login.
 
-1. [Update the CLI](releases.md#before-upgrading) if needed. Full ownership
+1. [Update the CLI](releases.md#update-the-cli) if needed. Full ownership
    requires Buzz Server v0.9.0 or later.
 2. Run `buzz-server stop assistant` and check `buzz-server status assistant`.
    Confirm the expected agent is stopped before continuing.

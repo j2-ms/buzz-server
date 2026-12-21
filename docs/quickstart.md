@@ -503,9 +503,10 @@ cancellation or leave partial changes behind. Check provider access and
 [a fresh reply](#first-reply) separately.
 
 Other management commands and updates may wait while the wizard runs
-and cleans up. Use Goose's normal cancellation controls and wait for
-the CLI to return. After a forced kill or host failure, resolve any
-remaining wizard process before managing the agent again. Existing v0.2
+and cleans up. **Do not forcibly kill the managing CLI.** Use Goose's normal
+cancellation controls and wait for the CLI to return. After a forced kill
+or host failure, resolve any remaining wizard process before managing the
+agent again. Existing v0.2
 dedicated units keep their original retry policy and report local
 readiness as unobserved. See [Goose setup checks](testing.md#goose-focused-offline-checks)
 and [first-reply test coverage](testing.md#what-the-tests-prove) for the

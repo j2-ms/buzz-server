@@ -166,9 +166,17 @@ buzz-server recover restore assistant --account buzz-assistant \
 The first published service already requires Iron. The destination never
 inherits the source route, authorization, credential or a previous routing
 confirmation. The operator owns network enforcement and gateway policy.
-Follow only [the Iron placeholder step](iron.md#configure-the-placeholder).
+After a successful protected restore, use the destination operator login
+and the same state directory, account and agent ID you used for restore.
+
+```sh
+buzz-server --json account-plan --account buzz-assistant --id assistant
+```
+
+Verify the destination account and unit. Use the absolute path in
+`data.target_data` as `DATA` for [the Iron placeholder files](iron.md#configure-the-placeholder).
+Leave the service stopped. Skip `iron connect` and direct provider sign-in.
 Use the recovery commands below for startup.
-Never use direct provider sign-in on a protected worker.
 
 ## Start once and prove it
 
@@ -281,8 +289,10 @@ Never bypass a guard by removing a journal or creating another agent.
    buzz-server recover start assistant --destination-excluded --access-ready
    ```
 
-   Send the fresh challenge, verify the signed reply and confirm any
-   required Iron audit entry. Only then run `buzz-server recover finish assistant`.
+   Send the fresh challenge and wait for the exact code in the same thread.
+   Complete any required Iron confirmation as in [the first trial](#start-once-and-prove-it).
+   Run `buzz-server recover finish assistant`. It verifies the signed reply
+   and enables autostart only after all checks pass.
 
 Rollback uses the original source state. Destination changes stay on the
 excluded host. The held service, operator binding and journal, deployments,
