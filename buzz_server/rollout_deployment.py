@@ -43,16 +43,6 @@ def file_stamp(commands, path, mode):
     return [info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size]
 
 
-def credential(manager, prompt):
-    if prompt is None:
-        return None
-    path = manager.commands.deployment_directory(prompt["slot"], prompt=True) / "prompt"
-    stamp = file_stamp(manager.commands, path, 0o600)
-    if stamp[-1] > 65536:
-        raise Error("invalid_config", "The selected or retained prompt exceeds the worker credential limit.")
-    return fingerprint([prompt, stamp])
-
-
 class Target:
     """The adapter provides field, kind, marker_key and its pin validator."""
 
@@ -84,7 +74,16 @@ class Target:
         active = self.record["active"]["prompt"]
         self.pin = {"id": ident, "identity": doc["identity"], "account": binding.account, "uid": binding.uid,
                     "protected": "iron" in doc, "harness": doc.get("harness", "goose"), "revision": doc["revision"],
-                    "prompt": active and active["revision"], "credential": credential(manager, active)}
+                    "prompt": active and active["revision"], "credential": self.credential(active)}
+
+    def credential(self, prompt):
+        if prompt is None:
+            return None
+        commands = self.manager.commands
+        path = commands.deployment_directory(prompt["slot"], prompt=True) / "prompt"
+        stamp = file_stamp(commands, path, 0o600)
+        self.require(stamp[-1] <= 65536, "The selected or retained prompt exceeds the worker credential limit.")
+        return fingerprint([prompt, stamp])
 
     def observe(self, *, failed=False):
         state = self.manager.supervisor.inspect()

@@ -250,6 +250,31 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(self.effects[-3:], ["-carol", "-bob", "-alice"])
         self.assertIsNone(self.live["bob"]["invocation"])
 
+    def test_gateway_outage_pauses_reverse_order_until_verified_stops(self):
+        self.live = {i: target(i, n, protected=True) for n, i in enumerate(("alice", "bob"), 1)}
+        self.confirmed.update(v["invocation"] for v in self.live.values())
+        code, token = self.pilot()
+        self.confirmed.add(token)
+        self.command("verify", code, "alice", "--confirm", token)
+        self.command("apply", code, "--idle", "bob")
+        self.confirmed.clear()
+        both = ("--idle", "bob", "--idle", "alice")
+        paused = self.command("rollback", code, *both, human=True)
+        self.assertIn("Rollback paused at bob", paused)
+        self.assertIn("keep egress restricted", paused)
+        self.command("verify", code, "bob", "--failed", self.live["bob"]["invocation"])
+        self.command("resume", code, *both)
+        self.assertEqual(self.effects, ["alice", "bob", "-bob"])
+        # The operator elects to keep both protected services offline.
+        for ident, current in self.live.items():
+            self.live[ident] = {**current, "desired": "stopped", "invocation": None}
+        restored = self.command("rollback", code, "--idle", "alice")
+        self.assertEqual(self.effects, ["alice", "bob", "-bob", "-alice"])
+        self.assertEqual(restored["state"], "restored")
+        for row in restored["agents"]:
+            self.assertEqual((row["service"], row["reply"], row["iron"]), ("stopped", "unknown", "unknown"))
+            self.assertEqual(self.live[row["id"]]["route"], "e" * 64)
+
     def test_drift_clears_live_evidence_and_surfaces_in_attention(self):
         self.live = {"alice": self.live["alice"]}
         code, token = self.pilot()

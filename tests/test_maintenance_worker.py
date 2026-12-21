@@ -203,6 +203,18 @@ class WorkerMaintenanceTests(unittest.TestCase):
         self.assertEqual(self.switch(worker.rollback)["desired"], "stopped")
         self.assertNotIn("start", self.model.effects)
 
+    def test_protected_offline_restore_after_deliberate_stop_never_contacts_gateway(self):
+        self.prepare(protected=True)
+        self.switch()
+        self.call("stop", AGENT)
+        self.model.effects.clear()
+        current = self.switch(worker.rollback)
+        self.assertEqual(current["desired"], "stopped")
+        self.assertIsNone(current["invocation"])
+        self.assertEqual(self.switch(worker.verify, restored=True), current)
+        self.assertIn(iron_route.encode(ROUTE).encode(), self.model.loaded_definition)
+        self.assertFalse({"start", "enable"}.intersection(self.model.effects))
+
     def test_unsupported_or_changed_candidate_and_late_withdrawal_block_before_downtime(self):
         self.prepare()
         self.assertFalse(worker.upgradeable(self.before, {**self.approved, "version": "0.8.9"}))

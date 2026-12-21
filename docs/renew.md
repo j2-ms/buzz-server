@@ -92,5 +92,7 @@ also blocks another renewal queue or a batch worker upgrade for that agent.
 
 To set an unresolved sign-in aside, finish any open native session and
 inspect what it changed. Use `buzz-server maintain renew defer PLAN ID`.
+This is also available during an interrupted stop or start. Check the
+actual service state first because the manager may have acted already.
 This closes the item for this queue and leaves its service and reminder
 alone. The CLI has no copy of the credentials to restore.

@@ -13,7 +13,7 @@ from . import dependencies, iron_route, worker_payload
 from .account_commands import PAYLOAD_MODES
 from .account_deployment import digest, matches_worker, slot_for, valid_worker, worker_metadata
 from .errors import Error
-from .rollout_deployment import Target, credential, file_stamp, fingerprint, valid_pin
+from .rollout_deployment import Target, file_stamp, fingerprint, valid_pin
 
 
 def _require(condition, message="The worker target changed. Check service status and the original maintenance plan."):
@@ -168,7 +168,7 @@ class _Target(Target):
             worker=worker, previous=previous, route=fingerprint(route) if route else None,
             bundle=_bundle(self.manager, worker, frozen=frozen), retained=_bundle(self.manager, previous, frozen=frozen),
             fingerprint=fingerprint([self.manager.binding.document(), self.policy,
-                                     credential(self.manager, self.record["previous"]["prompt"])]))
+                                     self.credential(self.record["previous"]["prompt"])]))
 
     def compatible(self, worker):
         _require("slot" in worker and ("iron" not in self.doc or worker.get("iron_supported"))

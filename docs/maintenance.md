@@ -47,8 +47,8 @@ buzz-server maintain plan alice bob --pilot alice --approve CODE
 
 A plan names up to 64 distinct eligible IDs. Pick **one running pilot**.
 The remaining members follow in ID order. A worker stopped on purpose can
-join the plan and stays disabled and stopped. An all-stopped selection has
-no running pilot. Planning saves a private host-bound receipt without sudo
+join the plan and stays disabled and stopped. You cannot plan a batch if
+all selected agents are stopped. Planning saves a private host-bound receipt without sudo
 or service changes. Keep its 20-character ID in place of `PLAN` below.
 
 ### Protected agents
@@ -122,7 +122,10 @@ buzz-server maintain resume PLAN --idle bob
 
 First read the status and follow its next step. Resume checks the same
 host, operator, state directory, approval, worker build, agent identities
-and actual selection. It never adds a new fleet member. A switch records
+and actual selection. Even an automatic restart of an untouched peer
+changes the invocation and blocks the entire upgrade. Inspect the change,
+then prepare a new plan for remaining targets or roll back the original.
+Resume never adds a new fleet member. A switch records
 intent before changing a service. If the manager already started the new
 worker, resume checks that invocation without starting it again. When a
 change cannot be reconciled, inspect the service before retrying. Keep the
@@ -134,7 +137,7 @@ original CLI available for an interrupted upgrade.
 | Applying or reverting | Check for a failed or interrupted switch. A selected unit can still have unknown readiness. Resume in the recorded direction. |
 | Changed or unknown | Recheck the agent, service, rollback files and account. A changed invocation invalidates the old proof. |
 | Reply pending | Check a new reply and, if protected, its gateway traffic. |
-| Restored | The earlier selection and service state have been checked. Finish any outstanding reply and Iron checks. |
+| Restored with a check pending or failed | The earlier selection and service state have been checked. Rollback pauses before the next member until the running pilot or protected worker passes. If Iron is down, follow the stopped-service procedure below. |
 
 Withdraw approval with `buzz-server maintain revoke PLAN`. This cancels
 an untouched plan and prevents further upgrades in a partially applied
@@ -151,9 +154,43 @@ without asking. Follow the displayed `rollback PLAN --idle ID` command
 after checking that a restart is safe. Resume now continues rollback only.
 The previous selection comes from retained, verified local files. No
 download or forward approval is needed. Rollback respects later deliberate
-stops and leaves untouched agents alone. Recheck any restored pilot and
-protected running workers under their new invocations. Keep traffic
-restricted on failure. Investigate the gateway and route separately.
+stops and leaves untouched agents alone.
+
+**Rollback pauses after each restored running protected worker and the
+running pilot.** Even if you supplied several `--idle` flags, the next
+member stays on the candidate until the restored worker passes its checks.
+Check a fresh reply and, for Iron, the gateway audit for the restored
+invocation. Record each with the commands shown by status. A failed check
+keeps rollback paused. After correcting the cause, verify again and repeat
+rollback with fresh idle confirmation for the next agent.
+
+### Restore with a gateway outage
+
+Keep egress restricted. Never attest to traffic you cannot verify. You can
+wait for the gateway operator to restore service. If the incident requires
+returning to the earlier bundles while offline, first check for active
+turns and decide whether the affected services can stay **stopped**.
+
+For example, Bob is restored but cannot reach Iron. Alice is still on the
+candidate. Once both are safe to stop, use the ordinary operator stop for
+each and inspect their status.
+
+```sh
+buzz-server stop bob
+buzz-server stop alice
+buzz-server status bob
+buzz-server status alice
+buzz-server maintain rollback PLAN --idle alice
+buzz-server maintain status PLAN --attention
+```
+
+The plan checks Bob's restored files and deliberate stop before proceeding.
+It still requires Alice's idle confirmation because she was running when
+planned. The verified stop takes precedence and Alice stays stopped. A
+stopped service has no live traffic or reply proof. Keep it offline until
+the gateway and route are safe. After a separate deliberate start, verify
+fresh traffic and a threaded reply for each agent. If the stop or the
+restored selection cannot be verified, investigate before continuing.
 
 ## Automation and evidence
 

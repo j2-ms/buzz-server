@@ -45,7 +45,7 @@ See docs/maintenance.md for recovery, Iron checks and safe automation.""")
         ("apply", "After a verified pilot, upgrade eligible members in order"),
         ("resume", "Recheck approval and actual state before continuing an interrupted upgrade or rollback"),
         ("revoke", "Permanently withdraw forward approval for this plan, keeping rollback available"),
-        ("rollback", "Restore attempted members offline in reverse order, preserving deliberate stops"),
+        ("rollback", "Restore prior bundles in reverse order. Pause for each running Iron check or pilot reply"),
     ):
         sub = step(name, purpose)
         sub.add_argument("plan", type=plan_id, help="20-character ID shown by plan or status",

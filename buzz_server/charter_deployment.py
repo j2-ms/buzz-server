@@ -3,7 +3,7 @@ from . import config
 from .account_commands import PAYLOAD_MODES
 from .account_deployment import digest, slot_for
 from .errors import Error
-from .rollout_deployment import Target, credential, file_stamp, fingerprint, valid_pin
+from .rollout_deployment import Target, file_stamp, fingerprint, valid_pin
 
 
 def _require(condition, message="The charter target changed. Check agent status and the original plan before continuing."):
@@ -64,7 +64,7 @@ class _Target(Target):
             fingerprint=fingerprint([self.manager.binding.document(), self.policy, active["worker"], previous["worker"], files]),
             charter=bool(active["prompt"] and "configuration" in active["prompt"]),
             previous=previous["prompt"] and previous["prompt"]["revision"],
-            previous_credential=credential(self.manager, previous["prompt"]))
+            previous_credential=self.credential(previous["prompt"]))
 
     def match(self, prompt, text):
         _require(prompt.get("configuration") == self.configuration(),
@@ -93,7 +93,7 @@ def selection(store, ident, revision):
         if selected_unit.replacement_installed():
             supervisor = selected_unit
             prompt = candidate["prompt"]
-            pin = {**pin, "prompt": prompt and prompt["revision"], "credential": credential(target.manager, prompt)}
+            pin = {**pin, "prompt": prompt and prompt["revision"], "credential": target.credential(prompt)}
     state = supervisor.inspect()
     return pin, state["ActiveState"]
 

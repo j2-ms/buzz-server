@@ -294,19 +294,25 @@ def _next(journal, rows, approved):
     row = pending[0]
     ident, token = row["id"], row["invocation"]
     undo = f"  buzz-server maintain rollback {journal.id}"
+    restored_check = []
+    if reverse and row["step"] == "reverted" and (row["reply"] in ("pending", "failed") or row["iron"] == "pending"):
+        restored_check.append(f"Rollback paused at {ident}. Other idle confirmations do not carry over.")
+        if row["iron"] == "pending" or row["iron"] and row["reply"] == "failed":
+            restored_check += ["If the gateway is unavailable, keep egress restricted. Never confirm unverified traffic.",
+                               "See docs/maintenance.md for restoring with protected services deliberately stopped."]
     if not reverse and (not approved or any(e["result"] and e["result"]["reply"] == "failed"
                                             for e in journal.entries.values())):
         return "blocked", ["Forward changes are blocked. Review attempted agents before restoring.", undo]
     if row["reason"]:
         if row["reason"] == "sign_in_pending":
             return "deferred", [f"Finish or defer sign-in for {ident}. Run buzz-server maintain renew status."]
-        return "deferred", [f"Check buzz-server fleet {ident} before continuing.",
+        return "deferred", [*restored_check, f"Check buzz-server fleet {ident} before continuing.",
                             "To restore attempted changes after checking the cause, run", undo]
     if row["step"] == "untouched" and row["iron"] == "pending":
         return "deferred", ["Check this worker's traffic in the Iron audit before upgrading.",
                             f"  buzz-server iron verify {ident} --confirm {token}"]
     if row["step"] == ("reverted" if reverse else "installed") and row["installation"] in ("restored", "verified"):
-        hints = [f"Check a fresh threaded reply from {ident} under public key", "  " + row["identity"]]
+        hints = [*restored_check, f"Check a fresh threaded reply from {ident} under public key", "  " + row["identity"]]
         if row["iron"] == "pending":
             hints += ["First confirm traffic for this invocation in the required Iron audit.",
                       f"  buzz-server iron verify {ident} --confirm {token}"]
