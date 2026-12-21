@@ -25,6 +25,10 @@ different design. They say nothing about pairing with v1.0.21.
 
 ## Repeat offline
 
+This trial runs outside Buzz Server CI. When updating a pin, review the
+fixture against the new contract, verify the plugin digest, rerun all three
+checks and update the results and decision together.
+
 Use a disposable, unprivileged Linux environment with no host home directory,
 keys, tokens, agent sockets or container control socket. Use a fresh test
 directory. Only fetch sources and dependencies while online. Review them
@@ -111,7 +115,7 @@ prompts and keys out of logs.
    alone don't establish parity.
 3. **Contain execution.** Verify agents cannot read another agent's data,
    signing key or credentials. Test with synthetic canaries. The [draft
-   environment and watch settings](https://github.com/block/buzz-app/blob/10b512f9e8c06d59f6dafa14fd132967160dbd63/deploy/buzz-agent-host/chart/README.md#L22-L47)
+   environment and watch settings](https://github.com/block/buzz-app/blob/10b512f9e8c06d59f6dafa14fd132967160dbd63/deploy/buzz-agent-host/chart/README.md#L22-L43)
    can share secrets between tools, send content to an outside classifier
    or wake an agent when filtering fails. Keep external classifiers and
    watches off for this trial.
