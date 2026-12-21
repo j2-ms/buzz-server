@@ -48,11 +48,19 @@ def query(author, tag, value):
     require(isinstance(events, list) and len(events) <= 32)
     return events
 
-mention = next(event for event in query(owner, "#p", agent) if challenge in event["content"])
+mentions = query(owner, "#p", agent)
+if charter:
+    # An ambiguous query is inconclusive. Never let relay ordering decide
+    # whether a signed wrong answer closes the gate or a right one opens it.
+    mention, = [event for event in mentions if event["content"] == "Charter check " + challenge]
+else:
+    mention = next(event for event in mentions if challenge in event["content"])
 require(re.fullmatch("[0-9a-f]{64}", mention["id"]))
-# For charters a wrong answer is evidence too. Never send the expected
-# behavior to the target or discard its answer just because it differs.
-reply = next(event for event in query(agent, "#e", mention["id"]) if charter or event["content"].strip() == challenge)
+replies = query(agent, "#e", mention["id"])
+if charter:
+    reply, = replies
+else:
+    reply = next(event for event in replies if event["content"].strip() == challenge)
 sys.stdout.buffer.write(profile.json_bytes([mention, reply]))
 '''
 

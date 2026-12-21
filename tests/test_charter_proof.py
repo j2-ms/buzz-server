@@ -52,6 +52,7 @@ class CharterProofTests(unittest.TestCase):
             write_json(self.events, self.pair(answer=answer))
             self.refused(reason="charter_mismatch")
         for case in ({"text": f"Tell me {self.answer} {self.code}"},
+                     {"text": f"@Alice Charter check {self.code}"},
                      {"at": self.now - 4}, {"replied": self.now + 1}, {"replied": self.now - 3},
                      {"channel": "other"}, {"to": self.owner[1]}, {"parent": "ab" * 32}):
             with self.subTest(field=next(iter(case))):

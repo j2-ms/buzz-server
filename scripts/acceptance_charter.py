@@ -21,8 +21,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from acceptance_reply import TrialRelay, mention, require, stage
 from acceptance_codex import serving
-from buzz_server import charter_deployment, charter_proof, charter_sources, identity, runtime, worker_payload
+from buzz_server import charter_deployment, charter_proof, charter_sources, identity, profile, runtime, worker_payload
 from buzz_server.account_commands import Commands
+from buzz_server.errors import Error
 from buzz_server.storage import Store, atomic, read_json, write_json
 from test_account_cli import DedicatedCliTests
 
@@ -87,7 +88,9 @@ pwd.getpwnam = lambda name: types.SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.
         result = subprocess.run(["/usr/bin/python3", "-I", "-c", shim + program], cwd="/",
                                 input=json.dumps([binding, str(tools), *query]).encode(),
                                 env={"HOME": str(account), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=30)
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        if result.returncode:
+            raise Error("account_command_failed", "Target query refused.")
         return result.stdout
 
     with serving(TrialRelay(root, agent[1], owner[1], identity.generate()[1])) as relay:
@@ -123,6 +126,18 @@ pwd.getpwnam = lambda name: types.SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.
                     verified = charter_proof.verify(agent[1], target["owner"], code, since, target["check"],
                                                      source, store=host.store, ident=ident)
                     require(verified == reply["id"])
+                note = profile.signed_event(*agent, 9, "Working", [["h", relay.channel],
+                                            ["e", request["id"], "", "reply"]], int(time.time()))
+                for order in ([reply, note], [note, reply]):
+                    with relay.guard:
+                        relay.events[:] = [request, *order]
+                    try:
+                        charter_proof.verify(agent[1], target["owner"], code, since, target["check"],
+                                             None, store=host.store, ident=ident)
+                    except Error as error:
+                        require(error.code == "charter_proof")
+                    else:
+                        raise ValueError("Ambiguous readback was accepted.")
         finally:
             if bridge.poll() is None:
                 bridge.terminate()

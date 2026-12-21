@@ -149,11 +149,23 @@ For JSON or redirected use, validate sudo in your terminal beforehand.
 buzz-server charter pilot PLAN --idle
 ```
 
-Only Alice switches. Check the new invocation, then use the approved
-signer's Buzz client to mention only Alice in a **new thread** with exactly
-the displayed `Charter check` message, including its fresh code. Sending
-that message can invoke the model. Do not include the expected answer.
-After the reply, choose one readback method.
+Only Alice switches. Check the new invocation. On the approved signer's
+device, use the [Buzz CLI](quickstart.md#first-reply) with the intended
+identity and relay. Set `CHANNEL_ID` to the test channel where Alice is a
+member. Check the full agent key, then run the send command printed by
+`charter pilot` or `charter status PLAN`. It follows this form.
+
+```sh
+buzz messages send --channel "$CHANNEL_ID" --mention "$AGENT_PUBKEY" \
+  --content 'Charter check CODE'
+```
+
+Use the current code from the plan. The mention goes in the signed `p`
+tag. An inline `@Alice`, a mention link or any other additional text in
+the content will fail verification. Send once in a **new thread**. This
+can invoke the model. Keep the expected answer out of the request. Ask
+for a single reply in the instructions. Once it arrives, choose one
+readback method on the operator host.
 
 ```sh
 # Read from the configured relay using the dedicated account and its configured owner
@@ -163,7 +175,10 @@ buzz-server charter verify PLAN alice --query
 buzz-server charter verify PLAN alice --events alice-events.json
 ```
 
-Both paths independently verify the signatures, authors, channel, thread,
+Relay readback requires one matching mention and one reply from that agent.
+If there is also a progress message, use `--events` with the original signed
+mention and the final signed reply. The CLI never picks a winner by relay
+ordering. Both paths independently verify the signatures, authors, channel, thread,
 freshness and exact answer. The CLI never sends a test message. A failed
 check blocks widening. If an authentic answer was wrong, inspect the
 instructions before requesting a new check. Use

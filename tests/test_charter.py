@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import secrets
+import shlex
 import tempfile
 import time
 import unittest
@@ -157,7 +158,11 @@ class CharterTests(unittest.TestCase):
         self.call("pilot", code, error="charter_idle")
         self.call("apply", code, "--idle", error="pilot_unverified")
         self.assertFalse(self.effects)
-        self.call("pilot", code, "--idle")
+        hint = self.call("pilot", code, "--idle", human=True)
+        message, = [s.strip() for s in hint.splitlines() if s.strip().startswith("buzz messages send ")]
+        challenge = self.call("status", code)["agents"][0]["challenge"]
+        self.assertEqual(shlex.split(message), ["buzz", "messages", "send", "--channel", "$CHANNEL_ID",
+                                               "--mention", self.agent[1], "--content", "Charter check " + challenge])
         self.call("apply", code, "--idle", error="pilot_unverified")
         self.assertEqual(self.effects, [("apply", "alice", "SYNTHETIC-RULE\n\nwrite\n\nSYNTHETIC-PRIVATE")])
         self.answer(code)

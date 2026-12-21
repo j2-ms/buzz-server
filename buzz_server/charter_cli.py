@@ -77,6 +77,19 @@ def execute(args):
     return charter.execute(args)
 
 
+def _send(row):
+    # The Buzz CLI sets the signed p tag without adding text to the challenge.
+    return (f'buzz messages send --channel "$CHANNEL_ID" --mention {row["identity"]} '
+            f"--content '{charter_proof.mention(row['challenge'])}'")
+
+
+def _check_hint(plan, row):
+    return (f"To test {row['id']}, use the approved signer's Buzz CLI. Set CHANNEL_ID to the test channel.\n"
+            f"  {_send(row)}\n"
+            "Wait for one threaded reply. Query the relay or replace --query with --events FILE.\n"
+            f"  buzz-server charter verify {plan} {row['id']} --query")
+
+
 def _next(data):
     if "plan" not in data:
         if any(row["step"] == "blocked" for row in data["agents"]):
@@ -109,12 +122,11 @@ def _next(data):
     if test["step"] == "installed" and test["behavior"] != "verified":
         if "challenge" not in test:
             return f"Check the pilot and request a fresh challenge.\n  buzz-server charter challenge {plan} {pilot}"
-        return (f"As the approved signer, mention only {pilot} in a new Buzz thread. Send exactly\n"
-                f"  {charter_proof.mention(test['challenge'])}\n"
-                f"After the reply, query the configured relay or use --events FILE for offline verification.\n"
-                f"  buzz-server charter verify {plan} {pilot} --query")
+        return _check_hint(plan, test)
     for row in rows.values():
         if row.get("check_requested") and row["behavior"] != "verified":
+            if "challenge" in row:
+                return _check_hint(plan, row)
             return (f"Finish the behavior check for {row['id']} before continuing. To get a new code, run\n"
                     f"  buzz-server charter challenge {plan} {row['id']}")
     if "applying" in steps:
@@ -175,8 +187,8 @@ def render(data):
             lines.append("  Worker state changed since the last check.")
         lines.append(f"  Service {row['service']} · installation {row['installation']} · "
                      f"loading {row['loading'].replace('_', ' ')} · behavior {row['behavior']}")
-        if row.get("challenge") and (ident != data["pilot"] or data["action"] == "challenge"):
-            lines.append(f"  {charter_proof.mention(row['challenge'])}")
+        if row.get("challenge") and ident != data["pilot"] and not row.get("check_requested"):
+            lines.append(f"  Optional test from the approved signer's Buzz CLI\n  {_send(row)}")
     lines.extend(["", _next(data)])
     if plan and any(r["step"] in {"applying", "installed"} for r in rows) and not any(
             r["step"] in {"reverting", "reverted"} for r in rows):

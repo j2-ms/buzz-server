@@ -32,9 +32,9 @@ def verify(identity, owner, challenge, since, expected, events, *, store=None, i
             raise ValueError()
     except (Error, KeyError, OSError, ValueError, TypeError, RuntimeError):
         hint = ("Check the private JSON pair [mention, reply] in --events." if events is not None
-                else "Check sudo, the configured owner and relay access, or use --events with a private signed pair.")
-        raise Error("charter_proof", "Behavior unverified. Have the approved owner send the exact current "
-                    "challenge in a new thread. Check the reply against the expected token and code. " + hint) from None
+                else "Check sudo, the configured owner and relay access. For multiple replies, use --events with a private signed pair.")
+        raise Error("charter_proof", "Behavior unverified. Use the displayed Buzz CLI command in a new thread. "
+                    "The mention belongs in --mention only. Extra text in --content is rejected. " + hint) from None
     if reply["content"] != f"{expected} {challenge}":
         raise Error("charter_mismatch", "The signed reply failed the behavior check. Review the charter and "
                     "expected answer before requesting another challenge or rolling back.")
