@@ -93,6 +93,8 @@ class DedicatedCliTests(unittest.TestCase):
 
     def verify_deployment_file(self, path, *_):
         self.assertIn(path, self.deployment_files)
+        data = self.deployment_files[path]
+        return SimpleNamespace(st_dev=1, st_ino=id(data), st_ctime_ns=1, st_size=len(data))
 
     def system_run(self, argv, **kwargs):
         from types import SimpleNamespace
@@ -191,6 +193,11 @@ class DedicatedCliTests(unittest.TestCase):
                 result = {"applied": True}
             elif operation == "principal":
                 result = {"owner": read_json(self.config)["owner"]}
+            elif operation == "charter-check":
+                self.assertEqual(request["identity"], self.target_doc["identity"])
+                self.assertEqual(request["revision"], self.target_doc["revision"])
+                result = {"configuration": getattr(self, "target_digest", "ac" * 32),
+                          "desired": self.target_doc["desired"]}
             elif operation == "enroll":
                 if "owner_auth" in request:
                     self.assertNotIn(request["owner_auth"][3], " ".join(argv))

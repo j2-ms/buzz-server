@@ -198,6 +198,20 @@ def operation():
             return {"applied": True}
         doc = store.load(BINDING["id"])
         require(doc["identity"] == REQUEST["identity"])
+        if OPERATION == "charter-check":
+            # Only the unprivileged target can inspect the key and fallback.
+            # Report a change detector, never file contents or key material.
+            from buzz_server.identity import public
+            from buzz_server.storage import read_private
+            root = store.directory(BINDING["id"])
+            config = doc["config"]
+            require(public(read_private(root / "identity.key", 64).decode("ascii")) == doc["identity"])
+            require(doc["revision"] == REQUEST["revision"] and config["harness"]["kind"] == REQUEST["harness"]
+                    and config.get("sender_policy") == REQUEST["sender_policy"] and "hold" not in doc
+                    and config["prompt_file"] == str(root / "user-prompt.txt"))
+            fallback = read_private(root / "user-prompt.txt", 65536).decode("utf-8")
+            data = json.dumps([config, doc.get("owner_auth"), fallback], sort_keys=True).encode()
+            return {"configuration": hashlib.sha256(data).hexdigest(), "desired": doc["desired"]}
         if OPERATION == "profile-show":
             # Only a reserved profile edit may be one revision ahead when
             # the previous request failed before writing the definition.

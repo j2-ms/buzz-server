@@ -259,6 +259,33 @@ The new deployment switch and managed prompt selection are covered by the
 focused checks above. Full deployment and reboot acceptance for those changes
 requires a disposable VM with the service account and sudo already configured.
 
+## Shared charters
+
+Run the charter tests with the bounded offline suite. Use synthetic Git
+commits and private local rules. Check approval drift, interrupted switches,
+the pilot gate and offline rollback. [Signed proof tests](../tests/test_charter_proof.py)
+reject stale, echoed, mismatched and incorrectly signed answers. A target's
+success flag alone cannot supply evidence.
+
+For the [loopback trial](../scripts/acceptance_charter.py), use a disposable
+Ubuntu runner with only loopback, `/usr/bin/git` and the verified pinned Buzz
+pair in `DIR`. Run as an unprivileged user with 1 GiB, 256 tasks and no more
+than two CPUs, as in [Verify](../.github/workflows/verify.yml).
+
+```sh
+timeout 180s /usr/bin/python3 -IB scripts/acceptance_charter.py --disposable --tools DIR
+```
+
+Expect three new signed replies per agent, checked both by file and by
+query through the packaged worker. The deterministic ACP fixture derives
+its answer from the instructions delivered by the bridge. It must reflect
+the initial shared rule, one shared Git change and the restored rule. Only
+the editor gets a local exception. Both agents keep their original keys.
+The trial uses synthetic dedicated accounts, managers and credential files.
+It exercises the deployment adapter directly. The CLI tests cover rollout
+coordination. No real model, external relay or live account administration
+is involved.
+
 ## Disposable lifecycle test
 
 Use an isolated Linux environment with Python 3.12+, OpenSSL, `dbus-daemon`, and systemd with cgroup v2. Install trusted `buzz` and `buzz-acp` binaries in `/usr/bin` or `/usr/local/bin` and run as an unprivileged user:

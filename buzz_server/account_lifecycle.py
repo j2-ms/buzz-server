@@ -188,7 +188,7 @@ class Lifecycle:
 
     def target(self, operation, request=None, *, stdin=None, terminal=False):
         if operation not in {"install", "apply", "desired", "status", "inference", "delete", "principal", "enroll",
-                             "profile-show", "profile-set"}:
+                             "profile-show", "profile-set", "charter-check"}:
             raise ValueError("unknown target operation")
         # Private prompts/configuration travel on stdin, never process argv.
         request_source = repr(request or {}) if terminal or operation == "install" else "json.loads(sys.stdin.buffer.read(524289))"

@@ -198,6 +198,11 @@ and per-agent worker upgrade are distinct operations.
 
 ### Change and verify an agent's charter
 
+For instructions shared across roles, follow the [charter rollout](charters.md).
+It uses these same approved snapshots. Each new selection replaces the
+rollback slot. Finish or roll back an outstanding plan before making other
+prompt, worker or configuration changes.
+
 Use the agent's system prompt to change its instructions. These steps keep
 the existing identity, profile, sender policy and provider setup. Replace
 `assistant` with the dedicated agent's ID. Check the host, identity,

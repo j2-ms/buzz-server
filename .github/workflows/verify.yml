@@ -59,6 +59,15 @@ jobs:
           tools=$(mktemp -d "$RUNNER_TEMP/buzz-tools.XXXXXXXX")
           timeout 120s /usr/bin/python3 -B -c 'from buzz_server.dependencies import acquire, PACKAGES, Path, sys; acquire(PACKAGES[0], Path(sys.argv[1]))' "$tools"
           echo "BUZZ_FIXTURE_TOOLS=$tools" >> "$GITHUB_ENV"
+      - name: Verify shared charters and offline rollback through signed loopback replies
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/git
+          sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+            -p PrivateNetwork=yes -p MemoryMax=1G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=180 \
+            /usr/bin/python3 -IB "$PWD/scripts/acceptance_charter.py" --disposable --tools "$BUZZ_FIXTURE_TOOLS"
       - name: Exercise alternate adapters without credentials or external network
         if: github.event_name == 'pull_request'
         timeout-minutes: 15

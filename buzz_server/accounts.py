@@ -88,6 +88,24 @@ def binding_for(root, ident, entry):
     return Binding(ident, entry.pw_name, entry.pw_uid, entry.pw_gid, entry.pw_dir, data, service)
 
 
+def trusted_layout(root):
+    """A private file is insufficient if another UID can replace an ancestor."""
+    try:
+        protected = False
+        for path in reversed((root, *root.parents)):
+            s = path.lstat()
+            sticky_system_parent = s.st_uid == 0 and bool(s.st_mode & stat.S_ISVTX)
+            if (not stat.S_ISDIR(s.st_mode) or s.st_uid not in {0, os.getuid()}
+                    or stat.S_IMODE(s.st_mode) & 0o022 and not protected and not sticky_system_parent):
+                refused()
+            # A private operator ancestor prevents other users/groups from
+            # reaching writable descendants owned by the trusted operator.
+            if s.st_uid == os.getuid() and not stat.S_IMODE(s.st_mode) & 0o077:
+                protected = True
+    except OSError:
+        refused()
+
+
 class Bindings:
     def __init__(self, store):
         self.store = store
@@ -98,22 +116,7 @@ class Bindings:
 
     def trusted_layout(self):
         # Root's fixed install tool reads a source under this operator path.
-        # Private leaf permissions alone do not prevent a different UID that
-        # owns an ancestor from replacing the path before root opens it.
-        try:
-            protected = False
-            for path in reversed((self.root, *self.root.parents)):
-                s = path.lstat()
-                sticky_system_parent = s.st_uid == 0 and bool(s.st_mode & stat.S_ISVTX)
-                if (not stat.S_ISDIR(s.st_mode) or s.st_uid not in {0, os.getuid()}
-                        or stat.S_IMODE(s.st_mode) & 0o022 and not protected and not sticky_system_parent):
-                    refused()
-                # A private operator ancestor prevents other users/groups from
-                # reaching writable descendants owned by the trusted operator.
-                if s.st_uid == os.getuid() and not stat.S_IMODE(s.st_mode) & 0o077:
-                    protected = True
-        except OSError:
-            refused()
+        trusted_layout(self.root)
 
     def expected(self, ident, entry):
         return binding_for(self.store.root, ident, entry)
