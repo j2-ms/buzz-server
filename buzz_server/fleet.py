@@ -114,14 +114,37 @@ def deadlines(store, path, warnings):
     return result
 
 
+def reminder_time(value):
+    try:
+        return parse_deadline(value + ("T00:00:00Z" if len(value) == 10 else ""))
+    except ValueError:
+        raise Error("usage", "Use a UTC deadline like 2027-02-01 or 2027-02-01T09:00:00Z, or --clear.") from None
+
+
+def saved_reminders(store):
+    warnings = set()
+    saved = deadlines(store, None, warnings)
+    if warnings:
+        raise Error("unsafe_state", "Check the private login-deadlines.json file. No reminders were changed.")
+    return saved
+
+
+def save_reminder(store, saved, ident, when):
+    """Caller holds the store lock and has rechecked the current reminder."""
+    if when:
+        saved[ident] = when
+    else:
+        saved.pop(ident, None)
+    raw = {name: value.isoformat().replace("+00:00", "Z") for name, value in saved.items()}
+    payload = (json.dumps(raw, sort_keys=True) + "\n").encode()
+    if len(payload) > 131072:
+        raise Error("unsafe_state", "Login reminders exceed 128 KiB. No reminders were changed.")
+    atomic(store.root / "login-deadlines.json", payload)
+
+
 def remind(args):
     """An explicit operator edit. No access to the worker or native settings."""
-    when = None
-    if not args.clear:
-        try:
-            when = parse_deadline(args.deadline + ("T00:00:00Z" if len(args.deadline) == 10 else ""))
-        except ValueError:
-            raise Error("usage", "Use a UTC deadline like 2027-02-01 or 2027-02-01T09:00:00Z, or --clear.") from None
+    when = None if args.clear else reminder_time(args.deadline)
     store = Store(args.state_dir)
     with store.lock():
         bindings = Bindings(store)
@@ -131,19 +154,7 @@ def remind(args):
                 raise Error("not_found", "Choose a managed agent from buzz-server fleet.")
         else:
             store.load(args.id)
-        warnings = set()
-        saved = deadlines(store, None, warnings)
-        if warnings:
-            raise Error("unsafe_state", "Check the private login-deadlines.json file. No reminders were changed.")
-        if when:
-            saved[args.id] = when
-        else:
-            saved.pop(args.id, None)
-        raw = {ident: value.isoformat().replace("+00:00", "Z") for ident, value in saved.items()}
-        payload = (json.dumps(raw, sort_keys=True) + "\n").encode()
-        if len(payload) > 131072:
-            raise Error("unsafe_state", "Login reminders exceed 128 KiB. No reminders were changed.")
-        atomic(store.root / "login-deadlines.json", payload)
+        save_reminder(store, saved_reminders(store), args.id, when)
     return {"id": args.id, "login_deadline": int(when.timestamp()) if when else None}
 
 

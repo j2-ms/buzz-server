@@ -137,6 +137,11 @@ require offline administrator inspection before uninstall.
 
 ### Maintain an existing agent
 
+For a group with versioned workers, start with
+`buzz-server maintain preview`. The [batch procedure](maintenance.md)
+checks rollback files, requires a verified pilot and records interrupted
+switches. Use [the sign-in queue](renew.md) separately for provider access.
+
 Use these commands from the operator login for a named dedicated-account agent.
 
 ```sh

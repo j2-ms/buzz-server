@@ -62,6 +62,14 @@ class CharterDeploymentTests(unittest.TestCase):
         for call in self.host.run.call_args_list:
             self.assertEqual(call.args[0][0], "/usr/bin/systemctl")
 
+    def test_oversized_prompt_preserves_charter_error(self):
+        self.prepare(previous=True)
+        path = next(p for p in self.host.deployment_files if p.name == "prompt")
+        self.host.deployment_files[path] = b"x" * 65537
+        with self.assertRaises(Error) as failure:
+            deployment.snapshot(self.store, "assistant")
+        self.assertEqual(failure.exception.code, "charter_target")
+
     def switch(self, operation=deployment.apply):
         with self.store.lock():
             return operation(self.store, self.before, TEXT, REVISION)

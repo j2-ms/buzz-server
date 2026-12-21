@@ -25,6 +25,20 @@ To keep one agent offline, run `buzz-server hold assistant`. This verifies
 the service is absent and its cgroup is empty. Keys and sign-ins
 remain. `buzz-server release assistant` restores the service **stopped**.
 
+## Work through sign-ins and worker upgrades
+
+```sh
+buzz-server maintain renew preview
+buzz-server maintain preview
+```
+
+[Renew sign-ins](docs/renew.md) in a private terminal, one agent at a time.
+For [worker upgrades](docs/maintenance.md), review the selected agents and
+rollback files, try a running pilot and check a fresh reply before moving on.
+Protected agents need separate Iron confirmation. Both previews leave services
+alone. After a disconnect, find your place with `buzz-server maintain renew status`
+or `buzz-server maintain status`.
+
 ## Change a rule for several agents
 
 ```sh

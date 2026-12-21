@@ -1,5 +1,9 @@
 # Check the fleet before you sign off
 
+To act on this inventory, [work through sign-ins](renew.md) or
+[preview worker upgrades](maintenance.md). Each workflow keeps a private
+receipt so you can reconnect without repeating a service change.
+
 From the operator login, start with the whole host, narrow the report to
 items that need attention, then inspect one agent.
 

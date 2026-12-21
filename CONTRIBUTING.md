@@ -20,6 +20,8 @@ Add a regression test for behavior changes. For changes to installation, the wor
 
 ## Code map
 
+- [Fleet maintenance](docs/maintenance.md) uses [qualification and approval](buzz_server/maintenance_plan.py), [the worker coordinator](buzz_server/maintenance.py) and [the bundle adapter](buzz_server/maintenance_worker.py). Workers and charters share [dedicated service reconciliation](buzz_server/rollout_deployment.py). [Sign-in queues](buzz_server/maintenance_renew.py) use the same private journal with their own attended steps.
+
 - [Shared charters](docs/charters.md) use [the local Git resolver](buzz_server/charter_sources.py), [the coordinator](buzz_server/charter.py) and [the dedicated prompt adapter](buzz_server/charter_deployment.py). [The rollout journal](buzz_server/rollout.py) owns the frozen plan, pilot gate, serial switches and reverse rollback order. A new adapter must recheck approval and identity, reconcile uncertain effects against the actual installation and supply its own evidence for success.
 
 - [`cli.py`](buzz_server/cli.py) handles commands and output. [`config.py`](buzz_server/config.py), [`storage.py`](buzz_server/storage.py), and [`identity.py`](buzz_server/identity.py) own configuration and local state.
