@@ -28,7 +28,7 @@ authority. Keep those agents in place.
 
 ## Check each side without making changes
 
-Use the same CLI release at both ends. On a clean [supported host](testing.md),
+Use the same CLI release at both ends. On a clean [supported host](releases.md#optional-private-prerequisites),
 install the pinned tools and prepare a dedicated account. Use a private
 directory as the operator on that host. Generate a fresh random challenge
 once for this attempt. Keep it on the destination until rollback is complete.
@@ -128,13 +128,13 @@ rollback procedure below.
 
    ```sh
    buzz-server move accept fixture --account buzz-fixture --backup operator --challenge challenge
-   buzz-server inference configure fixture
    ```
 
    Acceptance checks the staged work digest as the target UID and the
    destination binding, challenge, prompt and config
    and invokes dedicated creation with the original expected identity. The
-   unit stays stopped. Verify policy and fresh authorization, and recheck
+   unit stays stopped. Verify the identity and policy before signing in with
+   `buzz-server inference configure fixture`. Verify fresh authorization and recheck
    source exclusion before `buzz-server start fixture`. Follow
    [first reply](quickstart.md#first-reply). Compare a new signed threaded
    reply against the original public key, channel and parent message. Confirm
@@ -147,14 +147,22 @@ Exercise this route on a disposable identity after deliberately cancelling
 provider setup or failing a reply. Keep the original volume offline. Stop
 and delete the destination through the original operator and state directory.
 
+Run `buzz-server stop fixture`. Confirm the intended identity and stopped
+service with `buzz-server status fixture`. Check `buzz-server fleet fixture`
+for **Autostart no**. Only then run `buzz-server delete fixture`. After
+successful deletion, save the release receipt in a fresh private location.
+
 ```sh
-umask 077
-buzz-server stop fixture
-buzz-server delete fixture
-buzz-server --json move release fixture --ticket operator/ticket.json \
-  --challenge challenge > receipt.json
+(
+  umask 077
+  set -C
+  buzz-server --json move release fixture --ticket operator/ticket.json \
+    --challenge challenge > receipt.json
+)
 ```
 
+An error can leave an incomplete receipt. Keep the volume offline and
+retry with a new output name. Only transfer a successful receipt.
 Release requires the original binding and identity, completed deletion,
 removal journal, absent service and staging fragments, and empty cgroup.
 The receipt opens the one-use challenge from the destination check and

@@ -1,7 +1,18 @@
 # Route Pi HTTPS traffic through Iron Proxy
 
 Use a [dedicated Pi agent](pi.md) and a **separately administered proxy
-host**. Pi sends a placeholder in the HTTPS request. Iron terminates TLS,
+host**. Keep the agent stopped until the route is installed. Skip
+`inference configure` and any direct provider sign-in.
+
+| Who | Where to start |
+| --- | --- |
+| Proxy administrator | [Install Iron and set the policy](#1-install-on-the-proxy-host). Keep the real provider credential here. |
+| Agent host administrator | [Restrict egress and install the public CA](#2-prepare-the-agent-host). |
+| Buzz Server operator | [Prepare the stopped agent](#prepare-the-stopped-agent), then [connect and check](#3-connect-and-check). |
+| Operator checking a running agent | [Verify the existing route](#verify-an-existing-route) without reconnecting or changing the worker. |
+| Operator restoring a Pi backup | Use the [recovery procedure](recover.md#rehearse-on-the-destination) for the route and first start. Use only the [placeholder settings](#configure-the-placeholder) below. |
+
+Pi sends a placeholder in the HTTPS request. Iron terminates TLS,
 checks policy, substitutes the real credential and opens its own TLS
 connection to the provider. The proxy operator can see the request and
 response. Treat that host and its audit trail as sensitive.
@@ -16,23 +27,22 @@ From an unprivileged proxy administrator login on Linux amd64, obtain
 [Iron Proxy v0.65.0](https://github.com/paradigmxyz/iron-proxy/releases/tag/v0.65.0)
 and run the CLI **on that host**. With a trusted checkout you can also run
 [`/usr/bin/python3 -IB entry.py`](../entry.py) in place of `buzz-server`.
+Download into an empty private directory.
 
 ```sh
-curl -fLO https://github.com/paradigmxyz/iron-proxy/releases/download/v0.65.0/iron-proxy_0.65.0_linux_amd64.tar.gz
-buzz-server iron install --archive iron-proxy_0.65.0_linux_amd64.tar.gz
+curl --proto '=https' -fLO https://github.com/paradigmxyz/iron-proxy/releases/download/v0.65.0/iron-proxy_0.65.0_linux_amd64.tar.gz
+```
+
+Verify upstream provenance before installing or running the binary.
+
+```sh
+buzz-server iron install --archive iron-proxy_0.65.0_linux_amd64.tar.gz &&
 ~/.iron-proxy/0.65.0/iron-proxy --version
 ```
 
 Installation verifies the exact archive size and SHA-256 before extracting
 the binary to a private, versioned directory. It refuses an occupied path.
-Verify upstream provenance separately. No daemon starts, and CLI or worker
-upgrades leave this installation alone.
-
-For [batch worker upgrades](maintenance.md#protected-agents), check the
-gateway version with its operator before accepting the separate Iron
-compatibility code. Confirm fresh traffic for the baseline, the upgraded
-worker and any restored running worker. Keep egress restrictions in place
-throughout, including on a failed pilot.
+No daemon starts, and CLI or worker upgrades leave this installation alone.
 
 Follow [Iron's configuration guide](https://github.com/paradigmxyz/iron-proxy/blob/v0.65.0/README.md)
 to generate a dedicated CA, keep the private key on the proxy host, and
@@ -109,7 +119,8 @@ Have the proxy administrator start the unprivileged binary with
 
 ## 2. Prepare the agent host
 
-Before first start, have the host administrator enforce outbound restrictions
+If converting an existing agent, first [stop it and check its identity](#prepare-the-stopped-agent).
+Have the host administrator enforce outbound restrictions
 for the dedicated account and all its children. Allow the assigned Iron
 tunnel and the specific Buzz relay for the direct WebSocket connection
 and profile publication. The bridge and Buzz CLI also use relay HTTPS
@@ -122,27 +133,53 @@ Keep controls active across reboot. The CLI records your confirmation with
 `--egress-restricted`. It cannot verify firewall policy.
 
 Distribute **only the public CA** over a trusted channel. Verify it against
-the proxy administrator's fingerprint. Use a single readable, root-owned PEM
-certificate such as `/etc/iron.crt`, with root-owned parent directories, no
+the proxy administrator's fingerprint. Use a single world-readable, root-owned PEM
+certificate under `/etc` such as `/etc/iron.crt`, with root-owned parent directories, no
 symlinks and no group or other write access. Buzz Server pins the file digest
 without modifying the system CA store.
 
-Use [Node 22.21+ on the 22.x line or 24.5+](https://nodejs.org/learn/http/enterprise-network-configuration)
+Install the [Pi host tools](pi.md#host-prerequisites). Iron requires
+[Node 22.21+ on the 22.x line or 24.5+](https://nodejs.org/learn/http/enterprise-network-configuration)
 with [Pi's environment-aware HTTP dispatcher](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/http-dispatcher.ts).
-Create or stop the dedicated Pi agent. Use
-`buzz-server account-plan --account buzz-assistant --id assistant` to locate
-its data directory. In the dedicated login, set `DATA` to that absolute
-path and prepare the private directory for this agent.
+
+### Prepare the stopped agent
+
+From your unprivileged operator login, substitute your agent ID for
+`assistant` and its dedicated account for `buzz-assistant` throughout.
+
+- **New agent.** Follow [dedicated Pi creation](quickstart.md#create-and-configure)
+  through the account and tools check and creation. Leave it stopped.
+- **Existing agent.** Check `buzz-server status assistant` for the expected
+  account, key and Pi harness. Wait for work to finish, run
+  `buzz-server stop assistant` and confirm shutdown before changing files
+  or access. Review and remove earlier provider access separately.
+
+Check for an inactive service and an operator request of `stopped`.
+Copy the absolute `target_data` path for that account and ID.
 
 ```sh
-umask 077
-mkdir -p "${DATA:?}/state/agents/assistant/home/.pi/agent"
-cd "$DATA/state/agents/assistant/home/.pi/agent"
+buzz-server status assistant &&
+buzz-server account-plan --account buzz-assistant --id assistant
+```
+
+### Configure the placeholder
+
+Have the host administrator prepare these files **as the dedicated UID**,
+using existing access. Set `DATA` to the verified `target_data` path.
+Replace the ID in the directory path too. Check the printed directory
+before editing either file.
+
+```sh
+umask 077 &&
+mkdir -p "${DATA:?}/state/agents/assistant/home/.pi/agent" &&
+cd "$DATA/state/agents/assistant/home/.pi/agent" &&
+pwd -P
 ```
 
 Configure a [Pi custom provider](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md)
 in `models.json`. Merge the following examples with any existing settings.
-Keep both files private, replace the model ID and use a **placeholder** only.
+Keep both files private. Use your provider hostname and the same model ID
+in both files. The placeholder must match the proxy's `proxy_value`.
 
 ```json
 {
@@ -163,26 +200,43 @@ Select this model in `settings.json` in the same directory.
 {"defaultProvider": "brokered", "defaultModel": "your-model-id"}
 ```
 
-Use a fresh agent or review and remove earlier provider access separately.
 Never put a provider or vault credential in the agent, CLI state or command
 line. The CLI refuses native inference setup while Iron is required.
 
 ## 3. Connect and check
 
-From the operator login on the agent host, run the following commands.
-The worker upgrade stages the selected release under root ownership.
+Return to the **operator login on the agent host**. Verify egress tests
+passed, the proxy is ready and the public CA matches. Check the key's
+[relay admission](quickstart.md#admit-the-key-and-start) and use a publicly
+trusted relay TLS certificate for direct `wss://`. **Do not start yet.**
+
+Substitute the private HTTP CONNECT listener, bare provider hostname and
+public CA path below. The worker upgrade stages the selected release
+under root ownership. The entire sequence leaves the agent stopped.
 
 ```sh
-buzz-server stop assistant
-buzz-server worker upgrade assistant
+buzz-server stop assistant &&
+buzz-server worker upgrade assistant &&
 buzz-server iron connect assistant --proxy http://10.0.0.7:8080 \
-  --destination api.example.org --ca /etc/iron.crt --egress-restricted
-buzz-server start assistant
-buzz-server iron verify assistant
+  --destination api.example.org --ca /etc/iron.crt --egress-restricted &&
+buzz-server status assistant
 ```
 
-The `http://` address identifies the private HTTP CONNECT listener. The
-provider URL uses HTTPS. On **every launch**, including systemd retries,
+**If any step fails, do not start.** A failed stop leaves shutdown
+unconfirmed. A failed connection can leave the previous settings in
+place. Keep egress blocked and [resolve the failure](#interruptions-and-changes).
+
+### Start and verify traffic
+
+Proceed only after the whole sequence succeeds and status shows the
+expected account and key, **Iron required**, an inactive service and
+`stopped`. Run `buzz-server start assistant`, then
+`buzz-server iron verify assistant`. Look for **Iron required, worker
+running**. A successful inspection alone does not mean the worker is ready.
+If startup or verification fails, run `buzz-server stop assistant` to
+disable retries and autostart. Confirm shutdown before troubleshooting.
+
+On **every launch**, including systemd retries,
 the worker checks the pinned CA, Pi and pi-acp package versions and Node,
 requires a 403 for CONNECT to
 `buzz-server-deny.invalid`, then verifies a TLS handshake for the configured
@@ -191,8 +245,7 @@ A failed check prevents launch. The worker supplies `HTTPS_PROXY`,
 `HTTP_PROXY`, `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS` and
 [`SSL_CERT_FILE`](https://github.com/rustls/rustls-native-certs#platform-support)
 to the child process tree without inheriting proxy bypass settings. The last
-setting can replace the native CA bundle for tools that read it. Use a relay
-with a publicly trusted TLS certificate for the direct `wss://` connection.
+setting can replace the native CA bundle for tools that read it.
 
 | Evidence in status and fleet | Meaning |
 | --- | --- |
@@ -200,7 +253,14 @@ with a publicly trusted TLS certificate for the direct `wss://` connection.
 | Running | The protected worker reached local readiness after its checks. Proxy availability can change later. |
 | Verified | The operator matched a real request to a credential substitution in Iron's audit record for this worker invocation and configuration revision. |
 
-For verification, explicitly [request a fresh Buzz reply](quickstart.md#first-reply)
+### Verify an existing route
+
+For an already running agent, inspect `buzz-server iron verify assistant`.
+Confirm the expected route and running worker. Keep egress restrictions
+in place. If the route or worker is wrong, stop and investigate before
+sending a request.
+
+[Request a fresh Buzz reply](quickstart.md#first-reply)
 in an approved environment. Have the proxy administrator confirm the expected
 workload, destination, method, path, credential substitution and response
 for that request. Run the exact `iron verify assistant --confirm ...` command
@@ -208,13 +268,24 @@ printed for that invocation. A restart makes the previous observation
 historical. Inspection itself reads no private traffic and calls no model.
 Evidence of a brokered request cannot establish coverage for other traffic.
 
-To rotate the CA or change the route, stop the agent and repeat `iron connect`.
-If interrupted, use `buzz-server iron connect assistant --resume` to finish
-the selected unit change. The agent stays stopped. There is no direct-mode
-switch or rollback to an incompatible worker. During outages, keep network
-restrictions active, restore Iron, and recheck before resuming. Stopping or
-deleting the worker leaves proxy access and private data in place. Revoke
-access separately on the proxy and network.
+### Interruptions and changes
+
+Keep network restrictions active throughout. There is no direct-mode
+switch or rollback to an incompatible worker.
+
+- **Interrupted connection.** If the CLI reports a pending change, use
+  `buzz-server iron connect assistant --resume` to finish that selection.
+  Otherwise fix the reported problem and retry the failed step. Check the
+  stopped unit with `buzz-server status assistant` before starting.
+- **Outage or rotation.** Stop the agent and restore Iron. To change the
+  route or CA, verify the new settings and repeat `iron connect` while
+  stopped. [Recheck traffic](#start-and-verify-traffic) after startup.
+- **[Batch worker upgrades](maintenance.md#protected-agents).** Check the
+  gateway version with its operator before accepting the separate Iron
+  compatibility code. Confirm fresh traffic for the baseline, upgraded
+  worker and any restored running worker, including after a failed pilot.
+- **Retirement.** Stopping or deleting the worker leaves proxy access and
+  private data in place. Revoke access separately on the proxy and network.
 
 ## Limits and SSH
 
@@ -236,15 +307,4 @@ Buzz Server manages no tailnet rules, SSH authorizer or elevation.
 
 ## Disposable verification
 
-The [Iron trial](../scripts/acceptance_iron.py) uses the staged Pi packages,
-Node and Buzz tools from the [verification workflow](../.github/workflows/verify.yml),
-the pinned Iron archive and a disposable CA. Run only in a loopback-only
-namespace as an unprivileged user with time and resource limits. The trial
-allows Iron to reach loopback **only inside this fixture**. The synthetic
-relay uses plain HTTP and WebSocket on `127.0.0.1`. The HTTPS provider uses
-`localhost` and receives the credential only through Iron. The trial checks a
-denied destination, plain HTTP without credential substitution, a signed Pi
-reply through an HTTPS model that requires the injected disposable value,
-a refused startup check when Iron stops and absence of direct Pi fallback
-on proxy failure. It cannot qualify production relay TLS, a real firewall,
-a vault or a hosted provider.
+Contributors can [run the loopback Iron trial](integration-tests.md#iron-proxy).

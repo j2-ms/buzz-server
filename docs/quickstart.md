@@ -1,9 +1,22 @@
 # Set up an agent
 
-Start with the [installation instructions](../README.md#run-an-agent-from-your-operator-login).
-Run every `buzz-server` command from your unprivileged operator login. See
-[launcher and PATH recovery](releases.md#find-the-launcher) if the shell can't
-find the command.
+Create an agent called `assistant` and check its first reply in a test
+channel. Already created the agent? Continue
+with [Pi](#configure-pi), [Goose](#configure-goose) or [Iron](iron.md).
+
+| Where | What to do |
+| --- | --- |
+| Linux host | [Install Buzz Server](releases.md#first-install) and run `buzz-server` as your unprivileged operator. If your shell can't find it, [check the launcher](releases.md#find-the-launcher). |
+| Your Buzz device | Use your existing Buzz identity for `buzz` commands or the Desktop steps. Keep your private key (`nsec`) here. |
+| Relay | Choose a community and a test channel where you can add an agent. Check admission with the relay administrator. |
+
+[Choose an account](#choose-an-account) → [Create and configure](#create-and-configure) →
+[Admit the key](#admit-the-key-and-start) → [Check the reply](#first-reply)
+
+Already running? [Diagnose a missing reply](#if-no-reply-appears),
+[renew access](#renew-provider-access) or [manage the service](#operate-and-recover).
+
+## Choose an account
 
 - **Same account.** The worker and Goose run as your login UID under a
   `systemd --user` unit, with access to your login's files and other resources.
@@ -15,71 +28,73 @@ find the command.
   Guided creation defaults to [Pi](pi.md). You can select the bundled Goose
   harness instead. Existing agents keep their original harness.
 
-Before creating an agent, confirm that your relay accepts a new public key
-without owner attestation (NIP-OA). Ask the relay operator if you don't know the
-admission policy. An open relay can accept the key directly. On a managed relay,
-ask the operator whether they can explicitly admit the generated key under the
-existing policy. Read the [relay access implications](enrollment.md#before-signing)
-before signing either grant. The worker uses a profile-only grant just for
-the public profile. With full ownership it also supplies the grant to the
-Buzz bridge. Profile publication and other requests may still require
-separate admission. Do not change relay policy just to run the quickstart.
-Use `wss://` or, for literal loopback addresses only, `ws://`.
+Have two things ready for guided setup.
 
-On a machine where you already use Buzz as the intended operator, run
-`buzz users get` with that identity against the same relay. Copy `pubkey` from
-your profile, or obtain the public key from your Buzz client. The guided prompt
-accepts 64 lowercase hex characters or a valid `npub`. Keep your private key
-(`nsec`) on your client.
+1. **Relay URL.** Use `wss://` or, for literal loopback addresses only,
+   `ws://`. The relay must admit a new key without mandatory owner
+   attestation (NIP-OA). A managed relay may need an administrator to admit
+   the generated key. Keep the existing relay policy in place.
+2. **Your public key.** Copy it from your Buzz profile or run
+   `buzz users get` on your Buzz device against that relay and copy
+   `pubkey`. Use 64 lowercase hex characters or a valid `npub`.
+   Buzz Server generates a separate key for the agent.
 
 ## Create and configure
 
-Run the preflight for your route, then create a stopped agent. The same-account
-preflight checks the user manager and local runtime tools. The dedicated
-preflight checks the account layout and system manager without sudo. Both are
-local checks. Provider access and relay admission are checked separately.
+Choose **one** route below. Run its `doctor` command first. If it reports a
+problem, fix it and repeat the check before creating the agent. These local
+checks need no sudo. Provider access and relay admission come later.
 
 **Same account**
 
+Run `buzz-server doctor` to check your user manager and local tools.
+
 ```sh
-buzz-server doctor
 buzz-server create assistant
 ```
 
 **Dedicated account with Pi**
 
 Have the host administrator [install Pi, pi-acp and Node.js](pi.md#host-prerequisites)
-first. The extra doctor flag checks these host tools. Pi can run shell
-commands and change files with the account's permissions without asking.
+first. Run `buzz-server doctor --account buzz-assistant --harness pi` to
+check the account, system manager and host tools. Pi can run shell commands
+and change files with the account's permissions without asking.
 
 ```sh
-buzz-server doctor --account buzz-assistant --harness pi
 buzz-server create assistant --account buzz-assistant
 ```
 
 **Dedicated account with Goose**
 
 Use this route if you want the pinned Goose harness that comes with the
-worker. It needs no Pi installation.
+worker. It needs no Pi installation. Run
+`buzz-server doctor --account buzz-assistant` to check the account and
+system manager.
 
 ```sh
-buzz-server doctor --account buzz-assistant
 buzz-server create assistant --account buzz-assistant --harness goose
 ```
 
-The guided prompts ask for the name, optional profile details, operator public
-key, relay and a single-line system prompt. Guided creation selects tool and
-state paths for the chosen route. Empty optional answers use the shown defaults.
+**What to expect.** The guided prompts ask for the name, optional profile
+details, operator public key, relay and a single-line system prompt.
+Guided creation selects tool and state paths for the chosen route.
+Empty optional answers use the shown defaults.
 Ctrl+C, Ctrl+D or declining confirmation discards the choices.
 On the dedicated route, authorize fixed system tools through ordinary operator
 sudo when requested. The dedicated agent receives neither the management CLI
 nor a sudo grant. To supply an explicit Goose path for the same-account route
 or automate creation, see the [configuration-file method](#configuration-file-method).
 
-The operator public key selects a sender policy. To show **Managed by**
-in Buzz, optionally [sign an ownership grant](enrollment.md) before first
-start. Full ownership also authorizes the agent to direct your Buzz coding
-agents. Choose profile-only if you just want the signed profile.
+Creation leaves the agent **stopped**. Guided setup uses the
+[`owner-only` sender policy](#sender-policy). To show **Managed by** in
+Buzz, you can sign an optional ownership grant. Review the
+[access implications](enrollment.md#before-signing) first. A profile-only
+grant covers the public profile. Full ownership also gives the Buzz bridge
+the grant and authorizes the agent to direct your Buzz coding agents.
+Relay admission may still be required.
+
+Keep setup private. Enter credentials only in the chosen provider's
+sign-in flow. For a custom service see [OpenAI-compatible endpoints](#custom-openai-compatible-endpoint).
 
 ### Configure Pi
 
@@ -115,6 +130,7 @@ so use it only for an account and workspace whose permissions you authorize.
 Modes that ask at runtime can block unattended responses. A cancelled wizard
 may exit successfully. If you cancelled, rerun
 `buzz-server inference configure assistant` and finish setup before starting.
+Once ready, [admit the key and start](#admit-the-key-and-start).
 
 ### Custom OpenAI-compatible endpoint
 
@@ -131,11 +147,11 @@ Search for `OpenAI` and select **OpenAI** (described as “OpenAI models, includ
 OpenAI compatible ones”). The **Custom Providers** menu is not available on a
 fresh Goose profile.
 
-Enter the endpoint's API key when prompted for `OPENAI_API_KEY`; skip it only if
+Enter the endpoint's API key when prompted for `OPENAI_API_KEY`. Skip it only if
 your endpoint does not require authentication. Answer **Yes** to advanced
 settings. Set `OPENAI_BASE_URL` to the full API base URL (for example,
 `https://models.example.com/v1`, without `/chat/completions`). Accept the
-`OPENAI_HOST` default and leave `OPENAI_BASE_PATH` blank; the explicit base URL
+`OPENAI_HOST` default and leave `OPENAI_BASE_PATH` blank. The explicit base URL
 takes precedence. Leave organization and project blank unless your provider
 requires them. Choose **No** when asked to set `OPENAI_CUSTOM_HEADERS` unless
 your provider needs them. Accept the `OPENAI_TIMEOUT` default, then select
@@ -143,26 +159,25 @@ your model and finish the wizard.
 
 ## Admit the key and start
 
-Get the agent's hex public key from `data.identity` on either route:
+**On the Linux host**, find the agent's public key in `data.identity`.
 
 ```sh
 buzz-server --json show assistant
 ```
 
-On either route, `buzz-server show assistant` also prints the key as
-`Buzz identity:`. Replace the placeholder below with its 64-character hex
-value. Set it in each shell that runs the examples, or substitute the actual
-public key for `"$AGENT_PUBKEY"` in each command.
+You can also run `buzz-server show assistant` and look for `Buzz identity`.
+Use the **agent's** 64-character hex key here. Replace the placeholder
+before pasting this line into each shell that needs the key.
 
 ```sh
 AGENT_PUBKEY='paste-the-agent-hex-public-key-here'
 ```
 
-On a membership-gated relay, give the administrator this public key and the
-community name before the first start. Ask them to admit it as a regular relay
-member under the existing policy. For example, on a compatible self-hosted
-Buzz relay, the relay administrator can run this in its administrative
-environment for the intended community:
+**Only for a membership-gated relay**, give the administrator this public
+key and the community name before the first start. Ask them to admit it
+as a regular member under the existing policy. On a compatible self-hosted
+Buzz relay, the **relay administrator** can run this command in the
+administrative environment for the intended community.
 
 ```sh
 buzz-admin add-member --pubkey "$AGENT_PUBKEY" --role member
@@ -173,7 +188,12 @@ and some other administrator add paths may auto-join channels. Signing
 either ownership grant does not join channels or register a relay member.
 Both can allow virtual membership on NIP-AA relays.
 
-Start from the Linux operator login. You can do this before choosing a channel:
+**Using Iron?** Return to [connect and check](iron.md#3-connect-and-check)
+before starting. For a Pi recovery, use [the recovery trial](recover.md#start-once-and-prove-it).
+
+**For a new agent with direct access**, return to the Linux host.
+Start the configured agent only after admission. This enables
+autostart in its service manager and attempts to publish the public profile.
 
 ```sh
 buzz-server start assistant
@@ -185,8 +205,8 @@ Relay admission and channel membership let the agent participate. Confirm a
 reply in your thread before relying on it. If startup reports a failure, follow
 its next step and reuse the same key when you retry.
 
-Before adding the agent to a channel, verify its profile against the same
-relay from the operator's Buzz identity:
+**On your Buzz device**, verify the profile against the same relay before
+adding the agent to a channel.
 
 ```sh
 buzz users get --pubkey "$AGENT_PUBKEY"
@@ -199,50 +219,61 @@ in the mention picker.
 
 ## First reply
 
-For the CLI examples, run `buzz channels list` against the same community and
-copy the `channel_id` UUID for your test channel. Set it in the shell with
-`AGENT_PUBKEY`, or substitute the UUID for `"$CHANNEL_ID"` in each command.
+For the CLI examples, [set `AGENT_PUBKEY`](#admit-the-key-and-start) on
+your Buzz device. Run `buzz channels list` against the same community
+and copy the `channel_id` UUID for your test channel. Replace the
+placeholder below in that same shell.
 
 ```sh
 CHANNEL_ID='paste-the-test-channel-uuid-here'
 ```
 
-1. In Buzz Desktop 0.5.30, select the same community and open your test channel.
-   Open **Channel members**, then search for the existing agent under **Add
-   people and agents** using the display name from the verified profile. It
-   can appear as a regular member. Select **Add** on that result and confirm
-   it appears in the channel members. Use `buzz channels members --channel
-   "$CHANNEL_ID"` to verify the added key against `AGENT_PUBKEY`.
-2. If the agent does not appear, confirm the community, your permission to add
-   members, the exact key's relay admission, and the startup status. Repeat
-   the profile lookup above. Use the CLI alternative if the exact profile is
-   visible but Desktop cannot find it, or if several results have the same
-   name. Use the existing public key for channel membership and keep the
-   private key on the server.
+### Add the agent once
 
-   From the channel owner or administrator identity, with the channel UUID
-   and the agent's public key:
+In Buzz Desktop 0.5.30, open the community and test channel. Go to
+**Channel members → Add people and agents** and search for the verified
+display name. The agent can appear as a regular member. Choose **Add**
+only when you can identify the right agent.
 
-   ```sh
-   buzz channels add-member --channel "$CHANNEL_ID" --pubkey "$AGENT_PUBKEY" --role bot
-   buzz channels members --channel "$CHANNEL_ID"
-   ```
+If the agent is missing, check the community, your permission to add
+members, relay admission and startup status. Repeat the profile lookup.
+If several names match or Desktop cannot find the verified profile, the
+channel owner or administrator can **instead** add the exact public key.
 
-3. From the Buzz identity you gave `create`, mention the agent in the test
-   channel and ask it to post a short reply in the same thread. Check that the
-   reply comes from the agent you added and is attached to your message. To
-   send and check with the Buzz CLI:
+```sh
+buzz channels add-member --channel "$CHANNEL_ID" --pubkey "$AGENT_PUBKEY" --role bot
+```
 
-   ```sh
-   buzz messages send --channel "$CHANNEL_ID" --mention "$AGENT_PUBKEY" \
-     --content 'Please send "Hello from Buzz Server" as a reply in this thread.'
-   buzz messages thread --channel "$CHANNEL_ID" --event EVENT_ID
-   ```
+Before sending a message, check that the channel contains the key in
+`AGENT_PUBKEY`. Skip adding the agent again on future tests.
 
-   Use the event ID returned by `send`. If you only see your message, refresh the
-   thread or repeat the thread query every 10–15 seconds for up to a minute
-   before following [If no reply appears](#if-no-reply-appears). Allow longer
-   if your model is known to be slow.
+```sh
+buzz channels members --channel "$CHANNEL_ID"
+```
+
+### Send one mention and check the thread
+
+Use the Buzz identity you gave `create`. Mention the agent in the test
+channel and ask it to reply in the same thread. This can make a model
+request. You can do this in Buzz or send the following with the Buzz CLI.
+
+```sh
+buzz messages send --channel "$CHANNEL_ID" --mention "$AGENT_PUBKEY" \
+  --content 'Please send "Hello from Buzz Server" as a reply in this thread.'
+```
+
+Open the original thread. In the CLI, replace `EVENT_ID` with the event
+ID returned by `send`.
+
+```sh
+buzz messages thread --channel "$CHANNEL_ID" --event EVENT_ID
+```
+
+**Success means the agent key you added replied to your message in that
+thread.** If you only see your message, refresh the thread or repeat the
+thread query every 10–15 seconds for up to a minute. Allow longer for a
+slow model. Once you have a reply, [check the fleet](fleet.md) or
+[set a reminder to renew access](renew.md).
 
 ### If no reply appears
 
@@ -315,7 +346,7 @@ mention.
 ### Sender policy
 
 Guided creation uses and displays `owner-only`. Scripted creation can add this
-optional object to the [configuration JSON](#configuration-file-method):
+optional object to the [configuration JSON](#configuration-file-method).
 
 ```json
 {"sender_policy": {"mode": "owner-only", "allowlist": []}}
@@ -362,13 +393,12 @@ setting.
   use the system manager. For logout and reboot verification see
   [issue #4](https://github.com/j2-ms/buzz-server/issues/4).
   A new dedicated service waits for profile publication and a locally running
-  worker. The CLI observes
-  startup for up to ten seconds while systemd can continue trying in the
-  background. Systemd allows four starts in five minutes, including restarts
+  worker. The CLI observes startup for up to ten seconds. Systemd can keep
+  trying in the background. It allows four starts in five minutes, including restarts
   after runtime crashes, and stops sooner on a classified refusal. Use
-  `buzz-server status assistant` to see
-  the latest stage, `buzz-server stop assistant` to cancel, or `buzz-server
-  start assistant` after correcting a failure.
+  `buzz-server status assistant` to see the latest stage,
+  `buzz-server stop assistant` to cancel, or `buzz-server start assistant`
+  after correcting a failure.
 - `buzz-server delete assistant` verifies stop and removes the managed unit and
   agent definition. For a same-account agent, it retains the key, prompt,
   Goose credentials and work in the operator's agent state directory (by
@@ -384,19 +414,39 @@ setting.
   uninstall requires verified deletion of each dedicated agent. Retry
   incomplete create or delete operations first. Same-account `start` refreshes
   its user unit after a CLI reinstall.
-- Loaded unit overrides are not supported. A conflict blocks management commands, including `stop`, `status`, and `show`, and can make `list` fail even when other agents are unaffected. Shared overrides in `service.d/` or `buzz-server-.service.d/` on the applicable manager's search path can affect every managed agent. Inspect the conflicts with `systemctl --system cat UNIT` using the exact `unit` in JSON status; use `systemctl --user cat buzz-server-<id>.service` for same-account units. Ask the administrator responsible for the override to remove the conflict, reload that manager, and retry `stop` before deleting anything. A failed stop is not proof the agent is down.
+
+### If a unit override blocks management
+
+Loaded unit overrides can block `stop`, `status`, `show` and even `list`.
+Shared overrides in `service.d/` or `buzz-server-.service.d/` on the
+manager's search path can affect every managed agent. For a dedicated
+agent, use `buzz-server --json account-plan --account buzz-assistant --id assistant`
+with the original account, agent ID and state directory. Inspect
+`systemctl --system cat UNIT` using the plan's exact `unit` even if status
+is blocked. For same-account units use
+`systemctl --user cat buzz-server-assistant.service` for `assistant`.
+Ask the administrator responsible for the override to remove the conflict
+and reload that manager. Retry `stop` before deleting anything. If a
+stop failed, assume the agent could still be running.
 
 ### Renew provider access
 
-For an [Iron-protected agent](iron.md), renew access at the proxy and
+For an [Iron-protected agent](iron.md#verify-an-existing-route), renew access at the proxy and
 verify a new brokered request. Native login is blocked.
 
-For direct provider access, stop the agent from the operator login and
-verify that systemd reports it stopped. Use the same agent ID throughout.
+For several direct sign-ins, use the [private renewal queue](renew.md).
+For a single direct sign-in, check that the agent has finished its work.
+Note whether it was running, then stop it from your operator login.
 
 ```sh
 buzz-server stop assistant
 buzz-server status assistant
+```
+
+Continue only after systemd reports the service stopped. Open setup for
+the same agent in a private terminal.
+
+```sh
 buzz-server inference configure assistant
 ```
 
@@ -409,7 +459,8 @@ from your own login out of the agent's setup. If you cancel or encounter an
 error, keep the agent stopped and retry. A clean exit alone gives no evidence
 that the provider accepts the new authorization.
 
-After completing provider setup, run `buzz-server start assistant` and
+Leave a deliberately stopped agent stopped. When you are ready to restore
+service, run `buzz-server start assistant` and
 [read back a new reply](#first-reply) from the original Buzz public key. The
 existing identity, profile, channel memberships and working files carry over.
 
@@ -432,52 +483,30 @@ where `current.json` uses the schema above. This leaves the agent stopped so
 you can set up Goose before starting it. Old credential files are not read,
 imported, or removed.
 
-To change Goose setup for an existing agent, explicitly run
-`buzz-server stop assistant`, then `buzz-server inference configure assistant`.
-The wizard requires stopped intent and supervisor proof of no worker, including
-an empty service cgroup. It preserves the Buzz identity and leaves the agent
-stopped; use `buzz-server start assistant` when ready.
+To change Goose settings, follow [Renew provider access](#renew-provider-access).
+Setup requires a stopped service and an empty service cgroup. Use your
+operator login and a private terminal with no redirects, recording or
+`--json`. The wizard opens the same private home and working directory
+as the agent. It receives no Buzz identity key or provider overrides from
+your shell. The running bridge receives the Buzz key.
 
-Run the wizard from the operator login for a dedicated agent, or under the service account for the same-account alternative. stdin, stdout and
-stderr must all be terminals; `--json` is refused before any Goose command.
-Goose runs exactly `configure`, with the same private HOME, XDG config/data paths
-and working directory used for that agent's ACP launch. Same-account setup may
-inherit TERM and COLORTERM; dedicated setup starts with the fixed clean target
-environment. Provider, credential, author, loader and locale overrides from
-the caller are excluded. The wizard receives no Buzz identity key. Runtime
-receives its Buzz key for ACP, while the profile helper remains scrubbed of
-provider credentials and Goose settings. No model flag or GOOSE_PROVIDER /
-GOOSE_MODEL override is supplied in runtime.
+**Credentials remain on disk after deletion.** With `GOOSE_DISABLE_KEYRING=1`
+for setup and runtime, Goose 1.60.2 uses its native mode-0600 secret file.
+Settings live under `agents/<id>/home` and working files under
+`agents/<id>/work`. These directories are private to the Linux account.
+Goose and its tools retain that account's permissions.
 
-`GOOSE_DISABLE_KEYRING=1` is pinned for setup and runtime. Goose 1.60.2
-uses its native mode-0600 secret file in this mode; credentials remain **at rest**
-in per-agent private state rather than a desktop keyring. Setup uses child umask
-077 and private mode-0700 directories under `agents/<id>/home`; working files use
-`agents/<id>/work`. This isolates agent state; it is not a sandbox. Goose and its
-tools retain the service account's permissions. Deletion retains this private
-state, including Goose credentials.
+Status reports provider `goose-managed` and model `null` because Goose
+owns both choices. Buzz Server leaves Goose settings private and keeps
+wizard output out of lifecycle logs. Setup can exit successfully after
+cancellation or leave partial changes behind. Check provider access and
+[a fresh reply](#first-reply) separately.
 
-Buzz Server treats Goose settings as opaque: it does not read YAML, report
-settings or secrets, or record wizard output in lifecycle logs. Status
-reports provider `goose-managed` and model `null`; Goose owns provider and model.
-The terminal is connected directly to upstream Goose, so avoid recording or
-sharing its session. Use Goose's normal cancellation controls. Nonzero exits
-and interrupts return a static error and do not rewrite the Buzz definition or
-reset settings. Goose itself may have written partial changes before exiting.
-A zero exit reports only that setup exited; it does not prove configuration was
-completed, credentials work, or a Buzz reply is possible. Creation and local
-start checks do not establish provider readiness either.
-
-The wizard holds the existing state-wide mutation lock and, for an installed
-CLI, the shared installation lock throughout setup and child cleanup. Other
-management commands using that state wait; release mutation waits or reports
-busy. On Ctrl+C or SIGTERM, Buzz Server terminates and reaps the wizard before
-releasing locks, ignoring repeated interrupts during cleanup (five seconds
-before killing an unresponsive child). Do not forcibly kill the managing CLI:
-SIGKILL or a host failure cannot run cleanup, and an orphan wizard must be
-resolved before further management. No account changes are performed.
-`runtime_started` for a new dedicated worker reflects its local systemd
-readiness signal after profile publication and a successful local process
-check. Test the reply separately in Buzz. Existing v0.2 dedicated units keep
-their original retry policy and report local readiness as unobserved. No reboot
-or live dedicated-account verification is claimed by the offline suite.
+Other management commands and updates may wait while the wizard runs
+and cleans up. Use Goose's normal cancellation controls and wait for
+the CLI to return. After a forced kill or host failure, resolve any
+remaining wizard process before managing the agent again. Existing v0.2
+dedicated units keep their original retry policy and report local
+readiness as unobserved. See [Goose setup checks](testing.md#goose-focused-offline-checks)
+and [first-reply test coverage](testing.md#what-the-tests-prove) for the
+limits of offline verification.

@@ -1,4 +1,11 @@
-# Release installation and updates
+# Install, update or remove Buzz Server
+
+| I need to… | Start here |
+| --- | --- |
+| Install on a new host | [First install](#first-install) · [Find the launcher](#find-the-launcher) · [Check my tools](#runtime-preflight) |
+| Upgrade an existing host | [Before upgrading](#before-upgrading) · [Update the CLI](#update-the-cli) · [Control offers](#control-update-offers) |
+| Review access and downloads | [Installer trust](#verify-the-download) · [Private tools and checksums](#optional-private-prerequisites) · [Custom paths](#custom-paths-and-automation) |
+| Retire or replace an installation | [Uninstall and retained data](#uninstall-the-cli) · [Move from a source installation](#move-from-a-source-installation) |
 
 Install from an unprivileged Linux login with `/usr/bin/python3` 3.12+.
 The README bootstrap command also uses Bash and curl, and its HTTPS downloads
@@ -43,13 +50,31 @@ the previous selection.
 
 ## First install
 
-Use the [public-release instructions in README](../README.md#run-an-agent-from-your-operator-login).
+1. [Choose an account and run the installer](../README.md#run-an-agent-from-your-operator-login)
+   as your operator. It downloads the latest stable release. To inspect
+   the installer before running it, use the manual steps below.
+2. Check `buzz-server --version`. If that fails, [find the launcher](#find-the-launcher).
+   If runtime tools are missing, [complete the optional install](#optional-private-prerequisites).
+3. [Check the account](#runtime-preflight) and [set up the agent](quickstart.md).
+   No agent starts during installation.
+
+### Verify the download
+
+For manual review, save `install-buzz-server.py` from the
+[stable release](https://github.com/j2-ms/buzz-server/releases/latest)
+in a private directory. Compare its size and `sha256sum` with the asset
+details. After verifying the file, run `/usr/bin/python3 -I install-buzz-server.py`
+from that directory.
+
+The README command waits for curl to finish before running the bootstrap.
+It trusts GitHub and the release publisher. If you need a separate source
+review, compare the installer with `scripts/bootstrap.py` at the release tag.
+
 Both bootstrap and updater pin `repos/j2-ms/buzz-server`. Neither supports an
 endpoint or repository override.
 The first-install asset is **install-buzz-server.py**, published from the standalone,
 versioned `scripts/bootstrap.py`. It imports no Buzz Server code before verifying
-the downloaded zipapp. Obtain that reviewed bootstrap from the exact release;
-its initial acquisition is a separate trust step.
+the downloaded zipapp. Review the bootstrap itself before trusting it.
 
 Bootstrap and updater use the same anonymous standard-library transport. No `gh`,
 login, credential files, netrc or inherited authentication is used. Metadata starts
@@ -79,9 +104,9 @@ The bootstrap requires a stable numeric `vX.Y.Z`, `draft=false`,
 `prerelease=false`, exactly one `buzz-server.pyz`, and GitHub's `sha256:` asset
 digest. It verifies exact size, hash, ZIP structure and matching embedded version
 before the first execution. No prerelease or draft is used as the stable channel.
-The bootstrap itself is trusted through the exact repository and release used
-to fetch it, **not** an independent publisher signature. Publish it only with the
-same review and access controls as the app.
+GitHub’s digest checks integrity. It provides no independent publisher signature.
+
+### Custom paths and automation
 
 Supply `--prefix`, `--state-dir` and `--unit-dir` to the bootstrap for custom
 locations. Only nonsecret directory paths belong in these arguments. Defaults
@@ -223,12 +248,20 @@ Continue with [agent setup](quickstart.md#create-and-configure).
 
 ## Upgrade and remove
 
+### Update the CLI
+
+Read [Before upgrading](#before-upgrading) first. For a source installation,
+use [the conversion procedure](#move-from-a-source-installation). To check
+for and apply the latest stable release now, run this as the same operator.
+
 ```sh
-buzz-server update                 # explicit anonymous, verified stable upgrade
-buzz-server update --auto on       # enable interactive offers; no immediate check
-buzz-server update --auto off      # disable interactive offers
-buzz-server uninstall
+buzz-server update
 ```
+
+Check `buzz-server --version` afterwards. Updating the CLI leaves private
+runtime tools and running services in place. For dedicated workers, follow
+[the single-agent procedure](service-accounts.md#maintain-an-existing-agent)
+or [preview and pilot a batch](maintenance.md).
 
 `--json` before the subcommand preserves the v1 stdout/stderr contract.
 Bare `buzz-server`, `-v`, `--version`, `version` and command help stay offline so
@@ -243,7 +276,15 @@ Offers stay quiet until a newer release is available, then show download and
 activation progress after consent.
 An already verified local artifact can also run `install --prefix SAME_PREFIX`.
 An active installation cannot downgrade.
-`buzz-server update` updates the management CLI, not privately installed runtime tools.
+
+### Control update offers
+
+| To… | Run |
+| --- | --- |
+| Stop interactive offers | `buzz-server update --auto off` |
+| Allow offers when due | `buzz-server update --auto on` |
+
+Changing this preference leaves the installed version alone.
 
 On a fresh first install, interactive update offers are enabled. Existing installs
 retain their stored on/off preference unchanged; `update --auto on/off` now controls
@@ -271,6 +312,8 @@ Workers, `doctor --account`, `account-plan`, explicit maintenance commands,
 root, source invocations and invalid
 installation bindings also skip offers.
 
+### What happens during activation
+
 Accepted activation executes the verified immutable new zipapp with the original
 arguments once. It does not restart workers. Exec failure reports a command error
 without dispatching the old CLI; the verified active pointer remains committed,
@@ -289,17 +332,30 @@ Metadata requests, consent reads and downloads hold no lifecycle lock; activatio
 revalidates the binding, version, preference and exact downloaded artifact under
 a short write lock.
 
-Dedicated workers and tools are staged separately. To review a group of
-workers, run `buzz-server maintain preview` and follow the
-[pilot and rollback procedure](maintenance.md). For an unversioned worker,
-use the [single-agent procedure](service-accounts.md#maintain-an-existing-agent).
+### Uninstall the CLI
 
-Uninstall checks dedicated bindings under the exclusive
-installation and state locks and refuses any attached, incomplete, corrupt or
-unverifiably removed binding before touching user units or the installation.
-Finish/retry dedicated deletion first; only verified deleted bindings allow
-uninstall, while retaining target private state and operator removal proofs.
-See the [account guide](service-accounts.md).
+**Plan for downtime.** This stops and removes managed same-account services.
+Keep a verified installer and backups if you intend to restore them. To
+pause one agent, [stop it or put it on hold](fleet.md#block-restarts-for-one-agent)
+instead. Check these prerequisites before uninstalling.
+
+1. [Retire legacy Remote management](desktop.md) if you used it. A remaining
+   management unit blocks uninstall.
+2. If you scheduled [monitoring](monitor.md), arrange replacement coverage
+   first. Run `buzz-server monitor disable` to remove its timer and service.
+   Private settings remain.
+3. [Retire dedicated agents](service-accounts.md#retire-a-dedicated-agent)
+   only when you intend to remove them from management. Uninstall checks
+   the bindings under the installation and state locks before touching
+   user units or payloads. Attached, incomplete, corrupt or unverifiably
+   removed bindings block uninstall. Finish any interrupted deletion.
+   The original binding, removal proof and private agent files remain.
+
+When you are ready to remove this installation, run the following as its operator.
+
+```sh
+buzz-server uninstall
+```
 
 For same-account agents, uninstall preflights every managed user unit in the bound state/unit directories,
 then verifies stop, disable and empty cgroups before removing managed units and
@@ -312,9 +368,12 @@ reinstall preserves that off preference; only a fresh prefix defaults to on. For
 files in the prefix block installation/removal rather than being deleted.
 Reinstall to the same prefix and directories, then `start ID` to restore a unit
 with its original identity. After a completed uninstall you can use an older,
-verified artifact to roll back, with downtime while the agents are stopped.
+verified artifact to roll back only if it can read the retained state.
+Check [version compatibility](#moving-from-v0110-to-v0120) first.
 Keep a known-good artifact for recovery. Deleted agent definitions cannot be
 recreated this way.
+
+### Move from a source installation
 
 For legacy/source installations, stop agents with the existing CLI first, install
 the release into a new empty prefix using the same state/unit directories, and
@@ -325,47 +384,4 @@ over a release prefix.
 
 ## Maintainer build and publishing gate
 
-Do not publish the retired v0.10.0 Desktop candidate. Complete the
-[migration and operator trials](testing.md#retirement-and-operator-trials)
-before a CLI release. Confirm GitHub **Latest** points to the stable CLI
-release. Preserve historical assets.
-
-```sh
-/usr/bin/python3 -B -m unittest discover -s tests -v
-version=0.1.0  # Set to the numeric version of the release being built.
-stage=$(mktemp -d)
-/usr/bin/python3 -B scripts/build_release.py --version "$version" --output "$stage/buzz-server.pyz"
-```
-
-In the same shell, stage the first-install asset separately (never from a
-downloaded runtime) and require every entry point to report the release version:
-
-```sh
-cp scripts/bootstrap.py "$stage/install-buzz-server.py"
-test "$(/usr/bin/python3 -B entry.py --version)" = "$version"
-test "$(/usr/bin/python3 -I "$stage/buzz-server.pyz" --version)" = "$version"
-test "$(/usr/bin/python3 -I "$stage/install-buzz-server.py" --version)" = "$version"
-```
-
-Before tagging, stop on any mismatch and align the source CLI and bootstrap
-versions with the release version. The offline bootstrap tests build a local
-candidate file, supply synthetic GitHub responses
-through injected synthetic transport, and execute that verified local file into a disposable prefix.
-They exercise state binding and retry without GitHub publication or systemd.
-Verify public anonymous download, a fresh Ubuntu install, upstream interfaces,
-first-use setup and a real signed reply separately. The
-[verification guide](testing.md#what-the-tests-prove) describes the v0.3.0
-first-reply trial and what it covered.
-Do not create a draft/prerelease as an updater test channel.
-
-The builder writes a deterministic, uncompressed zipapp with an embedded version
-and `buzz-server.pyz.sha256`. Version selection is explicit and numeric. Publish
-only after independent review and disposable acceptance, using separately
-authorized maintainer actions: create the matching stable `vX.Y.Z` release in
-`j2-ms/buzz-server`, attach `buzz-server.pyz`, `buzz-server.pyz.sha256` and the unchanged
-`install-buzz-server.py`, and verify GitHub's asset metadata
-contains the same SHA-256 digest and size. Missing or invalid GitHub digests are
-rejected by the updater. No alternate endpoints or update servers are supported.
-Release tests use disposable local Git repositories. Neither the builder nor the
-unit tests publish to GitHub, change live services or call providers or relays.
-See [verification](testing.md) for outstanding gates.
+Building a candidate? Use the [maintainer checklist](releasing.md).

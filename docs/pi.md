@@ -3,12 +3,9 @@
 Pi is the default for new agents created interactively with `--account`.
 Use a [separate, unprivileged Linux account](service-accounts.md) and
 have the host administrator [prepare the tools](#host-prerequisites).
-From your operator login, check the host and create the stopped agent.
-
-```sh
-buzz-server doctor --account buzz-assistant --harness pi
-buzz-server create assistant --account buzz-assistant
-```
+From your operator login, run
+`buzz-server doctor --account buzz-assistant --harness pi`.
+If the check passes, [create the stopped Pi agent](quickstart.md#create-and-configure).
 
 **Pi can run shell commands and read or change files without asking.**
 The service account's access to the network, files, credentials and Buzz
@@ -18,7 +15,8 @@ before starting an agent. Keep the initial owner-only sender policy.
 
 For a [required Iron route](iron.md), follow the proxy setup instructions
 while the agent is stopped. Keep provider access at the gateway. Enforce
-network restrictions separately on the host.
+network restrictions separately on the host. Continue in the Iron guide
+through traffic verification. The steps below are for direct access.
 
 For direct provider access, run `buzz-server inference configure assistant`.
 Use [Pi's terminal commands](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/slash-commands.md)
@@ -34,11 +32,10 @@ when a permission mode says `dont-ask`. Interactive login and an actual
 model turn have different permissions.
 
 [Admit the agent key if needed](quickstart.md#admit-the-key-and-start).
-Then run the following and [verify a fresh reply](quickstart.md#first-reply).
+Once admitted, start the agent and [verify a fresh reply](quickstart.md#first-reply).
 
 ```sh
-buzz-server start assistant
-buzz-server status assistant
+buzz-server start assistant && buzz-server status assistant
 ```
 
 A running worker alone can't prove provider access or a reply. After reading
@@ -85,41 +82,4 @@ configuration and omit `--harness`.
 
 ## Check signed replies across a real reboot
 
-See the [recorded trial and its limits](testing.md#dedicated-pi-reboot-trial).
-
-Use an isolated disposable Ubuntu amd64 guest with loopback as its only
-network interface and an existing unprivileged fixture account. Limit the
-guest's CPU and memory and run only one trial at a time. Place this
-checkout at `/opt/buzz` and the assembled `worker.pyz`, the verified pinned
-`buzz` and `buzz-acp` binaries and an empty `buzz-acp.toml` at `/opt/tools`.
-Keep these read-only to the worker. Prepare an empty private mode-0700
-directory `/var/lib/buzz-trial` owned by the fixture user. Use the system
-tools above and `/usr/bin/openssl`.
-
-Configure both services below to run as the unprivileged fixture user
-and group, with `UMask=0077`, `NoNewPrivileges=yes` and `Type=notify`.
-Give each service a finite timeout and enable both for the guest's
-normal boot target.
-
-1. Order the [loopback fixture](../scripts/acceptance_pi_reboot.py)
-   before the worker. Run
-   `/usr/bin/python3 -IB /opt/buzz/scripts/acceptance_pi_reboot.py --disposable prepare`
-   in `ExecStartPre` and the same command ending in `exercise` in
-   `ExecStart`. It prepares synthetic state once and signals readiness
-   when the model and relay are listening.
-2. Start the dedicated worker with
-   `/usr/bin/python3 -I /opt/tools/worker.pyz /var/lib/buzz-trial/state trial local`.
-   Use the regular worker's control-group stop behavior and private output.
-3. Check the fixture's `PASS before reboot` and `before.json`. Reboot only
-   the disposable guest. Check `PASS after reboot` and `after.json`.
-   Both files contain the boot ID, public agent key, tool versions, worker
-   digest and verified event IDs. A repeated boot ID, different key, changed
-   tools or replayed events fails the second pass. Discard the guest and
-   its private fixture data after the trial.
-
-The fixture issues a single fixed Bash tool request to Pi through a
-loopback Chat Completions server. It verifies the signed owner mention,
-reads back one signed reply and checks the author, channel, parent and text.
-This checks the packaged worker and external tools. The fixture preloads
-synthetic state, so it doesn't cover operator sudo, real login, production
-relay access, state recovery or a hosted model.
+Contributors can [run the disposable Pi trial](integration-tests.md#check-signed-replies-across-a-real-reboot).

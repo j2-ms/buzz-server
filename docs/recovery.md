@@ -62,8 +62,9 @@ procedure does not restore relay data.
 1. From the destination operator login, run `buzz-server doctor --account
    ACCOUNT` and `buzz-server account-plan --account ACCOUNT --id ID`. Use
    a fresh ID in that CLI's inventory and the destination data path from
-   the plan. Recreate the binding through `create` on the destination. The
-   account name, UID and data path can differ from the original binding.
+   the plan. **Wait until step 3 to create the binding.** Stage the original
+   key first so creation can verify it. The account name, UID and data path
+   can differ from the original binding.
 2. Restore the authenticated private archive to a mode-0700 staging directory
    accessible to the destination dedicated account through the authorized
    backup channel. As that account, validate both files before populating a

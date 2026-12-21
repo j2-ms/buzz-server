@@ -1,6 +1,19 @@
-# Verification
+# Verification for contributors
 
-Run the unit tests as described in [Contributing](../CONTRIBUTING.md#develop-and-verify).
+Start with the [bounded unit suite](../CONTRIBUTING.md#develop-and-verify).
+Run one job at a time on an isolated, resource-limited Linux host. Use
+synthetic data. Record which dependencies and services were real and
+[what the results establish](#what-the-tests-prove). To check a running
+agent, use the [operator guide](quickstart.md#if-no-reply-appears).
+
+| Change | Additional checks |
+| --- | --- |
+| Install or update | [Bootstrap](#first-install-bootstrap-checks) · [Update consent](#installed-cli-and-update-consent-offline) · [Disposable lifecycle](#disposable-lifecycle-test) · [Release acceptance](#release-candidate-acceptance) |
+| Accounts and workers | [Dedicated accounts](#dedicated-account-offline-checks) · [Deployments](#worker-and-prompt-deployment) · [Worker qualification](#qualify-a-dedicated-worker-release) |
+| Provider or relay | [Goose](#goose-focused-offline-checks) · [Harnesses, Pi reboot and Iron](integration-tests.md) · [Signed replies](#owner-enrollment-and-signed-replies) |
+| Fleet operations | [Inspection and holds](#fleet-inspection-and-control) · [Monitoring](#outbound-monitoring) · [Protected upgrades](#protected-worker-maintenance) · [Charters](#shared-charters) |
+| Moving or retiring agents | [Pi recovery](#dedicated-pi-recovery) · [Offline move](#offline-move-checks) · [Operator trials](#retirement-and-operator-trials) |
+| Release preparation | [Maintainer checklist](releasing.md) |
 
 ## Fleet inspection and control
 
@@ -41,7 +54,7 @@ Use the [operator drill](monitor.md#cutover-drill) for that environment.
 Run the [interrupted upgrade trial](../scripts/acceptance_maintenance.py)
 on a disposable Ubuntu amd64 runner with only loopback. Use the verified
 Buzz binaries, staged Pi packages, Node and disposable Iron archive, CA
-and key from the [Iron trial](iron.md#disposable-verification). As in
+and key from the [Iron trial](integration-tests.md#iron-proxy). As in
 [Verify](../.github/workflows/verify.yml), run serially as a non-root user
 with at most two CPUs, 2 GiB and 256 tasks.
 
@@ -97,7 +110,7 @@ timeout 180s /usr/bin/python3 -IB scripts/acceptance_recovery.py \
 ```
 
 For the protected trial add `--archive "$archive" --ca /etc/iron-trial.pem
---key "$key"` using the [disposable Iron setup](iron.md#disposable-verification).
+--key "$key"` using the [disposable Iron setup](integration-tests.md#iron-proxy).
 The [verification workflow](../.github/workflows/verify.yml) runs this
 variant with a new gateway and disposable credential for each phase.
 
@@ -125,7 +138,7 @@ disposable agent and existing accounts on the intended host pair.
 
 On 2026-12-20 a disposable Ubuntu 24.04.5 amd64 QEMU/KVM guest with two
 vCPUs, 2 GiB of memory and only loopback ran the
-[two-boot procedure](pi.md#check-signed-replies-across-a-real-reboot).
+[two-boot procedure](integration-tests.md#check-signed-replies-across-a-real-reboot).
 It used the Ubuntu Noble root image with SHA-256
 `b317dffcf477e61113d24c9f0b3f9fe8aa7e3afb2f299b7807e755f20e6bf58b`.
 The fixture and dedicated systemd worker ran as an existing non-root
@@ -147,7 +160,7 @@ prepared synthetic state, a separate fixture service and a dedicated boot
 target. It reported unrelated multipath socket and module unmount warnings.
 This trial covers neither account administration nor a hosted provider.
 
-The separate [Iron integration trial](iron.md#disposable-verification) passed
+The separate [Iron integration trial](integration-tests.md#iron-proxy) passed
 on isolated Ubuntu 24.04 amd64 with the same Pi versions and Iron 0.65.0.
 It checked an unlisted CONNECT refusal, no substitution over plain HTTP,
 two HTTPS requests with a disposable proxy-side credential, a signed reply,
@@ -324,7 +337,7 @@ is involved.
 Use an isolated Linux environment with Python 3.12+, OpenSSL, `dbus-daemon`, and systemd with cgroup v2. Install trusted `buzz` and `buzz-acp` binaries in `/usr/bin` or `/usr/local/bin` and run as an unprivileged user:
 
 ```sh
-python3 -B scripts/acceptance.py --disposable
+timeout 600s /usr/bin/python3 -B scripts/acceptance.py --disposable
 ```
 
 The test installs the CLI in a temporary prefix and starts a private systemd user manager and D-Bus socket. It uses a loopback relay fixture and deterministic ACP adapter. `doctor --config` checks the explicit fixture path rather than requiring Goose on the system path. The test checks lifecycle, recovery after failed starts, reloads and manager restarts, identity retention, and fail-closed handling of unit overrides. It does not use credentials or external services. The script stops its processes and prints the retained evidence directory.
@@ -334,8 +347,8 @@ existing dedicated account, an unprivileged operator and already verified pinned
 tools. Authorize ordinary operator sudo in the same terminal, then run:
 
 ```sh
-sudo --validate
-timeout 180s python3 -B scripts/acceptance_dedicated.py --disposable \
+sudo --validate &&
+timeout 180s /usr/bin/python3 -B scripts/acceptance_dedicated.py --disposable \
   --account buzz-fixture --tools /path/to/verified/tools/bin
 ```
 
@@ -511,8 +524,8 @@ The tests also cover failed downloads, already-current output, and JSON and
 non-TTY behavior. They do not invoke systemd or contact GitHub.
 `tests/test_release.py` covers activation races, lock-free requests, installed
 artifact verification, old probe no-op handling, preferences and interruption.
-Run serially with the full bounded unittest command below; no live acceptance
-or public download is implied.
+Run serially with the [bounded suite](../CONTRIBUTING.md#develop-and-verify). These tests
+use local fixtures. Verify public downloads and live behavior separately.
 
 ## First-install bootstrap checks
 
@@ -540,13 +553,6 @@ exclusive private files, and a process deadline that kills blocked transport.
 The two-build offline install/update and terminal handoff checks execute only local
 artifacts. These tests do not establish public availability or use real GitHub
 transport, systemd, vendor binaries or a live model.
-
-Run the full suite serially in a resource-limited cgroup, with additional limits:
-
-```sh
-(ulimit -v 524288; ulimit -t 120; timeout 180s /usr/bin/python3 -B -m unittest discover -s tests -v)
-git diff --check
-```
 
 ## What the tests prove
 

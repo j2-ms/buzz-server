@@ -11,6 +11,11 @@ completed pair of backups and its independently saved check code at
 [Rehearse on the destination](#rehearse-on-the-destination). Without the
 original private key, a new agent would have a different identity.
 
+[Compare recovery options](#what-travels) · [Before downtime](#before-downtime) ·
+[Rehearse](#rehearse-on-the-destination) · [Prove the reply](#start-once-and-prove-it) ·
+[Resume](#if-interrupted) · [Roll back](#roll-back-after-transfer) ·
+[Return without transfer](#keep-a-backup-offline)
+
 ## What travels
 
 | Harness and source | Memory and sessions | Working files | Access on the new host |
@@ -161,7 +166,8 @@ buzz-server recover restore assistant --account buzz-assistant \
 The first published service already requires Iron. The destination never
 inherits the source route, authorization, credential or a previous routing
 confirmation. The operator owns network enforcement and gateway policy.
-Follow [Iron provider setup](iron.md) for local placeholder settings.
+Follow only [the Iron placeholder step](iron.md#configure-the-placeholder).
+Use the recovery commands below for startup.
 Never use direct provider sign-in on a protected worker.
 
 ## Start once and prove it
@@ -273,9 +279,10 @@ Never bypass a guard by removing a journal or creating another agent.
 
    ```sh
    buzz-server recover start assistant --destination-excluded --access-ready
-   # Send the fresh challenge and confirm any required Iron audit entry.
-   buzz-server recover finish assistant
    ```
+
+   Send the fresh challenge, verify the signed reply and confirm any
+   required Iron audit entry. Only then run `buzz-server recover finish assistant`.
 
 Rollback uses the original source state. Destination changes stay on the
 excluded host. The held service, operator binding and journal, deployments,
