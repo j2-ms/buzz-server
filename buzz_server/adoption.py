@@ -1,5 +1,6 @@
 """Attended adoption of one standalone Buzz identity on the destination host."""
 import os
+from pathlib import Path
 import secrets
 import time
 
@@ -7,7 +8,7 @@ from . import account_lifecycle as lifecycle
 from . import adoption_reply, config, hold, move, pi, recovery, recovery_data, recovery_deployment
 from .account_commands import Commands
 from .accounts import Bindings, account, binding_for
-from .adoption_record import CHANGED, FINAL, Receipt, busy, path, pending, prompt, require, selected
+from .adoption_record import CHANGED, FINAL, Receipt, busy, path, pending, prompt, require, require_available, selected
 from .errors import Error
 from .recovery_record import code
 from .storage import Store, read_json, write_json
@@ -31,6 +32,7 @@ def guard(store, args):
 
 def unshared(bindings, binding, identity):
     """Check local operator records without contacting a peer service or opening any key file."""
+    require_available(bindings, binding, identity)
     conflict = "This account or Buzz identity is already in use. Check the local fleet and retained bindings."
     for entry in bindings.root.iterdir():
         if entry.suffix != ".json" or entry.name.endswith(lifecycle.RECORD_SUFFIXES) or entry.stem == binding.id:
@@ -44,19 +46,29 @@ def unshared(bindings, binding, identity):
         require(bindings.store.load(ident)["identity"] != identity, conflict)
 
 
+def check_autostart(commands):
+    # A dangling link can become effective as soon as the unit is published.
+    # Never adopt over an old persistent or runtime enablement.
+    for root in (commands.unit_path.parent, Path("/run/systemd/system")):
+        for directory in ("multi-user.target.wants", "multi-user.target.requires"):
+            require(move.absent(root / directory / commands.binding.service),
+                    "A previous autostart link still exists. Have the administrator inspect the destination.")
+
+
 def preview(args, store, bindings):
     from .adoption_cli import report
-    require(move.absent(path(store, args.id)), busy(args.id))
+    require(move.absent(path(store, args.id)), f"This ID has an adoption record. Check buzz-server adopt status {args.id}.")
     recovery.ensure_free(store, args.id)
     binding = binding_for(store.root, args.id, account(args.account, diagnose=True))
     commands = Commands(move.Vacancy(store.root), binding, interactive=not args.json)
     plan = selected(args, binding)
     pi.preflight()
     bindings.trusted_layout()
+    check_autostart(commands)
     recovery.empty_destination(bindings, binding, commands)
     unshared(bindings, binding, plan["identity"])
     commands.authenticate()
-    move.check_target(commands)
+    # The dedicated helper checks both the transfer and the entire managed namespace.
     plan["source_harness"] = recovery_data.adoption(commands, "preview", plan)
     approval = code(plan)[:24]
     if args.action == "preview":
@@ -103,6 +115,7 @@ def stage(manager, doc, receipt, structured):
     plan = receipt.plan
     pi.preflight()
     require(doc["desired"] == "stopped" and "hold" not in doc)
+    check_autostart(manager.commands)
     unshared(manager.bindings, manager.binding, doc["identity"])
     if receipt.step == "importing":
         require(doc["phase"] == "creating" and manager.supervisor.inspect(missing=True)["LoadState"] == "not-found"
@@ -120,12 +133,7 @@ def stage(manager, doc, receipt, structured):
 def live(manager, doc, receipt):
     state = manager.supervisor.inspect()
     token = lifecycle.invocation(state)
-    if receipt.step == "enabling" and state["UnitFileState"] == "enabled" and (
-            token != receipt.record["trial"]["invocation"] or state["ActiveState"] != "active"):
-        # Enabling may have raced a systemd restart. Never leave a different
-        # invocation enabled on the strength of this trial's reply.
-        manager.supervisor.control("disable")
-    require(doc["desired"] == "running" and state["ActiveState"] == "active" and state["SubState"] == "running"
+    require(doc["desired"] == "running" and state["ActiveState"] == "active" and state.get("SubState") == "running"
             and state["Type"] == "notify" and token and int(state["MainPID"]) > 1
             and (state["UnitFileState"] == "disabled"
                  or receipt.step == "enabling" and state["UnitFileState"] == "enabled")
@@ -157,6 +165,7 @@ def start(args, manager, doc, receipt):
     check_pi(manager, doc, receipt)
     # The worker publishes kind 0 during startup. Check before it can overwrite anything.
     adoption_reply.check_profile(manager, receipt.plan["config"], doc["identity"])
+    check_pi(manager, doc, receipt)
     stopped(manager, doc)
     if "adoption_pending" not in doc:
         # A stop can interrupt acknowledgement of a completed trial. Reacquire
@@ -182,6 +191,19 @@ def verify(manager, receipt, check):
 
 def finish(manager, doc, receipt):
     require(receipt.step in {"trial", "enabling"}, busy(doc["id"]))
+    try:
+        enable_verified_trial(manager, doc, receipt)
+    except Error:
+        # A lost acknowledgement or restart can leave autostart on. On a
+        # failed recheck, disarm only our own verified unit and retain intent.
+        if receipt.step == "enabling" and manager.supervisor.inspect()["UnitFileState"] == "enabled":
+            state = manager.supervisor.control("disable")
+            require(state["UnitFileState"] == "disabled",
+                    f"Autostart uncertain. Keep the source offline and run buzz-server stop {doc['id']}.")
+        raise
+
+
+def enable_verified_trial(manager, doc, receipt):
     live(manager, doc, receipt)
     unshared(manager.bindings, manager.binding, doc["identity"])
     check_pi(manager, doc, receipt)
@@ -191,7 +213,8 @@ def finish(manager, doc, receipt):
     if receipt.step == "trial":
         receipt.mark("enabling", reply=event)
     else:
-        require(receipt.record["reply"] == event)
+        require(receipt.record["reply"] == event,
+                "The trial reply changed. Keep the source offline and investigate the thread before retrying.")
     if state["UnitFileState"] == "disabled":
         manager.supervisor.control("enable")
     state = live(manager, doc, receipt)
@@ -252,7 +275,8 @@ def proceed(args, bindings, receipt):
         return report(plan, receipt=receipt)
     recovery.ensure_free(bindings.store, args.id)
     binding = bindings.expected(args.id, account(plan["account"]))
-    require(move.destination_id(binding) == plan["host"], "The destination host or binding changed. Keep both offline.")
+    require(move.destination_id(binding) == plan["host"] and binding.uid == plan["uid"] and binding.home == plan["home"],
+            "The destination host or binding changed. Keep both offline.")
     if receipt.step == "reserving":
         require(action in {"stage", "resume"}, busy(args.id))
         reserve(bindings, binding, receipt)
@@ -281,9 +305,11 @@ def proceed(args, bindings, receipt):
         manager.commands.authenticate()
         if action in {"stage", "resume"} and receipt.step in {"importing", "installing"}:
             stage(manager, doc, receipt, args.json)
-        elif action == "resume" and receipt.step == "staged":
+        elif action == "resume" and (receipt.step == "staged" or
+                                    receipt.step in {"starting", "trial", "enabling"} and doc["desired"] == "stopped"):
             stopped(manager, doc)
             check_pi(manager, doc, receipt)
+            return report(plan, receipt=receipt, args=args, stopped=receipt.step != "staged")
         elif action == "resume" and receipt.step == "starting":
             observe(manager, doc, receipt)
         elif action == "resume" and receipt.step == "trial":

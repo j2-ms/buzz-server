@@ -59,6 +59,8 @@ def report(plan, *, approval=None, receipt=None, args=None, stopped=False):
         if step in {"trial", "returning"} and not stopped:
             check = record["trial"] if step == "trial" else record["return_check"]
             data.update(challenge=check["challenge"], request=mention(check["challenge"]))
+            data["owner_command"] = (f"buzz messages send --channel {data['channel']} --mention {data['identity']} "
+                                     f"--content '{data['request']}'")
         if step == "complete":
             data["reply_event"] = record["reply"]
         elif step == "returned":
@@ -77,7 +79,7 @@ def next_action(data, args):
     if step == "preview":
         return ("Review the settings and Pi prompt. To install stopped, run\n"
                 f"  {cmd}stage {ident} --account {data['account']} --expect-identity {data['identity']} "
-                f"--channel {data['channel']} --config {argument(args.config)} --approve {data['approval']}")
+                f"--channel {data['channel']} --config {argument(args.config.absolute())} --approve {data['approval']}")
     if step == "staged" or data.get("stop_requested"):
         setup = (f"Confirm Pi stopped with buzz-server status {ident}. Review any trial work before retrying."
                  if data.get("stop_requested") else f"Sign in and choose a model with buzz-server inference configure {ident}.")
@@ -99,8 +101,9 @@ def next_action(data, args):
                 first = (f"Keep Pi excluded. If the source is still offline, recheck with {cmd}rollback {ident} "
                          "--destination-excluded before restarting it. Use the new code.")
             action = f"To verify the original worker's reply, run\n  {cmd}verify-return {ident}"
-        return (f"{first}\nAs the owner, mention only this agent in a new thread in channel {data['channel']}. "
-                f"Send exactly\n  {data['request']}\nWait for one reply containing only the code. {action}")
+        return (f"{first}\nOn the owner's device, check the relay and send once in a new thread. "
+                f"Skip this if already sent.\n  {data['owner_command']}\n"
+                f"Wait for one reply containing only the code. {action}")
     if step == "complete":
         return (f"Keep the original worker excluded. Check Pi with buzz-server status {ident}.\n"
                 f"If you need to return to the original, first run {cmd}exclude {ident}.")
@@ -118,6 +121,8 @@ def next_action(data, args):
 def render(data):
     step = data["step"]
     title = data.get("last_verified", "Preview passed · destination vacant · no reservation")
+    if data.get("stop_requested"):
+        title = "Stop requested · verify the service before retrying"
     lines = [f"{data['id']} · {title}",
              f"  Standalone {config.HARNESS_NAMES[data['source_harness']]} → Pi as {data['account']}",
              f"  Buzz key  {data['identity']}"]

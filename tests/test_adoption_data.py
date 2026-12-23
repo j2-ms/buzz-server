@@ -104,6 +104,26 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.private.read_bytes(), wrong)
         self.assertFalse((self.dest.home / ".local").exists())
 
+    def test_nsec_is_decoded_only_inside_the_private_account(self):
+        # Public synthetic fixture for scalar one, also used by the offline move tests.
+        nsec = b"nsec1" + b"q" * 51 + b"smhltgl"
+        key = f"{1:064x}"
+        public = identity.public(key)
+        self.plan["identity"] = public
+        write_json(self.file, {**self.source, "identity": public})
+        for damaged in (nsec[:-1] + b"a", nsec + b"\n\n", b" " + nsec, b"N" + nsec[1:]):
+            atomic(self.private, damaged)
+            self.refused()
+        atomic(self.private, nsec + b"\n")
+        with patch.object(self.dest, "target", wraps=self.dest.target) as target:
+            self.assertEqual(self.check(), "claude-code")
+            self.assertEqual(self.check("import"), "claude-code")
+            for call in target.call_args_list:
+                self.assertNotIn(nsec, call.kwargs["input"])
+                self.assertNotIn(key.encode(), call.kwargs["input"])
+        self.assertEqual((self.dest.root / "identity.key").read_bytes(), key.encode())
+        self.assertEqual(self.private.read_bytes(), nsec + b"\n")
+
     def test_no_links_insecure_modes_unlisted_files_or_foreign_destination(self):
         self.private.chmod(0o644)
         self.refused()

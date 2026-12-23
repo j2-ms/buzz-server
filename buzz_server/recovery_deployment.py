@@ -93,7 +93,7 @@ def _stage(lifecycle, doc, prompt, approved, structured):
             if os.path.lexists(commands.deployment_root):
                 conflict()
             write_json(marker, intent)
-        commands.progress("Staging the recovered worker before installing its stopped service.")
+        commands.progress("Staging the Pi worker before installing its stopped service.")
         worker = deployment.stage_worker({}, None, structured=structured)
         snapshot = None
         if approved:
@@ -109,7 +109,7 @@ def _stage(lifecycle, doc, prompt, approved, structured):
     if (record != deployment.record or record["previous"] != {"worker": None, "prompt": None}
             or record["active"]["worker"] != {"slot": 0, **metadata}
             or record["active"]["prompt"] and record["active"]["prompt"]["slot"] != 0):
-        raise Error("recovery_deployment", "The staged selection differs. Retry recovery with the original CLI and backup.")
+        raise Error("recovery_deployment", "The staged selection differs. Resume with the original CLI and inputs.")
     deployment.select()
     check_prompt(lifecycle, prompt, approved)
     return marker, applying, applied, prior

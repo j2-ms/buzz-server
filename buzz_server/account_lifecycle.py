@@ -412,7 +412,8 @@ class Lifecycle:
                                                     else config.sender_summary(doc))},
                 "unit": self.binding.service, "service_scope": "system", "phase": doc["phase"],
                 **({"recovery_active": True} if "recovery" in doc else {}),
-                **({"adoption_active": True} if "adoption_pending" in doc else {}),
+                **({"adoption_active": True, "autostart": state["UnitFileState"] == "enabled"}
+                   if "adoption_pending" in doc else {}),
                 **({"retired": True} if "retired" in doc else {}),
                 "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
                 **({"iron": iron.report(doc, state)} if "iron" in doc else {})}
@@ -568,8 +569,8 @@ class Lifecycle:
             if not self.supervisor.stopped():
                 raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
             if doc.get("harness") == "pi":
-                self.commands.progress("In Pi, use /login to sign in, /model to choose a model and /quit to finish. "
-                                       "For Iron, quit without signing in and follow docs/iron.md.")
+                hint = "" if "adoption_pending" in doc else " For Iron, quit without signing in and follow docs/iron.md."
+                self.commands.progress("In Pi, use /login to sign in, /model to choose a model and /quit to finish." + hint)
             self.target("inference", {"identity": doc["identity"]}, terminal=True)
             return {"id": doc["id"], "harness": doc.get("harness", "goose"), "setup_exited": True,
                     **({"adoption_active": True} if "adoption_pending" in doc else {}), "buzz_response_verified": False}

@@ -67,6 +67,7 @@ CLI uses only the standard library. You can run it straight from the checkout.
 | Fleet maintenance | [Planning](buzz_server/maintenance_plan.py), [coordinator](buzz_server/maintenance.py), [worker switches](buzz_server/maintenance_worker.py), [attended sign-ins](buzz_server/maintenance_renew.py) | [Protected workers](docs/testing.md#protected-worker-maintenance), [renewal tests](tests/test_maintenance_renew.py) |
 | Shared charters | [Git inputs](buzz_server/charter_sources.py), [coordinator](buzz_server/charter.py), [prompt switches](buzz_server/charter_deployment.py) | [Pilot and rollback](docs/testing.md#shared-charters) |
 | Pi recovery | [Coordinator](buzz_server/recovery.py), [receipts](buzz_server/recovery_record.py), [dedicated files](buzz_server/recovery_target.py), [reply proof](buzz_server/recovery_reply.py) | [Recovery trials](docs/testing.md#dedicated-pi-recovery) |
+| Standalone adoption | [Coordinator](buzz_server/adoption.py), [receipts](buzz_server/adoption_record.py), [private transfer](buzz_server/recovery_target.py), [relay verification](buzz_server/adoption_reply.py) | [Claude Code to Pi and back](docs/testing.md#standalone-adoption) |
 | Owner enrollment | [Verifier](buzz_server/enrollment.py), [offline profile signer](scripts/sign_owner.py) | [Ownership and replies](docs/testing.md#owner-enrollment-and-signed-replies) |
 
 **Changing a rollout?** Workers and charters share the [journal](buzz_server/rollout.py)

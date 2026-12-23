@@ -182,11 +182,12 @@ def stop(store, supervisor, doc):
 
 
 def create_dedicated(args, bindings, selected, dedicated_guided, expected_identity):
-    from . import account_lifecycle
+    from . import account_lifecycle, adoption_record
     from .accounts import account
     store = bindings.store
     if bindings.expected(args.id, account(args.account)) != selected:
         raise Error("account_binding", "The selected account changed while collecting configuration; no action was authorized.")
+    adoption_record.require_available(bindings, selected, expected_identity)
     candidate = config.load(args.config) if args.config else dedicated_guided[0]
     kind = candidate["harness"]["kind"]
     check_harness(kind)
@@ -665,7 +666,9 @@ def render(operation, data):
                     f"Buzz identity: {data['identity']}\nPrivate files and external access remain.")
         if data.get("adoption_active"):
             ident = data["id"]
-            return (f"{ident} · Adoption in progress · system unit {data['service_state']}\n"
+            service = "service removed" if "hold" in data else f"system unit {data['service_state']}"
+            autostart = "enabled" if data["autostart"] else "disabled"
+            return (f"{ident} · Adoption in progress · {service} · autostart {autostart}\n"
                     f"Buzz identity  {data['identity']}\n"
                     f"Check the last verified step with buzz-server adopt status {ident}.")
         if data.get("recovery_active"):

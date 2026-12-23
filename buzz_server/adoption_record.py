@@ -11,7 +11,7 @@ from .account_deployment import digest
 from .errors import Error
 from .identity import operator_public_key
 from .recovery_record import code
-from .storage import agent_id, private_dir, write_json
+from .storage import agent_id, private_dir, read_json, write_json
 
 
 INVALID = "Cannot verify the adoption record. Keep both workers offline and inspect the private operator state."
@@ -87,11 +87,41 @@ def selected(args, binding):
         raise Error("invalid_config", "Check the private Pi configuration. Use one JSON object without duplicate fields.") from None
     _config(candidate, identity)
     return {"id": binding.id, "host": move.destination_id(binding), "account": binding.account,
+            "uid": binding.uid, "home": binding.home,
             "identity": identity, "config": candidate, "prompt_sha256": _prompt(candidate)[1], "channel": args.channel}
 
 
 def pending(store, ident):
     return not move.absent(path(store, ident)) and Receipt.load(store, ident).step not in FINAL
+
+
+def require_available(bindings, binding, identity):
+    """Reject a different ID claiming an adoption's account or key under the store lock."""
+    def check(ident, claim, key):
+        if (binding.account == claim["account"] or binding.uid == claim["uid"]
+                or binding.home == claim["home"] or identity is not None and identity == key):
+            raise Error("adoption_active", "This account or Buzz identity is reserved for adoption. "
+                        f"Check buzz-server adopt status {ident} before making changes.")
+
+    # Intent precedes the binding. It also survives a lost completion write
+    # after the manifest interlock has been cleared. Only operator files are read.
+    folder = bindings.store.root / "adoption"
+    if not move.absent(folder):
+        for entry in private_dir(folder, create=False).iterdir():
+            if entry.suffix == ".json" and entry.stem != binding.id:
+                receipt = Receipt.load(bindings.store, entry.stem)
+                if receipt.step not in FINAL:
+                    check(entry.stem, receipt.plan, receipt.plan["identity"])
+
+    # A missing receipt cannot release the independent operator-side marker.
+    for entry in bindings.root.iterdir():
+        if not entry.name.endswith(".agent.json"):
+            continue
+        ident = agent_id(entry.name.removesuffix(".agent.json"))
+        if ident != binding.id:
+            doc = read_json(entry)
+            if isinstance(doc, dict) and "adoption_pending" in doc:
+                check(ident, read_json(bindings.path(ident)), doc["identity"])
 
 
 def validate(record, ident):
@@ -102,11 +132,12 @@ def validate(record, ident):
             and type(record["updated_at"]) is int and record["updated_at"] > 0
             and isinstance(step, str) and step in STEPS)
     plan = record["plan"]
-    require(isinstance(plan, dict) and set(plan) == {"id", "account", "host", "identity", "channel", "config",
+    require(isinstance(plan, dict) and set(plan) == {"id", "account", "uid", "home", "host", "identity", "channel", "config",
                                                     "prompt_sha256", "source_harness"})
     require(plan["id"] == ident and digest(plan["host"], 64) and digest(plan["identity"], 64)
             and digest(plan["prompt_sha256"], 64) and plan["source_harness"] in config.HARNESS_NAMES
             and isinstance(plan["account"], str) and re.fullmatch("[a-z_][a-z0-9_-]{0,31}", plan["account"])
+            and type(plan["uid"]) is int and plan["uid"] > 0 and config.absolute(plan["home"])
             and isinstance(plan["channel"], str) and str(UUID(plan["channel"])) == plan["channel"]
             and UUID(plan["channel"]).int != 0 and record["approval"] == code(plan))
     _config(plan["config"], plan["identity"])

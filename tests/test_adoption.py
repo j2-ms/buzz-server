@@ -23,7 +23,6 @@ class AdoptionTests(unittest.TestCase):
         for stage in host.upgrade_fixture():
             self.enterContext(stage)
         self.preflight = self.enterContext(patch("buzz_server.pi.preflight"))
-        self.vacant = self.enterContext(patch("buzz_server.move.check_target"))
         self.destination = self.enterContext(patch("buzz_server.move.destination_id", return_value="8f" * 32))
         self.private = self.enterContext(patch.object(recovery_data, "adoption", return_value="claude-code"))
         self.profile = self.enterContext(patch.object(adoption_reply, "check_profile"))
@@ -116,7 +115,44 @@ class AdoptionTests(unittest.TestCase):
         self.call("preview", *self.options, success=False)
         self.assertIsNone(self.host.model)
         self.assertFalse(self.host.bindings.path(self.name).exists())
-        self.vacant.assert_not_called()
+        self.private.assert_not_called()
+
+    def test_stale_autostart_link_blocks_preview_and_stage(self):
+        from buzz_server import move
+        absent = move.absent
+        approval = self.preview()
+        self.private.reset_mock()
+        for directory in ("multi-user.target.wants", "multi-user.target.requires"):
+            def missing(path):
+                return path.parent.name != directory and absent(path)
+
+            with patch.object(move, "absent", side_effect=missing):
+                self.call("preview", *self.options, success=False)
+                self.call("stage", *self.options, "--approve", approval, success=False)
+        self.private.assert_not_called()
+        self.assertFalse(self.receipt.exists() or self.host.bindings.path(self.name).exists())
+
+    def test_sign_in_only_while_stopped_and_owner_can_copy_the_exact_request(self):
+        self.stage()
+        self.assertIn("autostart disabled", self.host.call("status", self.name, structured=False))
+        refusal = self.host.call("inference", "configure", self.name, success=False)
+        self.assertEqual(refusal["code"], "interactive_required")
+        with patch("sys.stdin.isatty", return_value=True):
+            setup = self.host.call("inference", "configure", self.name, structured=False)
+            self.assertIn("adopt status assistant", setup)
+            self.assertFalse(self.host.model.enabled or self.host.model.active)
+            trial = self.call("start", *START)
+            self.host.call("inference", "configure", self.name, structured=False, success=False)
+        self.assertEqual([op for op, _ in self.host.requests].count("inference"), 1)
+        self.assertEqual(trial["owner_command"], f"buzz messages send --channel {CHANNEL} --mention {self.key} "
+                         f"--content '{adoption_reply.mention(trial['challenge'])}'")
+        self.assertIn(trial["owner_command"], self.call("status", structured=False))
+        self.assertNotIn(self.config["relay_url"], trial["next"])
+        self.assertIn("autostart disabled", self.host.call("stop", self.name, structured=False))
+        self.assertNotIn(trial["challenge"], self.call("status", structured=False))
+        self.assertIn("Stop requested", self.call("status", structured=False))
+        self.assertEqual(self.call("resume"), self.call("status"))
+        self.assertEqual(self.host.model.effects.count("start"), 1)
 
     def test_stage_and_trial_block_every_ordinary_start_path(self):
         self.stage()
@@ -203,9 +239,6 @@ class AdoptionTests(unittest.TestCase):
             self.assertEqual(self.call("status")["step"], "enabling")
             self.assertTrue(model.enabled)
             self.host.call("start", self.name, success=False)
-            self.verify.return_value = "d0" * 32
-            self.call("resume", success=False)
-            self.verify.return_value = "4b" * 32
             result = self.call("resume")
         self.assertEqual((model.effects.count("start"), model.effects.count("enable")), (1, 1))
         self.assertEqual(result["step"], "complete")
@@ -214,6 +247,33 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(self.host.call("status", self.name)["diagnostics"]["reply"]["outcome"], "operator_confirmed")
         self.host.call("stop", self.name)
         self.host.call("start", self.name)
+
+    def test_lost_enable_ack_and_conflicting_reply_disables_autostart(self):
+        self.trial()
+        model = self.host.model
+        control = model.control
+
+        def lose_ack(operation):
+            control(operation)
+            if operation == "enable":
+                raise KeyboardInterrupt
+
+        with patch.object(model, "control", side_effect=lose_ack):
+            self.call("finish", success=False)
+        self.assertTrue(model.enabled)
+        self.verify.return_value = "d0" * 32
+        self.call("resume", success=False)
+        self.assertFalse(model.enabled)
+        self.assertEqual(self.call("status")["step"], "enabling")
+        self.host.call("start", self.name, success=False)
+        self.assertEqual(self.call("exclude")["step"], "excluded")
+
+    def test_changed_target_during_profile_query_cannot_start(self):
+        self.stage()
+        self.profile.side_effect = lambda *_: setattr(self.private, "side_effect", Error("adoption_data", "Changed."))
+        self.call("start", *START, success=False)
+        self.assertEqual(self.call("status")["step"], "staged")
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
 
     def test_lost_completion_write_then_stopped_retry_reacquires_marker(self):
         trial = self.trial()
@@ -292,6 +352,8 @@ class AdoptionTests(unittest.TestCase):
         model.files.clear()
         returned = self.call("rollback", "--destination-excluded")
         self.assertNotEqual(trial["challenge"], returned["challenge"])
+        self.assertIn(returned["challenge"], returned["owner_command"])
+        self.assertNotIn(trial["challenge"], returned["next"])
         self.call("verify-return", success=False)
         self.assertEqual(self.verify.call_args.args[4], returned["challenge"])
         self.verify.side_effect = None

@@ -85,6 +85,7 @@ for scripts. Replace `assistant` with your agent's ID.
 | Update the host | [Update the CLI](docs/releases.md#update-the-cli) · [Upgrade one worker or record its version](docs/service-accounts.md#maintain-an-existing-agent) · [Preview a batch and test a pilot](docs/maintenance.md) |
 | Change how an agent behaves | [Approve one prompt](docs/service-accounts.md#change-and-verify-an-agents-charter) · [Roll out a shared charter](docs/charters.md) |
 | Resume after a disconnect | [Sign-ins](docs/renew.md#after-a-disconnect) · [Worker upgrades](docs/maintenance.md#reconnect-or-undo) · [Charters](docs/charters.md#interrupt-resume-or-undo) · [Pi recovery](docs/recover.md#if-interrupted) |
+| Keep a standalone `buzz-acp` identity on a new host | [Adopt it on Pi](docs/adopt.md) · [Return to the original worker](docs/adopt.md#return-to-the-original) |
 | Back up or move an identity | [Dedicated Pi](docs/recover.md) · [Dedicated Goose](docs/recovery.md) · [Offline legacy Desktop Goose](docs/move.md) |
 | Show an owner in Buzz | [Compare a profile-only grant with full ownership](docs/enrollment.md#before-signing) before signing. |
 | Run with Desktop closed | [Check what works today and whether you can replace `buzz-acp`](docs/hosted-agents.md). |

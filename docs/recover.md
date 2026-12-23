@@ -22,6 +22,7 @@ original private key, a new agent would have a different identity.
 | --- | --- | --- | --- |
 | Dedicated Pi, this workflow | Visible workspace instructions such as `AGENTS.md` and saved native Pi v3 sessions for this workspace. No separate memory service, extensions, pending turns or pi-acp conversation map. | Visible regular files and directories under `work/`, subject to the exclusions below. | Sign in again and select the provider and model. For Iron, arrange new destination authorization on the gateway. |
 | Dedicated Goose | [Manual offline recovery](recovery.md) excludes saved sessions and other memory. | One selected `recovery-note.txt`. | Fresh Goose setup with the original provider and model. |
+| Standalone `buzz-acp` | [Adopt on Pi](adopt.md) with the original key and fresh sessions. | Files stay with the original worker. | Prepare a new prompt and direct Pi authorization. |
 | Legacy Desktop Goose | [Limited offline move](move.md) excludes sessions and memory. | One selected `recovery-note.txt`. | Fresh Goose setup. Only the documented legacy inline-key case qualifies. |
 | Same-account Goose, dedicated Claude Code or Codex, modern Desktop agents | No supported session or memory transfer. | No supported working-file transfer. | Keep these installations in place. |
 

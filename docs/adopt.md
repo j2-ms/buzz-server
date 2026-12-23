@@ -1,0 +1,270 @@
+# Adopt a standalone Buzz agent on Pi
+
+Keep the original **Buzz public key** when replacing one standalone
+`buzz-acp` worker with a dedicated Pi worker on a new Linux host.
+Run every `buzz-server` command below as the **destination operator**.
+The original host keeps its existing harness, files and supervisor for
+rollback. You need no copy of that harness on the new host.
+
+[Check the fit](#check-the-fit) · [Prepare the transfer](#prepare-the-transfer) ·
+[Preview and stage](#preview-and-stage) · [Try Pi](#try-pi) ·
+[Resume](#after-an-interruption) · [Return to the original](#return-to-the-original)
+
+> [!WARNING]
+> **One active copy at all times.** You control which host can run.
+> A signed reply identifies a key. It cannot tell you which copy used it.
+> If you cannot confirm exclusion, **keep both workers offline**.
+
+## Check the fit
+
+| What happens | What to check |
+| --- | --- |
+| Keep | The original key, exact relay URL, owner public key, profile and sender policy. Messages and channel membership stay on the relay. |
+| Leave on the original host | Old prompt, sessions, memory, tools, files, provider credentials and supervisor. No session conversion or file sync takes place. |
+| Prepare afresh | A vacant account and local ID, Pi prompt, model, authorization and tool permissions. Pi starts with a new workspace and session history. |
+
+Use [Pi recovery](recover.md) for an already managed Pi worker. Use
+[the legacy move guide](move.md) for a qualifying Desktop Goose agent.
+`create` still makes a new identity. `configure` keeps the installed harness.
+
+This procedure covers **one standalone agent with direct Pi access**.
+The source record accepts `claude-code`, `codex`, `goose` or `pi`.
+[The disposable trial](testing.md#standalone-adoption) exercises Claude Code.
+Stop here if the source uses a signing grant, delegated owner authority,
+an external signer, an unrepresentable sender rule or a required gateway
+such as Iron. Never strip a grant or relax a rule to make the check pass.
+Resolve any uncertainty about effective settings or other copies first.
+
+1. Arrange a quiet window with the owner and a way to disable each host
+   independently. Keep the original installation recoverable. Identify
+   scheduled jobs, service restarts, other signers, cloned VMs and restores.
+2. Have the administrator prepare an [unused unprivileged account](service-accounts.md#dedicated-account)
+   with a private home and the [supported Pi tools](pi.md#host-prerequisites).
+   Use the same CLI build, operator login and state directory throughout.
+   Check `buzz-server adopt --help` and run
+   `buzz-server doctor --account buzz-assistant --harness pi`.
+   Allow for explicit operator sudo and the pinned worker downloads during staging.
+3. Confirm relay admission, synchronized clocks and an existing channel
+   shared by the owner and agent. Record its lowercase UUID and the agent's
+   **public** key independently. The relay must support signed `/query`
+   readback from the destination operator, including during rollback.
+   Check that the current signed agent profile already matches the source.
+
+## Prepare the transfer
+
+Use `assistant` as the new local ID in this example. Substitute your actual
+public values, account, paths and channel. Freeze the source settings
+through the handover. Retrieve them privately from the effective standalone
+launch configuration, including overrides. Check them against your own
+trusted record of the relay, profile, owner and eligible senders.
+
+### Original host and dedicated account
+
+Use an authenticated, encrypted channel between the original key custodian
+and the **destination dedicated account**. Verify both endpoints and protect
+any staging copies and backups at rest. Keep key bytes out of commands,
+environment variables, operator files, shell history, chat and logs.
+Do not transfer a home directory, service file, environment dump or provider
+login. Leave the original key in place for rollback.
+
+Deliver exactly this tree under the dedicated account's home. The dedicated
+UID must own both directories (0700) and both regular files (0600). Use
+single-link files and no symlinks. Keep other transfers out of this directory.
+
+```text
+~/.buzz-server-adopt/
+└── assistant/
+    ├── identity.key
+    └── source.json
+```
+
+- `identity.key` holds the original private key as 64 lowercase hex digits
+  or a lowercase `nsec`, with at most one trailing LF. Use the original
+  account's secure file export or backup system. Never paste it into a CLI.
+- `source.json` is the key custodian's explicit record of the effective
+  source settings. The CLI compares it to independent operator inputs.
+  It cannot inspect the old host, execute its launch script or discover
+  omitted overrides. Set `owner_auth` to `null` only after confirming
+  **no grant**. Use the exact fields below and lowercase hex public keys.
+
+```json
+{
+  "version": 1,
+  "bridge": "buzz-acp",
+  "harness": "claude-code",
+  "identity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "relay_url": "wss://relay.example.org",
+  "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "profile": {"name": "Assistant", "about": "Research assistant", "avatar": ""},
+  "sender_policy": {"mode": "owner-only", "allowlist": []},
+  "owner_auth": null
+}
+```
+
+### Destination operator
+
+Use `umask 077`. Prepare a private `pi.json` and a separate reviewed UTF-8
+prompt of at most 64 KiB. Use your own approved settings independently
+of the transfer. Both files must be yours, mode 0600, without links.
+Use an absolute prompt path and a credential-free `wss://` relay URL.
+
+```json
+{
+  "relay_url": "wss://relay.example.org",
+  "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "profile": {"name": "Assistant", "about": "Research assistant", "avatar": ""},
+  "sender_policy": {"mode": "owner-only", "allowlist": []},
+  "prompt_file": "/home/operator/private/pi-prompt.txt",
+  "harness": {"kind": "pi", "command": "/usr/local/bin/pi-acp"},
+  "provider": {"kind": "pi-managed"}
+}
+```
+
+Specify the [sender policy](quickstart.md#sender-policy) on **both** sides,
+even for `owner-only`. That mode includes verified same-owner agents.
+For `allowlist` use the exact same ordered list of public keys. Use
+`anyone` with an empty list only if that was already the authorized policy.
+Ensure the original bridge enforces equivalent rules.
+
+## Preview and stage
+
+Set `agent` to the independently verified public key (lowercase hex or
+`npub`) and `channel` to the shared channel UUID. Preview runs locally.
+It checks vacancy, compares every retained setting and derives the public
+key under the dedicated UID. It reserves nothing and contacts no relay.
+
+```sh
+buzz-server adopt preview assistant --account buzz-assistant \
+  --expect-identity "$agent" --channel "$channel" --config pi.json
+```
+
+Check the public key, account, source harness, owner, channel, sender
+access and private files. A mismatch or occupied destination calls for
+investigation. Never overwrite the target or generate a replacement key.
+Use the printed stage command. With the preview code in `approval` it is
+
+```sh
+buzz-server adopt stage assistant --account buzz-assistant \
+  --expect-identity "$agent" --channel "$channel" --config pi.json \
+  --approve "$approval"
+```
+
+Stage rechecks the plan, including the host, binding and prompt bytes.
+It installs the identity as the dedicated user without replacing an existing
+key. Expect **Pi staged and stopped, autostart off**. Keep the transfer and
+approved prompt intact through staging. The private operator receipt records
+the plan, public values, prompt path and checksum, progress and reply IDs.
+It contains neither the signing key nor the prompt text.
+
+## Try Pi
+
+1. Run `buzz-server inference configure assistant` while stopped. Use
+   `/login`, `/model` and `/quit` to [set up Pi privately](pi.md).
+   Verify access, model selection, relay admission and permissions yourself.
+   **Pi can execute commands unattended and read the dedicated account's
+   files, including its key.** The trial can respond in all joined channels
+   allowed by the existing policy. The selected channel scopes the proof.
+2. Finish active turns. Stop the original, disable automatic restarts and
+   independently prevent every other copy from running. For example,
+   power off the original VM and block automated restarts and restores.
+   Verify the process is gone and the exclusion will survive a reboot.
+   Keep the original excluded for as long as Pi can run.
+3. Only after both checks, confirm them and start the trial.
+
+```sh
+buzz-server adopt start assistant --source-excluded --access-ready
+```
+
+The CLI checks the staged definition and the latest signed profile before
+the worker can publish its own profile. It requires an unambiguous agent
+profile with `display_name`, `about`, `picture`, `is_agent: true` and no
+tags. A string `nip05` is preserved. Missing, extra or conflicting data
+blocks startup. The ready service has autostart off. A running trial can
+restart on failure, which invalidates the previous challenge.
+
+**On the configured owner's device**, check the identity and relay. Use
+the printed [Buzz CLI](quickstart.md#first-reply) command once. It starts
+a new thread in the selected channel. The `--mention` flag puts the agent
+key in a signed tag. Adding an inline `@mention` or any other text changes
+the request and fails verification. Wait for one reply containing only the code.
+
+```sh
+buzz-server adopt finish assistant
+buzz-server status assistant
+```
+
+Finish reads the relay directly. It checks the signed request and reply,
+freshness, authors, channel, parent ID, exact answer and same running
+service invocation. It enables autostart only after verification. A missing
+reply, error, duplicate, full result page or ambiguous thread fails the
+check. This establishes what the relay returned at verification time.
+Keep watching for late replies and keep the original excluded.
+
+## After an interruption
+
+```sh
+buzz-server adopt status assistant
+buzz-server status assistant
+buzz-server adopt resume assistant
+```
+
+`adopt status` reads the last local receipt without sudo or network access.
+Use ordinary `status` to inspect the service once installed. `resume`
+rechecks interrupted work. It can complete a pending install, enablement,
+exclusion or retirement. It never repeats an uncertain start. For scripts,
+put `--json` before `adopt` and inspect `data.step` and `data.next`.
+
+| Last step or problem | Safe next action |
+| --- | --- |
+| No receipt after preview | Check the inputs and preview again. |
+| Reserving, importing or installing | Restore the original inputs and run `adopt resume`. Leave partial data in place. |
+| Startup uncertain | Keep the original offline. Check live status and resume to observe the running trial. |
+| No reply yet | Wait for relay delivery and retry `adopt finish` without resending the request. A failed check can leave Pi running. |
+| Failed or restarted trial | Keep the source excluded. Run `buzz-server stop assistant`, verify stopped and disabled, inspect new work and fix access. Repeat `adopt start` with both confirmations for a fresh code, or exclude Pi below. |
+| Exclusion uncertain or state inconsistent | Prevent both workers from running. Investigate the service, processes and private records before proceeding. Never clear a receipt to bypass a check. |
+
+## Return to the original
+
+Use this path from a staged worker, a failed trial or a completed handover
+while the original is still recoverable. Keep the source stopped.
+
+```sh
+buzz-server adopt exclude assistant
+```
+
+Wait for **Destination service absent, managed restarts blocked**. The CLI
+stops and disables Pi, checks the process group through systemd's cgroup,
+removes the unit and checks its absence. A stop alone is insufficient.
+Review any new files, messages and external effects before resuming work.
+
+Independently prevent all destination workers and other copies from
+running. Check other supervisors, login sessions and restores. Keep the
+operator's relay access and the dedicated account's local signing helper
+available for readback. For example, an administrator can block the
+dedicated UID's network access and other launch paths while allowing the
+operator's fixed local checks. **If uncertain, leave both offline.**
+
+```sh
+buzz-server adopt rollback assistant --destination-excluded
+```
+
+Wait for successful revalidation and a **new** challenge. Only then start
+the original standalone worker with its original supervisor. Keep Pi
+excluded. As the owner use the same channel and another new thread, with
+the new exact request. Wait for one reply containing only the new code.
+
+```sh
+buzz-server adopt verify-return assistant
+```
+
+This rechecks destination exclusion and the signed profile and thread.
+If readback fails, keep Pi excluded. Retry verification after delivery.
+If a new challenge is needed, repeat `adopt rollback` with confirmed
+exclusion and leave an already running original alone.
+
+**Returned** retires the held service. Ordinary start and release stay
+blocked. Reconcile the retained workspace, sessions and external effects
+privately. Revoke unused access and secure or retire transfer copies,
+partial staging directories and backups under your retention policy.
+`buzz-server delete assistant` after retirement removes management while
+preserving private data, the reserved ID and the account.

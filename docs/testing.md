@@ -13,7 +13,7 @@ agent, use the [operator guide](quickstart.md#if-no-reply-appears).
 | Provider or relay | [Goose](#goose-focused-offline-checks) · [Harnesses, Pi reboot and Iron](integration-tests.md) · [Signed replies](#owner-enrollment-and-signed-replies) |
 | Hosted agents | [Reproduce the Desktop and provider trial](hosted-trial.md) · [Check pilot readiness](hosted-trial.md#before-a-pilot) |
 | Fleet operations | [Inspection and holds](#fleet-inspection-and-control) · [Monitoring](#outbound-monitoring) · [Protected upgrades](#protected-worker-maintenance) · [Charters](#shared-charters) |
-| Moving or retiring agents | [Pi recovery](#dedicated-pi-recovery) · [Offline move](#offline-move-checks) · [Operator trials](#retirement-and-operator-trials) |
+| Moving or retiring agents | [Standalone adoption](#standalone-adoption) · [Pi recovery](#dedicated-pi-recovery) · [Offline move](#offline-move-checks) · [Operator trials](#retirement-and-operator-trials) |
 | Release preparation | [Maintainer checklist](releasing.md) |
 
 ## Fleet inspection and control
@@ -82,6 +82,39 @@ resume, verification, apply and rollback. The plan must stay paused before
 idle confirmation and refuse verification until fresh proxy evidence
 is confirmed. Qualify actual release pairs, external runtimes, firewall
 isolation and gateway policy separately before production use.
+
+## Standalone adoption
+
+Run the [CLI tests](../tests/test_adoption.py), [private transfer tests](../tests/test_adoption_data.py)
+and [signed readback tests](../tests/test_adoption_reply.py) in the bounded
+suite. Check the [operator procedure](adopt.md) with a disposable key.
+Interrupt reservation, import, unit installation, start, enable and
+exclusion. Resume must reconcile the same attempt. A changed policy,
+profile, key, invocation or thread must never qualify the worker.
+
+Use the same verified Buzz binaries, private npm stage and Node as the
+[adapter trials](integration-tests.md). Run the [round trip](../scripts/acceptance_adopt.py)
+as a non-root user in a fresh loopback-only network namespace on disposable
+Ubuntu amd64. Follow [Verify](../.github/workflows/verify.yml) for the
+systemd limits of 2 GiB, 256 tasks, 150% CPU and 240 seconds.
+
+```sh
+timeout 240s /usr/bin/python3 -IB scripts/acceptance_adopt.py \
+  --disposable --stage "$stage" --tools "$tools" --node "$node"
+```
+
+Expect one signed standalone Claude Code reply, refusal of a wrong key
+and occupied destination, interrupted import and startup, and a silent
+Pi trial that cannot enable autostart. The retry must produce one signed
+Pi reply under the same key. Withdraw the service, verify the original
+Claude Code worker's fresh signed reply and check that Pi work and an
+unrelated agent remain intact.
+
+This uses the actual CLI, Buzz bridge and adapters with a local relay and
+scripted model endpoints. It substitutes the account, system manager,
+installation paths, sign-in, transfer and independent host exclusion.
+Qualify these separately with disposable accounts on the intended host
+pair. The fixture cannot establish real host isolation or provider access.
 
 ## Dedicated Pi recovery
 
