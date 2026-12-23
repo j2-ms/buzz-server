@@ -135,23 +135,30 @@ class TransferTests(unittest.TestCase):
               patch.object(account_target, "PAYLOAD", self.dest.data),
               patch.object(account_target, "modules", return_value=store),
               patch("buzz_server.runtime.prepare")):
+            seed.chmod(0o400)
+            with self.assertRaises(ValueError):
+                account_target.apply()
+            seed.chmod(0o600)
             atomic(seed, json.dumps(replacement, separators=(",", ":")).encode())
             with self.assertRaises(ValueError):
                 account_target.apply()
             self.assertFalse(definition.exists())
             atomic(seed, raw)
-            with patch.object(Path, "unlink", side_effect=InterruptedError), self.assertRaises(InterruptedError):
-                account_target.apply()
+            # Lose the acknowledgement after writing the definition.
+            account_target.apply()
+            self.assertTrue(seed.exists())
         doc = store.load("trial")
         self.assertTrue(doc["owner_auth"] == tag)
         for path in (self.dest.work, self.dest.pi, self.dest.root / "home/.config", self.dest.root / "home/.local/share"):
             path.mkdir(parents=True, exist_ok=True)
         self.assertTrue(recovery_data.inspect(self.dest, "reconcile", ATTEMPT, self.public, config=self.config,
                                               prompt=self.prompt, revision=1, grant_sha256=digest))
-        self.check("stage")
         atomic(seed, b"[]")
         self.refused("stage")
-        seed.unlink()
+        self.assertEqual(seed.read_bytes(), b"[]")
+        atomic(seed, raw)
+        self.check("stage")
+        self.assertFalse(seed.exists())
         self.check("stage")
         self.check("check")
         self.refused("check", grant_sha256=None)

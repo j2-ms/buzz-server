@@ -141,11 +141,6 @@ def definition(fd, root, ident, request):
         tag = doc.get("owner_auth")
         require(grant_digest(tag, request) == request["grant_sha256"], "grant")
         expected["owner_auth"] = tag
-        # An interrupted apply can leave the seed beside the committed definition.
-        if "owner-auth.json" in names(fd):
-            require(read(fd, "owner-auth.json", 512)[1] == encode(tag).rstrip(b"\n"), "grant")
-    elif request["operation"] in {"adopt-check", "adopt-stage"}:
-        require("owner-auth.json" not in names(fd), "grant")
     require(encode(doc) == encode(expected), "definition")
     if request["operation"] in {"adopt-check", "adopt-stage"}:
         require(doc["desired"] == request["desired"], "definition")
@@ -153,6 +148,13 @@ def definition(fd, root, ident, request):
         require(hashlib.sha256(prompt).hexdigest() == request["prompt_sha256"], "definition")
     elif not request["approved"]:
         require(read(fd, "user-prompt.txt", 65536)[1] == request["prompt"].encode("utf-8"), "definition")
+    # Consume the private import only after verifying the committed definition.
+    # Publication retries take this same path after a lost apply acknowledgement.
+    if request["operation"] in {"adopt-check", "adopt-stage"} and "owner-auth.json" in names(fd):
+        require(request["operation"] == "adopt-stage" and "owner_auth" in expected, "grant")
+        require(read(fd, "owner-auth.json", 512)[1] == encode(expected["owner_auth"]).rstrip(b"\n"), "grant")
+        os.unlink("owner-auth.json", dir_fd=fd)
+        os.fsync(fd)
 
 
 def bucket(work):
@@ -314,9 +316,7 @@ def grant_digest(tag, request):
 
 def fresh_pi(fd):
     """Before first publication only. No inherited work, sessions, settings or provider login."""
-    # definition() already verified the optional seed against the approved grant.
-    require(set(names(fd)) - {"owner-auth.json"} ==
-            {"definition.json", "home", "identity.key", "user-prompt.txt", "work"}, "occupied")
+    require(names(fd) == ["definition.json", "home", "identity.key", "user-prompt.txt", "work"], "occupied")
     with folder(fd, "work") as work:
         verify_tree(work, {})
     with folder(fd, "home") as home:

@@ -118,8 +118,9 @@ def stopped(manager, doc):
 
 def check_pi(manager, doc, receipt, *, staging=False):
     plan = receipt.plan
+    installed = {k: doc[k] for k in ("enrolled_owner", "owner_expires", "owner_full") if k in doc}
     require((doc["phase"] == "ready" or staging and doc["phase"] == "creating")
-            and doc["revision"] == 1 and {k: doc[k] for k in ("enrolled_owner", "owner_expires", "owner_full") if k in doc} == enrollment(plan)
+            and doc["revision"] == 1 and installed == enrollment(plan)
             and not any(k.endswith("_pending") and k != "adoption_pending" for k in doc)
             and config.sender_policy(doc) == plan["config"]["sender_policy"]
             and "iron" not in doc and "hold" not in doc and manager.supervisor.payload is not None)

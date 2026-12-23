@@ -133,8 +133,8 @@ def validate(record, ident):
             and isinstance(step, str) and step in STEPS)
     plan = record["plan"]
     require(isinstance(plan, dict) and ("grant_sha256" not in plan or digest(plan["grant_sha256"], 64))
-            and set(plan) - {"grant_sha256"} == {"id", "account", "uid", "home", "host", "identity", "channel", "config",
-                                                    "prompt_sha256", "source_harness"})
+            and set(plan) - {"grant_sha256"} == {
+                "id", "account", "uid", "home", "host", "identity", "channel", "config", "prompt_sha256", "source_harness"})
     require(plan["id"] == ident and digest(plan["host"], 64) and digest(plan["identity"], 64)
             and digest(plan["prompt_sha256"], 64) and plan["source_harness"] in config.HARNESS_NAMES
             and isinstance(plan["account"], str) and re.fullmatch("[a-z_][a-z0-9_-]{0,31}", plan["account"])

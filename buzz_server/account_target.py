@@ -187,7 +187,8 @@ def apply():
             seed = root / "owner-auth.json"
             if "grant_sha256" in REQUEST:
                 from buzz_server.identity import verify_full_grant
-                require(seed.lstat().st_nlink == 1)
+                info = seed.lstat()
+                require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
                 raw = read_private(seed, 512)
                 tag = json.loads(raw)
                 require(hashlib.sha256(raw).hexdigest() == REQUEST["grant_sha256"]
@@ -209,8 +210,6 @@ def apply():
             prepare(store, doc, snapshot=False, tools=PAYLOAD)
         if adopting:
             write_json(root / "definition.json", doc, create_only=True)
-            if "owner_auth" in doc:
-                seed.unlink()
         else:
             store.save(doc)
     return {"identity": doc["identity"], "revision": doc["revision"]}

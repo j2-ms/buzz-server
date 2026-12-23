@@ -328,7 +328,7 @@ def exercise(host, source, args, relay, owner, outsider, gateway, model):
     require(preview["vacant"] and not preview["reserved"] and not host.data.exists() and not host.bindings.path(ID).exists())
     require(preview["identity"] == key and preview["owner"] == owner[1] and preview["source_harness"] == "claude-code")
     require(preview["sender_policy"] == {"mode": "owner-only", "allowlist_count": 0})
-    require(preview["owner_grant"] == "full" and "trust_full_grant" in preview["required"])
+    require(preview["owner_grant"] == {"state": "permanent", "scope": "full"} and "trust_full_grant" in preview["required"])
     staging = ("stage", *options, "--approve", preview["approval"])
     adopt(*staging, success=False)
     require(not host.bindings.path(ID).exists() and not host.data.exists())
