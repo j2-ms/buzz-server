@@ -50,7 +50,7 @@ assets, change live services or call providers or relays.
 
 ## Collect evidence for review
 
-For every v0 release, compare **all changes since the last stable tag**, not
+For every release, compare **all changes since the last stable tag**, not
 just the version bump. Include the release notes, commit, asset sizes and
 SHA-256 digests, test results and limits in the PR. Require passing CI and
 independent approval on the exact candidate. Rebuild and recheck after changes.
@@ -59,20 +59,21 @@ than repeating successful checks locally. A skipped job is not a pass.
 
 ### Choose additional trials
 
-Test the behavior at risk. Do not repeat the whole VM and operator test
-plan for every version. For example, a version bump alone needs the build
-and public install checks, not a reboot. A change to autostart needs a real
-reboot, not just a restart of the user manager.
+Choose trials by behavior, not by filename. Changing only the version in
+`scripts/bootstrap.py` needs no extra installer trial: CI checks version
+agreement and runs the [bootstrap tests](../tests/test_bootstrap.py).
+Changing autostart needs a real reboot, not just a user-manager restart.
 
 | What changed? | What to exercise |
 | --- | --- |
-| Installer, update or packaging | [Clean install, rejected download and upgrade](testing.md#first-install-bootstrap-checks) from the previous stable CLI. Check retained identity and state. Use a fresh OS for new host prerequisites. |
+| Installer, updater or packaging behavior | [Test a clean install, a rejected download and an upgrade](testing.md#first-install-bootstrap-checks) from the previous stable CLI. Check identity and retained state. Use a fresh OS for new host prerequisites. |
+| Saved state or backup format | Upgrade a disposable installation with existing state from the previous stable CLI. Check identity and retained data. For backup changes, test restore with the documented version. Record [downgrade and rollback limits](releases.md#before-upgrading). |
 | Worker, harness or service lifecycle | [Both disposable modes](testing.md#disposable-lifecycle-test). For changes to dedicated accounts, boot or rollback, run the affected [dedicated worker checks](testing.md#qualify-a-dedicated-worker-release), including signed replies after a switch or rollback. |
-| Identity, grants, moves or retirement | Exercise the affected [move or recovery path](testing.md) and its failure cases. Check that authority is preserved and only one worker can run. Test actual host isolation before relying on it. |
+| Identity, grants, moves or retirement | Test the affected [adoption](testing.md#standalone-adoption), [recovery](testing.md#dedicated-pi-recovery), [offline move](testing.md#offline-move-checks) or [retirement](testing.md#retirement-and-operator-trials) path and its failure cases. Check authority and verify only one worker can run. Test actual host isolation before relying on it. |
 | First use or operator workflow | Ask an [uncoached operator](testing.md#retirement-and-operator-trials) to reach the changed outcome. An installer smoke test alone leaves that journey untested. |
 
-Record the platform, tool versions and what was simulated. For v0, the
-maintainer may defer an additional trial for a specific release. Record
+Record the platform, tool versions and what was simulated. The maintainer
+may defer an additional trial for a specific v0 release only. Record
 what remains untested and the risk in the PR or release notes. This does
 not waive failed checks, independent review or artifact verification.
 Never claim untested support. Live models and production relays still
