@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import worker_payload
+from . import config as definitions, worker_payload
 from .errors import Error
 
 
@@ -15,6 +15,51 @@ FAILURES = {
 }
 
 
+def _request(commands, request):
+    payload = json.dumps([commands.binding.document(), request], ensure_ascii=False).encode()
+    if len(payload) > 512 * 1024:
+        raise Error("recovery_data", "The private recovery request exceeds 512 KiB.")
+
+    # Use this CLI's verifier. A fresh destination has no worker installed.
+    identity_source = worker_payload.source("identity").replace("from .errors import Error", worker_payload.source("errors"))
+    program = worker_payload.source("recovery_target").replace("from .identity import public, decode_key", identity_source)
+    return commands.target(program + "\nmain()\n", input=payload)
+
+
+def adoption(commands, operation, plan, *, attempt=None, desired=None):
+    """Compare the private source with operator inputs. Only a known harness label can come back."""
+    if operation not in ("preview", "import", "check"):
+        raise ValueError()
+    config = plan["config"].copy()
+    config["prompt_file"] = "/user-prompt.txt"
+    if operation == "check":
+        definitions.preserve_sender_policy(config, {})
+    request = {"operation": "adopt-" + operation, "config": config, "identity": plan["identity"],
+               "source_harness": plan.get("source_harness"), "attempt": attempt, "desired": desired,
+               "prompt_sha256": plan["prompt_sha256"], "revision": 1, "approved": False}
+    raw = _request(commands, request)
+    errors = {
+        "identity": "The transferred key does not match the expected Buzz public key.",
+        "source": "Check source.json against the original key, relay, owner, profile and explicit sender policy. "
+                  "Only one standalone agent without a signing grant is supported.",
+        "definition": "The staged Pi settings, prompt or desired state differ. Keep both workers offline.",
+        "occupied": FAILURES["occupied"],
+        "data": "Check the dedicated account's private transfer, file modes, key format and OpenSSL. See docs/adopt.md.",
+    }
+    # All possible responses have a fixed wire representation. Never echo target output.
+    for reason, message in errors.items():
+        if raw == (json.dumps({"error": reason}) + "\n").encode():
+            raise Error("adoption_data", message)
+    if operation == "check":
+        if raw == b'{"checked": true}\n':
+            return
+    else:
+        for kind in definitions.HARNESS_NAMES:
+            if (operation == "preview" or kind == plan["source_harness"]) and raw == (json.dumps({"harness": kind}) + "\n").encode():
+                return kind
+    raise Error("target_report", "The dedicated account did not confirm the expected adoption data.")
+
+
 def inspect(commands, operation, attempt, identity, *, config=None, prompt=None, revision=None,
             approved=False, expected=None):
     if (operation not in OPERATIONS or not isinstance(attempt, str) or not re.fullmatch("[0-9a-f]{32}", attempt)
@@ -24,14 +69,7 @@ def inspect(commands, operation, attempt, identity, *, config=None, prompt=None,
         raise Error("recovery_data", "Invalid private recovery request. Check the attempt and expected digest.")
     request = {"operation": operation, "attempt": attempt, "identity": identity, "config": config, "prompt": prompt,
                "revision": revision, "approved": approved, "expected": expected}
-    payload = json.dumps([commands.binding.document(), request], ensure_ascii=False).encode()
-    if len(payload) > 512 * 1024:
-        raise Error("recovery_data", "The private recovery request exceeds 512 KiB.")
-
-    # Use this CLI's verifier. A fresh destination has no worker installed.
-    identity_source = worker_payload.source("identity").replace("from .errors import Error", worker_payload.source("errors"))
-    program = worker_payload.source("recovery_target").replace("from .identity import public", identity_source)
-    raw = commands.target(program + "\nmain()\n", input=payload)
+    raw = _request(commands, request)
     try:
         if len(raw) > 512:
             raise ValueError()

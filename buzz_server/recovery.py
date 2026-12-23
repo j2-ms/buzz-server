@@ -419,6 +419,8 @@ def execute(args):
                                 f"{args.id} --{other}-excluded --access-ready")
         return data
     with store.lock():
+        from . import adoption_record
+        require(not adoption_record.pending(store, args.id), adoption_record.busy(args.id))
         bindings = Bindings(store)
         if args.action in {"capture", "preview", "backup"}:
             return preview(args, store, bindings)

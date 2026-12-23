@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-from . import account_lifecycle as lifecycle, config, recovery_record
+from . import account_lifecycle as lifecycle, adoption_record, config, recovery_record
 from .account_deployment import digest
 from .accounts import Bindings
 from .errors import Error
@@ -53,8 +53,9 @@ class Target:
         binding = bindings.load(ident)
         doc = self.doc = lifecycle.load(bindings, ident)
         self.require(doc["phase"] == "ready" and "hold" not in doc and "recovery" not in doc
-                     and not any(key.endswith("_pending") for key in doc) and not recovery_record.pending(store, ident),
-                     f"Check buzz-server status {ident}. Resolve holds, recovery or unfinished changes first.")
+                     and not any(key.endswith("_pending") for key in doc) and not recovery_record.pending(store, ident)
+                     and not adoption_record.pending(store, ident),
+                     f"Check buzz-server status {ident}. Resolve holds, adoption, recovery or unfinished changes first.")
         manager = self.manager = lifecycle.Lifecycle(store, binding, interactive=interactive, doc=doc)
         self.authenticated = False
         supervisor = manager.supervisor

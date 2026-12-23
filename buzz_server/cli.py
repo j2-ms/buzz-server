@@ -43,10 +43,11 @@ def parser():
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
-    from . import charter_cli, fleet, iron, maintenance_cli, monitor, move, recovery
+    from . import adoption_cli, charter_cli, fleet, iron, maintenance_cli, monitor, move, recovery
     charter_cli.register(commands, Parser)
     maintenance_cli.register(commands, Parser)
     recovery.register(commands, Parser)
+    adoption_cli.register(commands, Parser)
     fleet.register(commands, Parser)
     monitor.register(commands, Parser)
     iron.register(commands, Parser)
@@ -279,6 +280,9 @@ def execute(args):
     if args.operation == "recover":
         from . import recovery
         return recovery.execute(args)
+    if args.operation == "adopt":
+        from . import adoption
+        return adoption.execute(args)
     if args.operation == "account-plan":
         plan = account_plan(args.account)
         if args.id:
@@ -362,7 +366,8 @@ def execute(args):
                      else store.lock())
     with account_guard:
         if hasattr(args, "id") and args.id:
-            from . import recovery
+            from . import adoption, recovery
+            adoption.guard(store, args)
             recovery.guard(store, args)
         if args.operation == "create" and args.account:
             return create_dedicated(args, bindings, selected, dedicated_guided, expected_identity)
@@ -446,6 +451,8 @@ def execute(args):
         if args.operation == "list":
             return {"agents": separate + [view(store, supervisor, store.load(ident)) for ident in store.ids()]}
         if args.operation == "create":
+            from . import adoption
+            adoption.guard(store, args)
             if bindings.path(args.id).exists() or bindings.path(args.id).is_symlink():
                 raise Error("already_exists", "This ID is reserved by a dedicated-account binding.")
             directory = store.directory(args.id)
@@ -608,6 +615,9 @@ def render(operation, data):
     if operation == "recover":
         from . import recovery
         return recovery.render(data)
+    if operation == "adopt":
+        from . import adoption_cli
+        return adoption_cli.render(data)
     if operation == "stop" and data.get("iron_pending"):
         return (f"{data['id']} stopped. The Iron change remains pending.\n"
                 f"Finish with buzz-server iron connect {data['id']} --resume.")
@@ -653,6 +663,11 @@ def render(operation, data):
         if data.get("retired"):
             return (f"{data['id']} · Retired on this host. The service is absent and cannot be released.\n"
                     f"Buzz identity: {data['identity']}\nPrivate files and external access remain.")
+        if data.get("adoption_active"):
+            ident = data["id"]
+            return (f"{ident} · Adoption in progress · system unit {data['service_state']}\n"
+                    f"Buzz identity  {data['identity']}\n"
+                    f"Check the last verified step with buzz-server adopt status {ident}.")
         if data.get("recovery_active"):
             ident = data["id"]
             return (f"{ident} · Recovery in progress · system unit {data['service_state']}\n"
@@ -720,6 +735,9 @@ def render(operation, data):
             lines.append(f"To verify a reply in Buzz, follow {FIRST_REPLY_URL}")
         return "\n".join(lines)
     if operation == "inference":
+        if data.get("adoption_active"):
+            return (f"{data['id']} · Pi setup closed. Confirm access and model selection privately.\n"
+                    f"Keep Pi stopped until the source is excluded. Run buzz-server adopt status {data['id']}.")
         if "login_deadline" in data:
             from . import fleet
             if data["login_deadline"] is None:
@@ -767,7 +785,7 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if (operation not in {"move", "recover", "fleet", "monitor", "iron", "hold", "release", "charter", "maintain"}
+        if (operation not in {"adopt", "move", "recover", "fleet", "monitor", "iron", "hold", "release", "charter", "maintain"}
                 and (operation != "doctor" or not args.account)
                 and (operation != "inference" or args.inference_operation != "remind")):
             release.before_command(prefix, operation, structured,

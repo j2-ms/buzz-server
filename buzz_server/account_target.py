@@ -142,6 +142,15 @@ def apply():
     validate_relay_transport(config["relay_url"])
     with store.lock():
         marker = root / ".creation"
+        if "adoption" in REQUEST:
+            # Only the no-replace import for this attempt can seed an adoption.
+            # A completed apply is reconciled separately, never overwritten.
+            receipt = read_private(Path(BINDING["data"]) / ".adoption.json", 256)
+            require(json.loads(receipt) == {"version": 1, "attempt": REQUEST["adoption"]})
+            require(REQUEST["identity"] is not None and not os.path.lexists(root / "definition.json"))
+            require(not os.path.lexists(marker))
+            if os.path.lexists(root / "user-prompt.txt"):
+                require(read_private(root / "user-prompt.txt", 65536) == REQUEST["prompt"].encode("utf-8"))
         if (root / "definition.json").exists():
             doc = store.load(ident)
             require(doc["desired"] == "stopped")

@@ -16,6 +16,9 @@ from .errors import Error
 from .identity import schnorr_sign, schnorr_verify
 
 
+RESPONSE_LIMIT = 128 * 1024
+
+
 def owner_digest(agent, conditions):
     return sha256(f"nostr:agent-auth:{agent}:{conditions}".encode()).digest()
 
@@ -71,7 +74,8 @@ def relay_tls_context():
     return context
 
 
-def post(relay, endpoint, value, key, pubkey):
+def post_request(relay, endpoint, value, nonce):
+    """Bind a NIP-98 proof to the exact target, method, nonce and body."""
     secure = relay.scheme == "wss"
     scheme = "https" if secure else "http"
     default_port = 443 if secure else 80
@@ -84,8 +88,43 @@ def post(relay, endpoint, value, key, pubkey):
     path = quote(relay.path.rstrip("/") + endpoint, safe="/%:@!$&'()*+,;=")
     body = json_bytes(value)
     tags = [["u", f"{scheme}://{authority}{path}"], ["method", "POST"],
-            ["nonce", token_hex(16)], ["payload", sha256(body).hexdigest()]]
-    proof = signed_event(key, pubkey, 27235, "", tags, int(time.time()))
+            ["nonce", nonce], ["payload", sha256(body).hexdigest()]]
+    return secure, host, port, path, body, tags
+
+
+def _complete_body(response):
+    """Accept only a complete, unambiguous relay result for adoption."""
+    headers = response.headers
+    lengths = headers.get_all("Content-Length", [])
+    transfers = headers.get_all("Transfer-Encoding", [])
+    if response.status != 200 or headers.defects or "Content-Range" in headers:
+        raise ValueError()
+    if transfers:
+        if lengths or len(transfers) != 1 or transfers[0].lower() != "chunked" or not response.chunked:
+            raise ValueError()
+        # http.client checks for a final zero chunk. A fixed output buffer
+        # bounds decoding independently of the supplied chunk sizes.
+        data = bytearray(RESPONSE_LIMIT + 1)
+        size = response.readinto(data)
+        if size > RESPONSE_LIMIT or not response.isclosed():
+            raise ValueError()
+        return bytes(data[:size])
+    if len(lengths) != 1 or not re.fullmatch("[0-9]+", lengths[0]):
+        raise ValueError()
+    size = int(lengths[0])
+    if size > RESPONSE_LIMIT or response.length != size:
+        raise ValueError()
+    data = response.read(size)
+    if len(data) != size:
+        raise ValueError()
+    return data
+
+
+def post_signed(request, proof, *, complete=False):
+    """Send one signed request. Leave strict response decoding to the caller."""
+    secure, host, port, path, body, tags = request
+    if proof["tags"] != tags:
+        raise ValueError()
     headers = {"Authorization": "Nostr " + b64encode(json_bytes(proof)).decode("ascii"),
                "Content-Type": "application/json"}
     connection = (HTTPSConnection(host, port, timeout=10, context=relay_tls_context())
@@ -94,13 +133,20 @@ def post(relay, endpoint, value, key, pubkey):
     with closing(connection):
         connection.request("POST", path, body, headers)
         with connection.getresponse() as response:
+            if complete:
+                return _complete_body(response)
             if not 200 <= response.status < 300:
                 raise ValueError("Profile request failed")
-            limit = 128 * 1024
-            payload = response.read(limit + 1)
-    if len(payload) > limit:
+            payload = response.read(RESPONSE_LIMIT + 1)
+    if len(payload) > RESPONSE_LIMIT:
         raise ValueError("Profile response exceeds limit")
-    return json.loads(payload)
+    return payload
+
+
+def post(relay, endpoint, value, key, pubkey):
+    request = post_request(relay, endpoint, value, token_hex(16))
+    proof = signed_event(key, pubkey, 27235, "", request[-1], int(time.time()))
+    return json.loads(post_signed(request, proof))
 
 
 def publish_profile(relay_url, profile, key, pubkey, *, owner_tag=None, principal=None):

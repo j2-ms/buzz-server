@@ -1,0 +1,318 @@
+"""Destination CLI and interlocks using synthetic NSS, worker, relay and system manager."""
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from buzz_server import account_lifecycle, adoption_record, adoption_reply, recovery_data
+from buzz_server import release
+from buzz_server.account_supervisor import AccountSystemd
+from buzz_server.errors import Error
+from buzz_server.storage import atomic, read_json, write_json
+import test_account_cli
+
+
+CHANNEL = "c9e8c578-d9bc-40bd-8c60-773e86e9a180"
+START = ("--source-excluded", "--access-ready")
+
+
+class AdoptionTests(unittest.TestCase):
+    def setUp(self):
+        self.host = host = test_account_cli.DedicatedCliTests()
+        self.addCleanup(host.doCleanups)
+        host.setUp()
+        for stage in host.upgrade_fixture():
+            self.enterContext(stage)
+        self.preflight = self.enterContext(patch("buzz_server.pi.preflight"))
+        self.vacant = self.enterContext(patch("buzz_server.move.check_target"))
+        self.destination = self.enterContext(patch("buzz_server.move.destination_id", return_value="8f" * 32))
+        self.private = self.enterContext(patch.object(recovery_data, "adoption", return_value="claude-code"))
+        self.profile = self.enterContext(patch.object(adoption_reply, "check_profile"))
+        self.verify = self.enterContext(patch.object(adoption_reply, "verify", return_value="4b" * 32))
+        self.name, self.key = "assistant", "cd" * 32
+        self.invoke = "af" * 16
+        self.config = {**read_json(host.config), "harness": {"kind": "pi", "command": "/usr/local/bin/pi-acp"},
+                       "provider": {"kind": "pi-managed"},
+                       "sender_policy": {"mode": "allowlist", "allowlist": ["de" * 32]}}
+        write_json(host.config, self.config)
+        self.options = ("--account", "fixture", "--config", str(host.config), "--expect-identity", self.key,
+                        "--channel", CHANNEL)
+        self.receipt = adoption_record.path(host.store, self.name)
+        self.manifest = account_lifecycle.manifest_path(host.bindings, self.name)
+
+    def call(self, action, *args, **kwargs):
+        return self.host.call("adopt", action, self.name, *args, **kwargs)
+
+    def preview(self):
+        return self.call("preview", *self.options)["approval"]
+
+    def stage(self):
+        result = self.call("stage", *self.options, "--approve", self.preview())
+        self.assertEqual(result["step"], "staged")
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
+        self.host.model.overrides["InvocationID"] = self.invoke
+        return result
+
+    def trial(self):
+        self.stage()
+        return self.call("start", *START)
+
+    def test_offline_preview_and_status_explain_scope_and_next_actions(self):
+        with patch.object(release, "before_command") as offers:
+            preview = self.call("preview", *self.options)
+            self.assertTrue(preview["vacant"])
+            self.assertFalse(preview["reserved"])
+            self.assertIn("sender_policy", preview["carries"])
+            self.assertIn("provider_credentials", preview["stays"])
+            self.assertIn("fresh_pi_access", preview["required"])
+            self.assertEqual(preview["owner"], self.config["owner"])
+            self.assertNotIn(self.config["relay_url"], str(preview))
+            self.assertIn(preview["approval"], preview["next"])
+            help_text = self.call("preview", *self.options, structured=False)
+            for text in ("Claude Code", "allowlist", "same-owner", "shell commands", "adopt stage", self.key):
+                self.assertIn(text, help_text)
+            self.assertFalse(self.receipt.exists() or self.host.bindings.path(self.name).exists())
+            self.assertIsNone(self.host.model)
+            self.profile.assert_not_called()
+            self.verify.assert_not_called()
+            self.assertEqual(self.call("status", success=False)["code"], "adoption_missing")
+            offers.assert_not_called()
+        result = self.stage()
+        self.assertEqual(result, self.call("status"))
+        self.assertEqual(Path(result["receipt"]), self.receipt)
+        self.assertEqual(self.receipt.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(self.host.prompt.read_text(), self.receipt.read_text())
+        self.assertTrue(self.host.call("status", self.name)["adoption_active"])
+        for command in ("status", "fleet"):
+            self.assertIn("adopt status assistant", self.host.call(command, self.name, structured=False))
+        self.assertEqual(self.host.call("fleet", "--attention")["agents"][0]["reasons"], ["adoption"])
+
+    def test_stage_rejects_stale_or_ambiguous_inputs_before_reservation(self):
+        approval = self.preview()
+        for patching in (patch.object(self.destination, "return_value", "38" * 32),
+                         patch.object(self.private, "return_value", "codex")):
+            with patching:
+                self.call("stage", *self.options, "--approve", approval, success=False)
+        self.call("stage", *self.options[:-1], "bd9d4e10-27d9-4642-9a8a-aef2f28c0925", "--approve", approval, success=False)
+        atomic(self.host.prompt, b"changed")
+        self.call("stage", *self.options, "--approve", approval, success=False)
+        for changes in ({"sender_policy": {"mode": "anyone", "allowlist": []}},
+                        {"owner": self.key}, {"relay_url": "ws://example.test"},
+                        {"provider": {"kind": "claude-code-managed"}}, {"owner_auth": None}):
+            write_json(self.host.config, {**self.config, **changes})
+            self.call("stage", *self.options, "--approve", approval, success=False)
+        write_json(self.host.config, {k: v for k, v in self.config.items() if k != "sender_policy"})
+        self.call("preview", *self.options, success=False)
+        write_json(self.host.config, self.config)
+        atomic(self.host.config, b'{"owner":"SYNTHETIC-PRIVATE",' + self.host.config.read_bytes()[1:])
+        self.call("preview", *self.options, success=False)
+        self.assertFalse(self.receipt.exists() or self.host.bindings.path(self.name).exists())
+        self.assertIsNone(self.host.model)
+
+    def test_reject_shared_identity_and_account_without_contacting_peer(self):
+        self.host.store.save({"id": "neighbor", "identity": self.key, "revision": 1,
+                              "version": 1, "desired": "stopped", "config": self.config})
+        self.call("preview", *self.options, success=False)
+        self.host.bindings.reserve("other", "fixture")
+        self.call("preview", *self.options, success=False)
+        self.assertIsNone(self.host.model)
+        self.assertFalse(self.host.bindings.path(self.name).exists())
+        self.vacant.assert_not_called()
+
+    def test_stage_and_trial_block_every_ordinary_start_path(self):
+        self.stage()
+        request, = self.host.requests
+        self.assertEqual(request[1]["identity"], self.key)
+        self.assertEqual(request[1]["config"]["sender_policy"], self.config["sender_policy"])
+        self.assertNotIn("creation_id", request[1])
+        self.assertEqual(read_json(self.manifest)["adoption_pending"], request[1]["adoption"])
+        before = self.host.model.effects.copy()
+        for command in (("start", self.name), ("restart", self.name), ("hold", self.name), ("release", self.name),
+                        ("delete", self.name), ("configure", self.name, "--config", str(self.host.config)),
+                        ("create", self.name, *self.options[:-2]), ("worker", "upgrade", self.name),
+                        ("prompt", "clear", self.name), ("owner", "clear", self.name)):
+            with self.subTest(command=command[0]):
+                self.assertEqual(self.host.call(*command, success=False)["code"], "adoption_active")
+        self.host.call("recover", "preview", self.name, "--config", str(self.host.config), success=False)
+        self.call("start", "--source-excluded", success=False)
+        self.call("start", "--access-ready", success=False)
+        self.assertEqual(self.host.model.effects, before)
+        self.profile.assert_not_called()
+        self.profile.side_effect = Error("adoption_profile", "The signed profile does not match.")
+        self.call("start", *START, success=False)
+        self.assertEqual(self.host.model.effects, before)
+        self.receipt.unlink()
+        self.assertEqual(self.host.call("start", self.name, success=False)["code"], "adoption_active")
+        self.assertEqual(self.host.model.effects, before)
+
+    def test_lost_reservation_ack_can_only_resume_the_same_attempt(self):
+        create = self.host.bindings.__class__.reserve
+
+        def interrupted(bindings, *args, **kwargs):
+            create(bindings, *args, **kwargs)
+            raise KeyboardInterrupt
+
+        with patch.object(self.host.bindings.__class__, "reserve", interrupted):
+            self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        self.assertFalse(self.manifest.exists())
+        self.assertEqual(self.call("status")["step"], "reserving")
+        self.host.call("create", self.name, *self.options[:-2], success=False)
+        self.call("preview", *self.options, success=False)
+        self.destination.return_value = "55" * 32
+        self.call("resume", success=False)
+        self.assertFalse(self.manifest.exists())
+        self.destination.return_value = "8f" * 32
+        self.assertEqual(self.call("resume")["step"], "staged")
+        self.assertEqual(self.host.model.effects.count("publish"), 1)
+
+    def test_lost_publication_ack_never_replays_private_configuration(self):
+        original = AccountSystemd.install
+
+        def interrupt(supervisor):
+            self.host.model.fail = "reload"
+            original(supervisor)
+
+        with patch.object(AccountSystemd, "install", interrupt):
+            self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        self.assertEqual(self.call("status")["step"], "installing")
+        self.assertEqual([r[0] for r in self.host.requests], ["apply"])
+        self.host.model.fail = None
+        self.assertEqual(self.call("resume")["step"], "staged")
+        self.assertEqual([r[0] for r in self.host.requests], ["apply"])
+        self.assertEqual(self.host.model.effects.count("publish"), 1)
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
+
+    def test_lost_start_and_enable_ack_do_not_replay_and_recheck_the_same_thread(self):
+        self.stage()
+        model = self.host.model
+        control = model.control
+
+        def lose_ack(operation):
+            control(operation)
+            if operation in {"start", "enable"}:
+                raise KeyboardInterrupt
+
+        with patch.object(model, "control", side_effect=lose_ack):
+            self.call("start", *START, success=False)
+            self.assertEqual(self.call("status")["step"], "starting")
+            self.call("start", *START, success=False)
+            trial = self.call("resume")
+            self.assertEqual(trial["step"], "trial")
+            self.assertEqual(self.call("resume"), trial)
+            self.assertTrue(model.active and not model.enabled)
+            self.call("finish", success=False)
+            self.assertEqual(self.call("status")["step"], "enabling")
+            self.assertTrue(model.enabled)
+            self.host.call("start", self.name, success=False)
+            self.verify.return_value = "d0" * 32
+            self.call("resume", success=False)
+            self.verify.return_value = "4b" * 32
+            result = self.call("resume")
+        self.assertEqual((model.effects.count("start"), model.effects.count("enable")), (1, 1))
+        self.assertEqual(result["step"], "complete")
+        self.assertEqual(result["reply_event"], "4b" * 32)
+        self.assertNotIn("adoption_pending", read_json(self.manifest))
+        self.assertEqual(self.host.call("status", self.name)["diagnostics"]["reply"]["outcome"], "operator_confirmed")
+        self.host.call("stop", self.name)
+        self.host.call("start", self.name)
+
+    def test_lost_completion_write_then_stopped_retry_reacquires_marker(self):
+        trial = self.trial()
+        original = adoption_record.Receipt.mark
+
+        def lose_ack(receipt, step, **changes):
+            if step == "complete":
+                raise OSError()
+            original(receipt, step, **changes)
+
+        with patch.object(adoption_record.Receipt, "mark", lose_ack):
+            self.call("finish", success=False)
+        self.assertNotIn("adoption_pending", read_json(self.manifest))
+        self.host.call("start", self.name, success=False)
+        self.host.call("stop", self.name)
+        retry = self.call("start", *START)
+        self.assertNotEqual(trial["challenge"], retry["challenge"])
+        self.assertEqual(self.call("finish")["step"], "complete")
+        self.assertEqual(self.call("exclude")["step"], "excluded")
+
+    def test_failed_trial_or_invocation_change_cannot_enable(self):
+        trial = self.trial()
+        model = self.host.model
+        self.assertEqual(self.verify.call_count, 0)
+        model.overrides["InvocationID"] = "ab" * 16
+        self.call("finish", success=False)
+        self.verify.assert_not_called()
+        model.overrides["InvocationID"] = self.invoke
+        self.verify.side_effect = Error("adoption_reply", "No reply.")
+        self.call("finish", success=False)
+        self.assertFalse(model.enabled)
+        self.assertEqual(self.call("status")["challenge"], trial["challenge"])
+        self.host.call("stop", self.name)
+        self.assertNotIn("challenge", self.call("status"))
+        self.assertIn("adopt start", self.call("status")["next"])
+        self.private.side_effect = Error("adoption_data", "Configuration changed.")
+        self.call("start", *START, success=False)
+        self.assertFalse(model.active or model.enabled)
+        self.private.side_effect = None
+        retry = self.call("start", *START)
+        self.assertNotEqual(retry["challenge"], trial["challenge"])
+        self.verify.side_effect = None
+        original = model.control
+
+        def change(operation):
+            original(operation)
+            if operation == "enable":
+                model.overrides["InvocationID"] = "f0" * 16
+
+        with patch.object(model, "control", side_effect=change):
+            self.call("finish", success=False)
+        self.assertFalse(model.enabled)
+
+    def test_rollback_from_failed_trial_needs_exclusion_and_separate_fresh_reply(self):
+        trial = self.trial()
+        model = self.host.model
+        self.verify.side_effect = Error("adoption_reply", "No reply.")
+        self.call("finish", success=False)
+        self.call("rollback", "--destination-excluded", success=False)
+        self.assertTrue(model.active)
+        self.private.side_effect = Error("adoption_data", "Unavailable.")
+        model.fail = "reload"
+        self.call("exclude", success=False)
+        self.assertEqual(self.call("status")["step"], "excluding")
+        self.call("rollback", "--destination-excluded", success=False)
+        model.fail = None
+        self.assertEqual(self.call("resume")["step"], "excluded")
+        self.assertFalse(model.enabled or model.active or model.loaded)
+        self.assertEqual(model.effects.count("unlink-unit"), 1)
+        self.host.call("release", self.name, success=False)
+        self.assertNotIn("buzz-server release", self.host.call("fleet", self.name, structured=False))
+        self.call("rollback", success=False)
+        model.files[model.unit_path] = b"foreign"
+        self.call("rollback", "--destination-excluded", success=False)
+        self.assertEqual(self.call("status")["step"], "excluded")
+        model.files.clear()
+        returned = self.call("rollback", "--destination-excluded")
+        self.assertNotEqual(trial["challenge"], returned["challenge"])
+        self.call("verify-return", success=False)
+        self.assertEqual(self.verify.call_args.args[4], returned["challenge"])
+        self.verify.side_effect = None
+        model.files[model.stage_path] = b"foreign"
+        self.call("verify-return", success=False)
+        model.files.clear()
+        self.assertEqual(self.call("verify-return")["step"], "returned")
+        self.assertTrue(self.host.call("status", self.name)["retired"])
+        self.assertEqual(self.host.call("fleet", "--attention")["agents"], [])
+        for action in ("start", "release"):
+            self.assertEqual(self.host.call(action, self.name, success=False)["code"], "agent_retired")
+        self.assertTrue(self.host.call("delete", self.name)["data_retained"])
+        self.assertFalse(model.active or model.loaded or model.enabled)
+
+    def test_receipt_corruption_never_authorizes_start_or_return(self):
+        self.stage()
+        record = read_json(self.receipt)
+        for damaged in ({"step": "returning"}, {"version": True}, {"attempt": "1a" * 16},
+                        {"plan": {**record["plan"], "identity": "27" * 32}}):
+            write_json(self.receipt, {**record, **damaged})
+            self.call("start", *START, success=False)
+            self.call("rollback", "--destination-excluded", success=False)
+            self.host.call("start", self.name, success=False)
+        self.assertFalse(self.host.model.active or self.host.model.enabled)

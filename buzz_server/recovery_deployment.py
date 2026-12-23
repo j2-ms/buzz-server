@@ -75,7 +75,8 @@ def _stage(lifecycle, doc, prompt, approved, structured):
     # an orphaned payload on a nominally clean host.
     marker = lifecycle.bindings.root / (doc["id"] + ".recovery-stage")
     metadata = worker_metadata(worker_payload.build())
-    intent = {"attempt": doc["recovery"], "worker": metadata, "approved": approved, "iron": doc.get("iron")}
+    intent = {"attempt": doc.get("recovery") or doc["adoption_pending"], "worker": metadata,
+              "approved": approved, "iron": doc.get("iron")}
     has_marker = os.path.lexists(marker)
     prior = read_json(marker) if has_marker else None
     applying = {**intent, "step": "applying"}
@@ -116,8 +117,10 @@ def _stage(lifecycle, doc, prompt, approved, structured):
 
 def install(lifecycle, doc, config, prompt, *, approved, structured, approved_prompt=None):
     """Publish only the final unit. The caller holds the operator mutation lock."""
+    attempt = doc.get("recovery") or doc.get("adoption_pending")
     if (doc.get("phase") != "creating" or doc.get("id") != lifecycle.binding.id
-            or not digest(doc.get("recovery"), 32) or not digest(doc.get("identity"), 64)
+            or ("recovery" in doc) == ("adoption_pending" in doc)
+            or not digest(attempt, 32) or not digest(doc.get("identity"), 64)
             or type(doc.get("revision")) is not int or doc["revision"] != 1 or "creation_id" in doc
             or doc.get("desired") != "stopped" or doc.get("harness") != "pi"
             or config["harness"]["kind"] != "pi" or type(approved) is not bool
@@ -140,7 +143,7 @@ def install(lifecycle, doc, config, prompt, *, approved, structured, approved_pr
                 or supervisor.root_file(lifecycle.commands.stage_path, exact=False, missing=True)):
             conflict()
         if prior == applying and recovery_data.inspect(
-                lifecycle.commands, "reconcile", doc["recovery"], doc["identity"],
+                lifecycle.commands, "reconcile", attempt, doc["identity"],
                 config=config, prompt=raw.decode("utf-8"), revision=1):
             if "sender_policy" in config:
                 doc["sender_policy"] = config["sender_policy"]
