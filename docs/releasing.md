@@ -2,8 +2,9 @@
 
 [Contributing](../CONTRIBUTING.md) · [Verification](testing.md) · [Operator upgrade guide](releases.md#before-upgrading)
 
-Use a reviewed, isolated checkout. **This procedure stops at a release PR.**
-Merging, tagging, publishing and deploying each need separate authorization.
+Use an isolated checkout. Preparing a candidate ends at the release PR.
+The human maintainer decides whether to merge, tag, publish or deploy.
+Approval for one action does not authorize the others.
 Never use a GitHub draft or prerelease as a test channel for the updater.
 Keep the retired v0.10.0 Desktop candidate unpublished and preserve historical assets.
 
@@ -49,26 +50,40 @@ assets, change live services or call providers or relays.
 
 ## Collect evidence for review
 
-- [Bootstrap and updater](testing.md#first-install-bootstrap-checks) use synthetic
-  release responses. Test a clean installation, a failed verification and an
-  upgrade from the previous stable CLI. Confirm identity and state survive.
-- Run [both disposable lifecycle modes](testing.md#disposable-lifecycle-test).
-  [Qualify the dedicated worker](testing.md#qualify-a-dedicated-worker-release)
-  with the pinned upstream tools. Check a signed reply, including after rollback.
-- Account separately for [migration and operator trials](testing.md#retirement-and-operator-trials),
-  a fresh Ubuntu install, first use and [signed reply evidence](testing.md#what-the-tests-prove).
-  Name the OS, architecture, tool versions, actual services and simulated parts.
-  Record any missing trials. Obtain explicit permission for any live model or
-  production relay.
-- Open a PR with the proposed release notes, commit, sizes, SHA-256 digests,
-  results and limits. Check CI and the independent verdict on that exact commit.
-  Rebuild and recheck after changes.
+For every v0 release, compare **all changes since the last stable tag**, not
+just the version bump. Include the release notes, commit, asset sizes and
+SHA-256 digests, test results and limits in the PR. Require passing CI and
+independent approval on the exact candidate. Rebuild and recheck after changes.
+Use [CI](../.github/workflows/verify.yml) results for the same tree rather
+than repeating successful checks locally. A skipped job is not a pass.
+
+### Choose additional trials
+
+Test the behavior at risk. Do not repeat the whole VM and operator test
+plan for every version. For example, a version bump alone needs the build
+and public install checks, not a reboot. A change to autostart needs a real
+reboot, not just a restart of the user manager.
+
+| What changed? | What to exercise |
+| --- | --- |
+| Installer, update or packaging | [Clean install, rejected download and upgrade](testing.md#first-install-bootstrap-checks) from the previous stable CLI. Check retained identity and state. Use a fresh OS for new host prerequisites. |
+| Worker, harness or service lifecycle | [Both disposable modes](testing.md#disposable-lifecycle-test). For changes to dedicated accounts, boot or rollback, run the affected [dedicated worker checks](testing.md#qualify-a-dedicated-worker-release), including signed replies after a switch or rollback. |
+| Identity, grants, moves or retirement | Exercise the affected [move or recovery path](testing.md) and its failure cases. Check that authority is preserved and only one worker can run. Test actual host isolation before relying on it. |
+| First use or operator workflow | Ask an [uncoached operator](testing.md#retirement-and-operator-trials) to reach the changed outcome. An installer smoke test alone leaves that journey untested. |
+
+Record the platform, tool versions and what was simulated. For v0, the
+maintainer may defer an additional trial for a specific release. Record
+what remains untested and the risk in the PR or release notes. This does
+not waive failed checks, independent review or artifact verification.
+Never claim untested support. Live models and production relays still
+need explicit permission.
 
 ## Before and after publication
 
-**Maintainer only, with separate approval.** Complete the outstanding release
-gates above. Rebuild from the authorized revision and verify the reviewed
-bytes. Publish the matching stable `vX.Y.Z` in `j2-ms/buzz-server` with exactly
+The maintainer may explicitly delegate tagging and publication for a named
+version and commit. Check merged CI and rebuild from that commit. Stop if
+the tree or assets differ from what was reviewed. Publish the matching
+stable `vX.Y.Z` in `j2-ms/buzz-server` with exactly
 the CLI assets `buzz-server.pyz`, `buzz-server.pyz.sha256` and the unchanged
 `install-buzz-server.py`. The bootstrap needs the same review and access
 controls as the app.
