@@ -115,12 +115,14 @@ def _stage(lifecycle, doc, prompt, approved, structured):
     return marker, applying, applied, prior
 
 
-def install(lifecycle, doc, config, prompt, *, approved, structured, approved_prompt=None, before_publish=None):
+def install(lifecycle, doc, config, prompt, *, approved, structured, approved_prompt=None,
+            before_publish=None, grant_sha256=None):
     """Publish only the final unit. The caller holds the operator mutation lock."""
     attempt = doc.get("recovery") or doc.get("adoption_pending")
     if (doc.get("phase") != "creating" or doc.get("id") != lifecycle.binding.id
             or ("recovery" in doc) == ("adoption_pending" in doc)
             or ("adoption_pending" in doc) != (before_publish is not None)
+            or grant_sha256 is not None and (before_publish is None or not digest(grant_sha256, 64))
             or not digest(attempt, 32) or not digest(doc.get("identity"), 64)
             or type(doc.get("revision")) is not int or doc["revision"] != 1 or "creation_id" in doc
             or doc.get("desired") != "stopped" or doc.get("harness") != "pi"
@@ -138,6 +140,7 @@ def install(lifecycle, doc, config, prompt, *, approved, structured, approved_pr
     if state["LoadState"] != "not-found":
         supervisor.require_disabled(state)
     lifecycle.commands.authenticate()
+    grant = {"grant_sha256": grant_sha256} if grant_sha256 is not None else {}
     if prior != applied:
         if (state["LoadState"] != "not-found" or os.path.lexists(supervisor.journal)
                 or supervisor.root_file(lifecycle.commands.unit_path, missing=True)
@@ -145,13 +148,13 @@ def install(lifecycle, doc, config, prompt, *, approved, structured, approved_pr
             conflict()
         if prior == applying and recovery_data.inspect(
                 lifecycle.commands, "reconcile", attempt, doc["identity"],
-                config=config, prompt=raw.decode("utf-8"), revision=1):
+                config=config, prompt=raw.decode("utf-8"), revision=1, **grant):
             if "sender_policy" in config:
                 doc["sender_policy"] = config["sender_policy"]
             lifecycle.save(doc)
         else:
             write_json(marker, applying)
-            lifecycle.apply(doc, config, raw.decode("utf-8"))
+            lifecycle.apply(doc, config, raw.decode("utf-8"), **grant)
         # After the target acknowledges this revision, publication retries
         # must not replay configuration or private file writes.
         write_json(marker, applied)

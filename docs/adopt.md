@@ -30,10 +30,19 @@ Use [Pi recovery](recover.md) for an already managed Pi worker. Use
 This procedure covers **one standalone agent with direct Pi access**.
 The source record accepts `claude-code`, `codex`, `goose` or `pi`.
 [The disposable trial](testing.md#standalone-adoption) exercises Claude Code.
-Stop here if the source uses a signing grant, delegated owner authority,
+You can keep either **no grant** or **one existing full owner grant**.
+Stop here for a profile-only or time-limited grant, any other delegation,
 an external signer, an unrepresentable sender rule or a required gateway
 such as Iron. Never strip a grant or relax a rule to make the check pass.
 Resolve any uncertainty about effective settings or other copies first.
+
+> [!WARNING]
+> **Decide before transfer.** The agent key and a [full grant](enrollment.md#before-signing)
+> together give permanent authority across event kinds. Other agents can
+> treat signed messages as instructions from the owner. Trust the host,
+> dedicated account, Pi tools and anyone with access to their backups
+> before sending either file. Withdrawal stops Pi but cannot revoke the
+> signature. Even a failed trial can leave usable copies.
 
 1. Arrange a quiet window with the owner and a way to disable each host
    independently. Keep the original installation recoverable. Identify
@@ -46,8 +55,8 @@ Resolve any uncertainty about effective settings or other copies first.
    Keep the destination vacant. Skip `create` and ordinary `start`.
    Allow for explicit operator sudo and the pinned worker downloads during staging.
 3. Confirm relay admission, synchronized clocks and an existing channel
-   shared by the owner and agent. Record its lowercase UUID and the agent's
-   **public** key independently. The relay must support signed `/query`
+   shared by the owner and agent. Record its lowercase UUID and both the owner’s and agent’s
+   **public** keys independently. The relay must support signed `/query`
    readback from the destination operator, including during rollback.
    Check that the current signed agent profile already matches the source.
 
@@ -63,7 +72,7 @@ trusted record of the relay, profile, owner and eligible senders.
 
 Use an authenticated, encrypted channel between the original key custodian
 and the **destination dedicated account**. Verify both endpoints and protect
-any staging copies and backups at rest. Keep key bytes out of commands,
+any staging copies and backups at rest. Keep key and grant bytes out of commands,
 environment variables, operator files, shell history, chat and logs.
 Do not transfer a home directory, service file, environment dump or provider
 login. Leave the original key in place for rollback.
@@ -87,6 +96,14 @@ single-link files and no symlinks. Keep other transfers out of this directory.
   It cannot inspect the old host, execute its launch script or discover
   omitted overrides. Set `owner_auth` to `null` only after confirming
   **no grant**. Use the exact fields below and lowercase hex public keys.
+
+For **full ownership**, replace only the null value with the original
+four-string JSON array from the effective Buzz auth tag. In order, the
+fields are `"auth"`, the owner’s lowercase hex public key, the empty
+string and the original 128-character lowercase hex signature. Keep the
+array in the private file. Do not wrap it in a string or list of tags,
+edit the scope, obtain a new signature or transfer the owner’s private key.
+The signed profile on the relay must already carry this same tag.
 
 ```json
 {
@@ -132,7 +149,9 @@ Ensure the original bridge enforces equivalent rules.
 Set `agent` to the independently verified public key (lowercase hex or
 `npub`) and `channel` to the shared channel UUID. Preview runs locally.
 It checks vacancy, compares every retained setting and derives the public
-key under the dedicated UID. It reserves nothing and contacts no relay.
+key under the dedicated UID. For full ownership it also verifies the
+original signature against the expected agent key and the owner in your
+independent Pi configuration. It reserves nothing and contacts no relay.
 
 ```sh
 buzz-server adopt preview assistant --account buzz-assistant \
@@ -142,7 +161,11 @@ buzz-server adopt preview assistant --account buzz-assistant \
 Check the public key, account, source harness, owner, channel, sender
 access and private files. A mismatch or occupied destination calls for
 investigation. Never overwrite the target or generate a replacement key.
-Use the printed stage command. With the preview code in `approval` it is
+Check that the preview shows full ownership if expected. If it does,
+**add `--trust-full-grant` to stage** only after reviewing the warning.
+The printed command includes the flag when required. If the expected
+grant is missing, stop and check both source files. For a grant-free
+agent, with the preview code in `approval`, use
 
 ```sh
 buzz-server adopt stage assistant --account buzz-assistant \
@@ -155,7 +178,9 @@ It installs the identity as the dedicated user without replacing an existing
 key. Expect **Pi staged and stopped, autostart off**. Keep the transfer and
 approved prompt intact through staging. The private operator receipt records
 the plan, public values, prompt path and checksum, progress and reply IDs.
-It contains neither the signing key nor the prompt text.
+For full ownership it also records a fingerprint of the verified tag.
+A different tag, even a new valid signature, cannot satisfy that approval.
+No signing key, raw grant or prompt text goes in the receipt.
 
 ## Try Pi
 
@@ -178,8 +203,8 @@ buzz-server adopt start assistant --source-excluded --access-ready
 
 The CLI checks the staged definition and the latest signed profile before
 the worker can publish its own profile. It requires an unambiguous agent
-profile with `display_name`, `about`, `picture`, `is_agent: true` and no
-tags. A string `nip05` is preserved. Missing, extra or conflicting data
+profile with `display_name`, `about`, `picture`, `is_agent: true` and either
+no tags for a grant-free agent or exactly the original full grant. A string `nip05` is preserved. Missing, extra or conflicting data
 blocks startup. The ready service has autostart off. A running trial can
 restart on failure, which invalidates the previous challenge.
 
@@ -196,7 +221,9 @@ buzz-server status assistant
 
 Finish reads the relay directly. It verifies the owner's fresh signed
 request and exactly one signed reply under the original key in the expected
-channel and thread. The answer must match the code exactly. An error,
+channel and thread. With full ownership, both the current signed profile
+and the reply must carry the exact approved grant. A valid agent signature
+alone fails. The answer must match the code exactly. An error,
 duplicate, full result page or ambiguous thread fails the check. Separately,
 the CLI checks that systemd still reports the same running Pi invocation
 before enabling autostart. The signature identifies the key. Attributing
@@ -204,8 +231,8 @@ the reply to Pi depends on your exclusion of every other copy. Keep the
 original excluded and watch for late replies.
 
 **After `complete`**, have the dedicated account's key custodian secure or
-retire `~/.buzz-server-adopt/assistant/identity.key` and any backups of that
-transfer under your retention policy. The CLI leaves this extra plaintext
+retire `~/.buzz-server-adopt/assistant/identity.key` and the adjacent
+`source.json` and any backups of that transfer under your retention policy. The CLI leaves this extra plaintext
 copy in place. Pi and return verification use the managed key. Keep it
 intact and preserve the original host's key for rollback.
 
@@ -231,6 +258,7 @@ Validate sudo in the operator terminal before using JSON or redirected output.
 | Reserving, importing or installing | Restore the approved inputs and run `buzz-server adopt resume assistant`. Keep the receipt and partial files intact. |
 | Approved inputs lost before the service is ready | There is no cancellation command. The ID, dedicated account and public key stay reserved. Keep the destination offline and leave its private state intact. |
 | Startup uncertain | Keep the original offline. Check live status and resume to observe the running trial. |
+| Missing or changed owner attestation | Keep the other worker excluded. Stop Pi if running. Check the private source, current profile and effective Buzz auth tag. Never remove the grant or change its scope to pass. |
 | No reply yet | Wait for relay delivery and retry `adopt finish` without resending the request. A failed check can leave Pi running. |
 | Failed or restarted trial | Keep the source excluded. Run `buzz-server stop assistant`, verify stopped and disabled, inspect new work and fix access. Repeat `adopt start` with both confirmations for a fresh code, or exclude Pi below. |
 | Exclusion uncertain or state inconsistent | Prevent both workers from running. Investigate the service, processes and private records before proceeding. Never clear a receipt to bypass a check. |
@@ -246,7 +274,7 @@ workers offline. Ordinary `delete` cannot release an unfinished adoption.
 Use this path from a staged worker, a failed trial or a completed handover
 while the original is still recoverable. Keep the source stopped.
 For as long as you need this path after `finish`, preserve the original
-relay, owner, profile, grant-free configuration and local signing helper.
+relay, owner, profile, original grant if present and local signing helper.
 Changes to them can prevent verification after Pi has been excluded.
 
 ```sh
@@ -279,6 +307,9 @@ buzz-server adopt verify-return assistant
 ```
 
 This rechecks destination exclusion and the signed profile and thread.
+The same full grant must still verify on both the profile and the fresh
+reply if one was adopted. Keep the managed definition and key intact
+for these local checks. Withdrawal and deletion do not revoke the grant.
 If readback fails, keep Pi excluded. Retry verification after delivery.
 If a new challenge is needed, repeat `adopt rollback` with confirmed
 exclusion and leave an already running original alone.

@@ -78,6 +78,97 @@ class TransferTests(unittest.TestCase):
         self.assertTrue(os.path.samestat(original, key.stat()))
         self.assertEqual((self.dest.root / "work/note").read_bytes(), b"keep me")
 
+    def signed_grants(self):
+        key, owner = identity.generate()
+        self.config["owner"] = self.source["owner"] = owner
+
+        def sign(scope="", agent=self.public):
+            return ["auth", owner, scope, identity.schnorr_sign(key, identity.owner_digest(agent, scope)).hex()]
+
+        return sign
+
+    def test_preview_rejects_wrong_keys_invalid_signature_scope_and_ambiguous_grants(self):
+        sign = self.signed_grants()
+        tag = sign()
+        other = identity.generate()[1]
+        for invalid in (sign("kind=0"), sign("kind=0&created_at<4294967295"), sign("kind=1"),
+                        sign(agent=other), ["auth", other, "", tag[3]], [*tag[:3], "00" * 64],
+                        [*tag, tag[3]], [tag, tag], json.dumps(tag), False):
+            write_json(self.file, {**self.source, "owner_auth": invalid})
+            self.refused()
+            self.refused("import")
+        self.assertFalse((self.dest.home / ".local").exists())
+
+    def test_verified_grant_is_pinned_and_survives_interrupted_apply(self):
+        sign = self.signed_grants()
+        tag, replacement = sign(), sign()
+        raw = json.dumps(tag, separators=(",", ":")).encode()
+        digest = sha256(raw).hexdigest()
+        self.source["owner_auth"] = tag
+        write_json(self.file, self.source)
+        with patch.object(self.dest, "target", wraps=self.dest.target) as target:
+            self.assertEqual(recovery_data.adoption(self.dest, "preview", self.plan), "claude-code")
+            self.assertEqual(self.plan["grant_sha256"], digest)
+            self.assertNotIn(tag[3], json.dumps(self.plan))
+            self.refused("import", grant_sha256=None)
+            for changed in (None, replacement):
+                write_json(self.file, {**self.source, "owner_auth": changed})
+                self.refused("import")
+            write_json(self.file, self.source)
+            self.check("import")
+            seed = self.dest.root / "owner-auth.json"
+            inode = seed.stat()
+            self.assertEqual(inode.st_mode & 0o777, 0o600)
+            self.assertTrue(seed.read_bytes() == raw)
+            self.check("import")
+            self.assertTrue(os.path.samestat(inode, seed.stat()))
+            for call in target.call_args_list:
+                self.assertNotIn(tag[3], call.args[0])
+                self.assertNotIn(tag[3].encode(), call.kwargs["input"])
+
+        store = Store(self.dest.data / "state")
+        request = {"identity": self.public, "adoption": ATTEMPT, "config": dict(self.config),
+                   "revision": 1, "prompt": self.prompt, "grant_sha256": digest}
+        definition = self.dest.root / "definition.json"
+        with (patch.object(account_target, "BINDING", self.dest.binding.document(), create=True),
+              patch.object(account_target, "REQUEST", request, create=True),
+              patch.object(account_target, "PAYLOAD", self.dest.data),
+              patch.object(account_target, "modules", return_value=store),
+              patch("buzz_server.runtime.prepare")):
+            seed.chmod(0o400)
+            with self.assertRaises(ValueError):
+                account_target.apply()
+            seed.chmod(0o600)
+            atomic(seed, json.dumps(replacement, separators=(",", ":")).encode())
+            with self.assertRaises(ValueError):
+                account_target.apply()
+            self.assertFalse(definition.exists())
+            atomic(seed, raw)
+            # Lose the acknowledgement after writing the definition.
+            account_target.apply()
+            self.assertTrue(seed.exists())
+        doc = store.load("trial")
+        self.assertTrue(doc["owner_auth"] == tag)
+        for path in (self.dest.work, self.dest.pi, self.dest.root / "home/.config", self.dest.root / "home/.local/share"):
+            path.mkdir(parents=True, exist_ok=True)
+        self.assertTrue(recovery_data.inspect(self.dest, "reconcile", ATTEMPT, self.public, config=self.config,
+                                              prompt=self.prompt, revision=1, grant_sha256=digest))
+        atomic(seed, b"[]")
+        self.refused("stage")
+        self.assertEqual(seed.read_bytes(), b"[]")
+        atomic(seed, raw)
+        self.check("stage")
+        self.assertFalse(seed.exists())
+        self.check("stage")
+        self.check("check")
+        self.refused("check", grant_sha256=None)
+        for changed in (None, replacement):
+            write_json(definition, {**doc, "owner_auth": changed})
+            self.refused("check")
+        del doc["owner_auth"]
+        write_json(definition, doc)
+        self.refused("check")
+
     def test_key_source_and_every_access_field_must_match_before_effects(self):
         for fields in ({"identity": "ab" * 32}, {"owner": "55" * 32}, {"relay_url": "wss://other.example.test"},
                        {"profile": {**self.common["profile"], "avatar": "https://example.test/different"}},
@@ -229,6 +320,9 @@ class TransferTests(unittest.TestCase):
 
     def test_untrusted_output_cannot_select_a_worker_or_leak_content(self):
         for raw in (b"not json", b"{}" * 1000, b'{"harness":"pi","harness":"pi"}',
+                    b'{"grant_sha256": "abc", "harness": "pi"}\n',
+                    b'{"grant_sha256": "' + b"1" * 64 + b'", "harness": "custom"}\n',
+                    b'{"grant_sha256": "' + b"a" * 128 + b'", "harness": "pi"}\n',
                     json.dumps({"harness": self.key}).encode(), b'{"checked": 1}\n'):
             with patch.object(self.dest, "target", return_value=raw), self.assertRaises(Error) as error:
                 self.check()

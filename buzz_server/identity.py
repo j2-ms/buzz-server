@@ -1,4 +1,5 @@
 from hashlib import sha256
+import json
 import re
 import secrets
 import subprocess
@@ -9,6 +10,31 @@ from .errors import Error
 PREFIX = bytes.fromhex("302e0201010420")
 SUFFIX = bytes.fromhex("a00706052b8104000a")
 ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+
+
+def owner_digest(agent, conditions):
+    return sha256(f"nostr:agent-auth:{agent}:{conditions}".encode()).digest()
+
+
+def verified_owner_cutoff(tag, agent, principal):
+    """Return the exclusive cutoff or None for a verified permanent profile grant."""
+    if (isinstance(tag, list) and len(tag) == 4 and all(isinstance(item, str) for item in tag)
+            and tag[0] == "auth" and tag[1] == principal != agent
+            and re.fullmatch("[0-9a-f]{64}", principal) and re.fullmatch("[0-9a-f]{64}", agent)
+            and re.fullmatch("[0-9a-f]{128}", tag[3])):
+        limit = re.fullmatch(r"kind=0&created_at<([1-9][0-9]{0,9})", tag[2])
+        if (tag[2] in ("", "kind=0") or (limit and int(limit[1]) <= 4294967295)) and schnorr_verify(
+                bytes.fromhex(principal), owner_digest(agent, tag[2]), bytes.fromhex(tag[3])):
+            return int(limit[1]) if limit else None
+    raise Error("invalid_attestation", "Invalid owner signature, keys or grant scope. Request a new signature or clear enrollment while stopped.")
+
+
+def verify_full_grant(tag, agent, principal):
+    """Bind adoption to the exact verified tag, including the original signature."""
+    verified_owner_cutoff(tag, agent, principal)
+    if tag[2] != "":
+        raise Error("invalid_attestation", "Adoption requires an unrestricted owner grant.")
+    return sha256(json.dumps(tag, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
 def operator_public_key(value):

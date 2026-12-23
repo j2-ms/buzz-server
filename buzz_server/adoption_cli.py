@@ -27,6 +27,8 @@ def register(commands, parser):
         sub.add_argument("--channel", required=True, metavar="UUID", help="Existing test channel for both signed checks")
         sub.add_argument("--config", type=Path, required=True, help="Private Pi configuration with explicit sender policy")
         if operation == "stage":
+            sub.add_argument("--trust-full-grant", action="store_true",
+                             help="I trust this destination with full owner authority. Withdrawal cannot revoke the grant.")
             sub.add_argument("--approve", required=True, help="Matching preview code for this destination and prompt")
     command("status", "Read the local receipt and next step without sudo or network access")
     command("resume", "Recheck the interrupted step without repeating an uncertain start")
@@ -70,6 +72,13 @@ def report(plan, *, approval=None, receipt=None, args=None, stopped=False):
             data.update(service_removed=True, managed_restart_blocked=True, data_retained=True)
         if stopped:
             data["stop_requested"] = True
+    if "grant_sha256" in plan:
+        data.update(owner_grant={"state": "permanent", "scope": "full"}, warning=(
+            "Full ownership is permanent. Other agents may treat signed messages as owner instructions. "
+            "Withdrawal stops Pi but does not revoke the signed grant."))
+        if receipt is None:
+            data["carries"].append("full_owner_grant")
+            data["required"].extend(["trust_full_grant", "owner_attestation"])
     data["next"] = next_action(data, args)
     return data
 
@@ -78,9 +87,10 @@ def next_action(data, args):
     ident, step = data["id"], data["step"]
     cmd = "buzz-server adopt "
     if step == "preview":
+        trust = " --trust-full-grant" if "owner_grant" in data else ""
         return ("Review the settings and Pi prompt. To install stopped, run\n"
                 f"  {cmd}stage {ident} --account {data['account']} --expect-identity {data['identity']} "
-                f"--channel {data['channel']} --config {argument(args.config.absolute())} --approve {data['approval']}")
+                f"--channel {data['channel']} --config {argument(args.config.absolute())} --approve {data['approval']}{trust}")
     if step in {"reserving", "importing", "installing"}:
         return ("The ID, account and Buzz key stay reserved. Staging cannot be cancelled before the service is ready.\n"
                 f"Keep the receipt and partial files. Restore the approved inputs, then run\n  {cmd}resume {ident}\n"
@@ -115,9 +125,10 @@ def next_action(data, args):
                 f"Skip this if already sent.\n  {data['owner_command']}\n"
                 f"Wait for one reply containing only the code. {action}")
     if step == "complete":
+        transfer = " and source.json" if "owner_grant" in data else ""
         return (f"Keep the original worker excluded. Check Pi with buzz-server status {ident}.\n"
-                f"In {data['account']}'s home, secure or retire the transfer copy at ~/.buzz-server-adopt/{ident}/identity.key "
-                "and its backups. Keep Pi's managed key intact and the original host's key available for rollback.\n"
+                f"In {data['account']}'s home, secure or retire the transfer copy at ~/.buzz-server-adopt/{ident}/identity.key{transfer} "
+                "and any backups. Keep Pi's managed key intact and the original host's key available for rollback.\n"
                 f"If you need to return to the original, first run {cmd}exclude {ident}.")
     if step == "excluded":
         return ("Keep the source stopped. Review retained Pi work and independently prevent all destination copies "
@@ -149,6 +160,10 @@ def render(data):
                   "The original prompt, files, memory, sessions, tools and credentials stay behind.",
                   "Pi uses your new prompt and needs fresh sign-in. The live profile check happens before startup.",
                   pi.WARNING]
+    if "owner_grant" in data:
+        lines += ["", data["warning"]]
+        if step == "preview":
+            lines.append("Proceed only if you trust this host, account and Pi tools with that authority.")
     if "reply_event" in data:
         lines.append(f"  Signed reply  {data['reply_event']}")
     if "receipt" in data:

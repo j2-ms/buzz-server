@@ -85,6 +85,55 @@ class AdoptionTests(unittest.TestCase):
             self.assertIn("adopt status assistant", self.host.call(command, self.name, structured=False))
         self.assertEqual(self.host.call("fleet", "--attention")["agents"][0]["reasons"], ["adoption"])
 
+    def test_full_grant_requires_specific_trust_and_survives_interrupted_apply(self):
+        fingerprint = "2c" * 32
+        approval = self.preview()
+        self.call("stage", *self.options, "--approve", approval, "--trust-full-grant", success=False)
+
+        def transfer(_commands, operation, plan, **kwargs):
+            if operation == "preview":
+                plan["grant_sha256"] = fingerprint
+            else:
+                self.assertEqual(plan["grant_sha256"], fingerprint)
+            return "claude-code"
+
+        self.private.side_effect = transfer
+        preview = self.call("preview", *self.options)
+        self.assertNotEqual(preview["approval"], approval)
+        self.assertEqual(preview["owner_grant"]["scope"], "full")
+        self.assertIn("--trust-full-grant", preview["next"])
+        self.assertIn("does not revoke", self.call("preview", *self.options, structured=False))
+        self.assertNotIn(fingerprint, str(preview))
+        stage = ("stage", *self.options, "--approve", preview["approval"])
+        self.call(*stage, success=False)
+        fingerprint = "ba" * 32
+        self.call(*stage, "--trust-full-grant", success=False)
+        self.assertFalse(self.receipt.exists() or self.manifest.exists() or self.host.bindings.path(self.name).exists())
+        fingerprint = "2c" * 32
+        with patch.object(account_lifecycle.Lifecycle, "apply", side_effect=KeyboardInterrupt):
+            self.call(*stage, "--trust-full-grant", success=False)
+        self.assertEqual(self.call("status")["step"], "installing")
+        with patch.object(recovery_data, "inspect", return_value=False) as reconcile:
+            self.assertEqual(self.call("resume")["step"], "staged")
+        self.assertEqual(reconcile.call_args.kwargs["grant_sha256"], fingerprint)
+        self.assertEqual(self.host.requests[-1][1]["grant_sha256"], fingerprint)
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
+        self.assertEqual(self.host.call("status", self.name)["configuration"]["owner_grant"], preview["owner_grant"])
+        self.host.model.overrides["InvocationID"] = self.invoke
+        self.call("start", *START)
+        self.assertEqual(self.profile.call_args.kwargs["grant_sha256"], fingerprint)
+        self.verify.side_effect = Error("adoption_reply", "Missing attestation.")
+        self.call("finish", success=False)
+        self.assertFalse(self.host.model.enabled)
+        self.assertEqual(self.verify.call_args.kwargs["grant_sha256"], fingerprint)
+        self.assertIn("does not revoke", self.call("exclude")["warning"])
+        self.call("rollback", "--destination-excluded")
+        self.call("verify-return", success=False)
+        self.assertEqual(self.call("status")["step"], "returning")
+        self.verify.side_effect = None
+        self.assertEqual(self.call("verify-return")["step"], "returned")
+        self.assertEqual(self.verify.call_args.kwargs["grant_sha256"], fingerprint)
+
     def test_stage_rejects_stale_or_ambiguous_inputs_before_reservation(self):
         approval = self.preview()
         for patching in (patch.object(self.destination, "return_value", "38" * 32),

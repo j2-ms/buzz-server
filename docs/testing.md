@@ -103,12 +103,14 @@ timeout 240s /usr/bin/python3 -IB scripts/acceptance_adopt.py \
   --disposable --stage "$stage" --tools "$tools" --node "$node"
 ```
 
-Expect one signed standalone Claude Code reply, refusal of a wrong key
-and occupied destination, interrupted import and startup, and a silent
-Pi trial that cannot enable autostart. The retry must produce one signed
-Pi reply under the same key. Withdraw the service, verify the original
-Claude Code worker's fresh signed reply and check that Pi work and an
-unrelated agent remain intact.
+Expect one owner-attested standalone Claude Code reply. Check refusal
+of a wrong key or owner, profile-only scope, damaged signature, missing
+trust confirmation and occupied destination. Interrupt import and startup.
+Neither silence nor a correctly signed reply without the grant may enable
+autostart. Verify the same original grant on the signed profile and one
+fresh Pi reply, then withdraw Pi and repeat verification on Claude Code.
+Check that Pi work and an unrelated agent remain intact. The offline
+suite also covers grant-free adoption.
 
 This uses the actual CLI, Buzz bridge and adapters with a local relay and
 scripted model endpoints. It substitutes the account, system manager,

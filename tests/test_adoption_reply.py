@@ -29,6 +29,14 @@ class AdoptionReplyTests(unittest.TestCase):
         cls.now = 1800000000
         cls.channel, cls.challenge = str(uuid4()), "ed" * 12
         cls.profile = {"display_name": "Synthetic ☕", "about": "", "picture": "", "is_agent": True}
+        cls.grant = cls.authorization()
+        cls.fingerprint = sha256(profile.json_bytes(cls.grant)).hexdigest()
+
+    @classmethod
+    def authorization(cls, scope="", owner=None, agent=None):
+        key, principal = owner or cls.owner
+        signature = identity.schnorr_sign(key, profile.owner_digest(agent or cls.agent[1], scope))
+        return ["auth", principal, scope, signature.hex()]
 
     def setUp(self):
         self.enterContext(patch("time.time", return_value=self.now))
@@ -59,7 +67,7 @@ class AdoptionReplyTests(unittest.TestCase):
               patch.object(sys, "stdin", io.StringIO(input.decode())), patch.object(sys, "path", sys.path.copy()),
               redirect_stdout(output)):
             exec(program, {"__name__": "__main__"})
-        for private in (self.agent[0], self.owner[0], "PRIVATE", self.challenge):
+        for private in (self.agent[0], self.owner[0], self.grant[3], "PRIVATE", self.challenge):
             self.assertFalse(any(private in value for value in (program, input.decode(), output.getvalue())))
         self.assertNotIn(str(self.home), program)
         self.assertNotIn(self.config["relay_url"], program)
@@ -70,7 +78,7 @@ class AdoptionReplyTests(unittest.TestCase):
         self.assertEqual(argv, ["/usr/bin/python3", "-IB", "-c", proof.FETCH])
         self.assertEqual(kwargs, dict(cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, umask=0o077,
                                       timeout=15, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
-        for private in (self.agent[0], self.owner[0], self.challenge, "PRIVATE"):
+        for private in (self.agent[0], self.owner[0], self.grant[3], self.challenge, "PRIVATE"):
             self.assertFalse(private.encode() in input)
         self.assertEqual(json.loads(input)[0], str(Path(proof.__file__).absolute().parent.parent))
         output = io.BytesIO()
@@ -117,12 +125,54 @@ class AdoptionReplyTests(unittest.TestCase):
         self.serve(*responses)
         with self.assertRaises(Error) as caught:
             if metadata:
-                proof.check_profile(self.manager, self.config, self.agent[1])
+                proof.check_profile(self.manager, self.config, self.agent[1], **changes)
             else:
                 self.verify(**changes)
         self.assertEqual(caught.exception.code, "adoption_profile" if metadata else "adoption_reply")
-        for private in (self.challenge, self.agent[0], self.config["relay_url"], "PRIVATE", str(self.home)):
+        for private in (self.challenge, self.agent[0], self.grant[3], self.config["relay_url"], "PRIVATE", str(self.home)):
             self.assertFalse(private in str(caught.exception))
+
+    def test_original_full_grant_required_on_both_profile_and_reply(self):
+        self.store.save({**self.doc, "owner_auth": self.grant})
+        current = self.metadata(tags=[self.grant])
+        request, bare = self.pair()
+
+        def signed(tags):
+            return profile.signed_event(*self.agent, 9, self.challenge, bare["tags"] + tags, bare["created_at"])
+
+        reply = signed([self.grant])
+        self.serve([self.metadata(created=self.now - 3), current], [request], [reply])
+        self.assertEqual(proof.check_profile(self.manager, self.config, self.agent[1], self.fingerprint), current["id"])
+        self.assertEqual(self.verify(grant_sha256=self.fingerprint), reply["id"])
+        # Even a second valid unrestricted signature for the same keys is a replacement.
+        for tags in ([], [self.authorization()], [self.grant, self.grant], [self.grant, ["delegation"]],
+                     [self.authorization("kind=0")], [self.authorization(owner=self.other)],
+                     [self.authorization(agent=self.other[1])], [[*self.grant[:3], "00" * 64]]):
+            self.refused([self.metadata(tags=tags)], metadata=True, grant_sha256=self.fingerprint)
+            self.refused([request], [signed(tags)], grant_sha256=self.fingerprint)
+        self.refused([request], [reply, bare], grant_sha256=self.fingerprint)
+        self.refused([request], [{**reply, "sig": bare["sig"]}], grant_sha256=self.fingerprint)
+        self.refused([current, self.metadata(created=self.now - 2, tags=[self.authorization()])],
+                     metadata=True, grant_sha256=self.fingerprint)
+
+    def test_readback_checks_signature_and_scope_even_with_matching_hash(self):
+        request, bare = self.pair()
+        for tag in (self.authorization("kind=0"), self.authorization(owner=self.other),
+                    self.authorization(agent=self.other[1]), [*self.grant[:3], "00" * 64]):
+            fingerprint = sha256(profile.json_bytes(tag)).hexdigest()
+            self.store.save({**self.doc, "owner_auth": tag})
+            self.refused(grant_sha256=fingerprint)
+            # Independently verify relay evidence even if the signing helper is compromised.
+            reply = profile.signed_event(*self.agent, 9, self.challenge, bare["tags"] + [tag], bare["created_at"])
+            with patch.object(proof, "_read", side_effect=[[self.metadata(tags=[tag])], [request], [reply]]):
+                self.refused(metadata=True, grant_sha256=fingerprint)
+                self.refused(grant_sha256=fingerprint)
+        self.store.save(self.doc)
+        self.refused(grant_sha256=self.fingerprint)
+        self.store.save({**self.doc, "owner_auth": self.grant})
+        self.refused(grant_sha256="00" * 32)
+        self.refused()
+        self.connect.assert_not_called()
 
     def test_query_is_authenticated_and_limited_to_the_selected_relay_and_thread(self):
         request, reply = self.pair()

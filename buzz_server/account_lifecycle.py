@@ -297,13 +297,15 @@ class Lifecycle:
                 self.target("install", stdin=stream)
         return acquired_names
 
-    def apply(self, doc, candidate, prompt):
+    def apply(self, doc, candidate, prompt, *, grant_sha256=None):
         request = {"config": candidate, "prompt": prompt,
                    "revision": doc["revision"], "identity": doc["identity"]}
         if doc["identity"] is None:
             request["creation_id"] = doc["creation_id"]
         if "adoption_pending" in doc:
             request["adoption"] = doc["adoption_pending"]
+            if grant_sha256 is not None:
+                request["grant_sha256"] = grant_sha256
         result = self.target("apply", request)
         if (set(result) != {"identity", "revision"} or not isinstance(result["identity"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", result["identity"])
