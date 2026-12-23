@@ -23,7 +23,7 @@ Keep the retired v0.10.0 Desktop candidate unpublished and preserve historical a
 (
   set -eu
   umask 077
-  version=0.12.0
+  version=0.13.0
   stage=$(mktemp -d)
   test "$(/usr/bin/python3 -B entry.py --version)" = "$version"
   cp scripts/bootstrap.py "$stage/install-buzz-server.py"

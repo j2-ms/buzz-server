@@ -20,6 +20,30 @@ before accepting an update or reinstalling. The new CLI cannot revoke old
 SSH keys or stop a running listener. Existing agents and signed grants need
 no conversion. Keep using the same operator, prefix and state directories.
 
+### Moving from v0.12.0 to v0.13.0
+
+Finish any recovery, move or interrupted worker upgrade with the original
+CLI. Keep it for backups made with that version: recovery requires a matching
+CLI. [Update the operator CLI](#update-the-cli), then check `buzz-server --version`
+and `buzz-server adopt --help`. Updating leaves existing identities, grants,
+private state and running workers in place. It does not install Pi or move agents.
+
+To [adopt a standalone agent on Pi](adopt.md), use v0.13.0 throughout the
+handover and any return to the original worker. Keep the original host
+recoverable. Sessions, files and provider logins do not move with the identity.
+If the agent has a full owner grant, decide whether to trust the destination
+and its backups **before transfer**. Removing a worker cannot revoke that grant.
+
+> [!WARNING]
+> **Keep the approved inputs until staging completes.** If setup stops before
+> the service is ready and you lose those inputs, there is no cancellation
+> command. The ID, account and public key stay reserved. Keep the destination
+> offline and follow the [interruption guide](adopt.md#after-an-interruption).
+
+Once staged, [exclude Pi before restarting the original](adopt.md#return-to-the-original).
+Review changes made during the trial; returning does not merge them. If you
+cannot verify that only one copy can run, keep both offline.
+
 ### Moving from v0.11.0 to v0.12.0
 
 Finish any [recovery or move](recover.md) or interrupted worker upgrade

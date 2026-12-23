@@ -13,8 +13,8 @@ to your relay and a model provider. It can run without a desktop session.
 > **Upgrading an existing host?** If you used Remote agents,
 > [revoke the old management access](docs/desktop.md) before updating or
 > reinstalling. The current CLI cannot revoke those keys or stop the old
-> listener. For v0.11.0, [check pending work and backups](docs/releases.md#moving-from-v0110-to-v0120)
-> before accepting v0.12.0.
+> listener. [Check pending work and backups](docs/releases.md#before-upgrading)
+> before accepting v0.13.0.
 
 ## Run an agent from your operator login
 
