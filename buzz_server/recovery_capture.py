@@ -57,7 +57,7 @@ def _read(commands, doc):
     # imports its installed worker, or receives a path or script from the agent.
     readers = worker_payload.source("recovery_target").split("\ndef definition(", 1)[0]
     validators = worker_payload.source("config").replace("from .errors import Error", worker_payload.source("errors"))
-    program = readers.replace("from .identity import public, decode_key", validators) + f"\nPAGE = {PAGE}\n" + CAPTURE
+    program = readers.replace("from .identity import public, decode_key, verify_full_grant", validators) + f"\nPAGE = {PAGE}\n" + CAPTURE
     expected = {"version": 1, **{key: doc[key] for key in ("id", "identity", "desired", "revision")}}
     files.require(doc["phase"] == "ready" and doc["harness"] == "pi" and doc["id"] == commands.binding.id)
     data, digest = bytearray(), None

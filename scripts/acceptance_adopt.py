@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance_claude as claude
 import acceptance_pi as pi
 from acceptance_maintenance import LAUNCH
+from acceptance_owner import proof
 from acceptance_reply import TrialRelay, mention, require, stage
 from buzz_server import account_process, accounts, adoption, adoption_reply, dependencies
 from buzz_server import identity, move, profile, reply_tool, runtime
@@ -78,12 +79,14 @@ def stop_group(child, *, managed=False):
         time.sleep(0.1)
 
 
-def readback(relay, owner, agent, event, challenge):
+def readback(relay, owner, agent, event, challenge, grant):
     # The relay fixture verifies every signature again on this separate query.
     reply, = relay.readback(owner, {"kinds": [9], "authors": [agent], "#e": [event["id"]]})
     require(reply["content"] == challenge and reply["created_at"] >= event["created_at"])
     require([t for t in reply["tags"] if t[0] == "h"] == [["h", relay.channel]])
     require([t for t in reply["tags"] if t[0] == "e"] == [["e", event["id"], "", "reply"]])
+    require([t for t in reply["tags"] if t[0] == "auth"] == [grant])
+    profile.verify_owner_tag(grant, agent, owner[1], reply["created_at"])
     return reply["id"]
 
 
@@ -96,7 +99,7 @@ def standalone_reply(source):
     binary = source / "tools/buzz"
     require(binary.resolve(strict=True) == binary)
     require(sha256(binary.read_bytes()).hexdigest() == dependencies.PACKAGES[0]["member_sha256"]["buzz"])
-    doc = {"identity": info["identity"], "desired": "running",
+    doc = {"identity": info["identity"], "owner_auth": info["owner_auth"], "desired": "running",
            "config": {**info, "harness": {"kind": "claude-code"}, "provider": {"kind": "claude-code-managed"}}}
     files = SimpleNamespace(load=lambda _: doc, directory=lambda _: source)
     return reply_tool.serve(files, ID, binary)
@@ -121,6 +124,7 @@ def standalone(source, args, relay, owner, gateway, challenge, *, first=False):
         write_json(settings / "settings.json", {"permissions": {"allow": [claude.TOOL]}})
         atomic(source / "prompt.txt", b"Reply to the owner in the same Buzz thread with the requested code.")
     env["BUZZ_PRIVATE_KEY"] = read_private(source / "identity.key", 64).decode("ascii")
+    env.update(profile.full_auth_env({"identity": info["identity"], "config": info, "owner_auth": info["owner_auth"]}))
     command = [tools / "buzz-acp", "--relay-url", info["relay_url"], "--agent-owner", info["owner"],
                "--agent-command", bins / "claude-agent-acp", "--agent-args", "",
                "--system-prompt-file", source / "prompt.txt", "--session-title", info["profile"]["name"],
@@ -147,7 +151,7 @@ def standalone(source, args, relay, owner, gateway, challenge, *, first=False):
                 raise ValueError()
             require(gateway.received and gateway.tool_sent and gateway.tool_returned and not gateway.tool_failed)
             require(not gateway.unauthorized.is_set() and not gateway.rejected.is_set())
-            yield readback(relay, owner, info["identity"], event, challenge)
+            yield readback(relay, owner, info["identity"], event, challenge, info["owner_auth"])
             require(bridge.poll() is None)
         finally:
             stop_group(bridge)
@@ -275,14 +279,16 @@ pwd.getpwnam = lambda name: SimpleNamespace(pw_uid=os.getuid(),pw_gid=os.getgid(
         require(self.child.poll() is None and not self.model.enabled)
         if silent:
             require(not self.relay.readback(owner, {"kinds": [9], "authors": [key], "#e": [event["id"]]}))
-            return
-        return readback(self.relay, owner, key, event, challenge)
+            return event
+        return readback(self.relay, owner, key, event, challenge, self.grant)
 
 
 def exercise(host, source, args, relay, owner, outsider, gateway, model):
     info = read_json(source / "source.json")
     key = info["identity"]
-    host.secrets = (read_private(source / "identity.key", 64).decode("ascii"), owner[0], gateway.credential, model.key)
+    host.grant = info["owner_auth"]
+    agent_secret = read_private(source / "identity.key", 64).decode("ascii")
+    host.secrets = (agent_secret, owner[0], gateway.credential, model.key, host.grant[3])
     neighbor_key, neighbor_pub = identity.generate()
     neighbor = {"version": 1, "id": "neighbor", "identity": neighbor_pub, "config": read_json(host.config),
                 "revision": 1, "desired": "stopped"}
@@ -303,10 +309,17 @@ def exercise(host, source, args, relay, owner, outsider, gateway, model):
 
     private = inbox / "identity.key"
     wrong, _ = identity.generate()
+    host.secrets += (wrong,)
     atomic(private, wrong.encode())
     require(adopt("preview", *options, success=False)["code"] == "adoption_data")
     require(private.read_bytes() == wrong.encode() and not host.bindings.path(ID).exists())
     shutil.copyfile(host.root / "excluded/identity.key", private)
+    for invalid in (proof(key, outsider, ""), proof(key, owner, "kind=0"), [*host.grant[:3], "0" * 128]):
+        host.secrets += (invalid[3],)
+        write_json(inbox / "source.json", {**info, "owner_auth": invalid})
+        require(adopt("preview", *options, success=False)["code"] == "adoption_data")
+        require(not host.bindings.path(ID).exists() and not host.data.exists())
+    write_json(inbox / "source.json", info)
     atomic(host.data / "foreign", b"occupied")
     adopt("preview", *options, success=False)
     require((host.data / "foreign").read_bytes() == b"occupied" and not host.bindings.path(ID).exists())
@@ -315,17 +328,24 @@ def exercise(host, source, args, relay, owner, outsider, gateway, model):
     require(preview["vacant"] and not preview["reserved"] and not host.data.exists() and not host.bindings.path(ID).exists())
     require(preview["identity"] == key and preview["owner"] == owner[1] and preview["source_harness"] == "claude-code")
     require(preview["sender_policy"] == {"mode": "owner-only", "allowlist_count": 0})
-    print("PASS wrong key and occupied target refused before reservation, preview left both sides alone", flush=True)
+    require(preview["owner_grant"] == "full" and "trust_full_grant" in preview["required"])
+    staging = ("stage", *options, "--approve", preview["approval"])
+    adopt(*staging, success=False)
+    require(not host.bindings.path(ID).exists() and not host.data.exists())
+    print("PASS wrong key, owner, scope, signature, occupied target and missing trust refused before reservation", flush=True)
     host.interrupt_import = True
-    require(adopt("stage", *options, "--approve", preview["approval"], success=False)["code"] == "interrupted")
+    require(adopt(*staging, "--trust-full-grant", success=False)["code"] == "interrupted")
     interrupted = adopt("status")
     require(interrupted["step"] == "importing" and not host.scratch.exists())
     require("stay reserved" in interrupted["next"] and "adopt resume" in interrupted["next"])
     keyfile = host.agent / "identity.key"
+    seed = host.agent / "owner-auth.json"
+    require(read_json(seed) == host.grant)
     original = keyfile.stat()
     require(adopt("resume")["step"] == "staged" and os.path.samestat(original, keyfile.stat()))
     doc = Store(host.data / "state", create=False).load(ID)
     require(doc["desired"] == "stopped" and doc["identity"] == key and not host.model.active and not host.model.enabled)
+    require(doc["owner_auth"] == host.grant and not seed.exists())
     expected = {**config, "prompt_file": str(host.agent / "user-prompt.txt")}
     expected.pop("sender_policy")  # Owner-only is the canonical default.
     require(doc["config"] == expected and (host.agent / "user-prompt.txt").read_bytes() == host.prompt.read_bytes())
@@ -350,14 +370,24 @@ def exercise(host, source, args, relay, owner, outsider, gateway, model):
     # keep this message out of the model (which rejects any other challenge).
     denied = mention(host.scratch, relay, outsider, key, "Unlisted sender control")
     relay.deliver(denied)
-    host.turn(owner, key, model, trial["challenge"], silent=True)
+    parent = host.turn(owner, key, model, trial["challenge"], silent=True)
     require(not relay.readback(owner, {"kinds": [9], "authors": [key], "#e": [denied["id"]]}))
     note = host.agent / "work/reconciliation.txt"
     require(adopt("finish", success=False)["code"] == "adoption_reply")
     require(not host.model.enabled and note.read_bytes() == b"trial work")
+    # The real Buzz CLI can post the exact answer with the agent key alone.
+    # Even a correctly signed, timely reply on this parent cannot qualify Pi.
+    with patch.object(pi, "REPLY", trial["challenge"]):
+        bare = shlex.split(pi.fixed_reply(host.scratch, relay, parent["id"]))
+    subprocess.run(bare, cwd=host.home, env={"HOME": str(host.home), "BUZZ_PRIVATE_KEY": agent_secret},
+                   check=True, timeout=10, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    answer, = relay.readback(owner, {"kinds": [9], "authors": [key], "#e": [parent["id"]]})
+    require(answer["content"] == trial["challenge"] and not any(t[0] == "auth" for t in answer["tags"]))
+    require(answer["created_at"] >= parent["created_at"] and ["h", relay.channel] in answer["tags"])
+    require(adopt("finish", success=False)["code"] == "adoption_reply" and not host.model.enabled)
     host.call("stop", ID)
     require(host.child is None and not host.model.enabled)
-    print("PASS interrupted start resumed once, silent turn could not enable autostart, trial work retained", flush=True)
+    print("PASS interrupted start resumed once, silence and an unattested signed reply both refused", flush=True)
     retry = adopt(*start)
     require(retry["challenge"] != trial["challenge"])
     reply = host.turn(owner, key, model, retry["challenge"])
@@ -366,9 +396,9 @@ def exercise(host, source, args, relay, owner, outsider, gateway, model):
     require(f"~/.buzz-server-adopt/{ID}/identity.key" in result["next"])
     require(private.read_bytes() == keyfile.read_bytes() and not os.path.samestat(private.stat(), keyfile.stat()))
     # Simulate the custodian setting the transfer aside. Return verification
-    # must work with the managed key alone.
+    # must work with the managed identity and grant, without the inbox.
     inbox.rename(host.home / "retained-transfer")
-    print("PASS exactly one signed Pi reply verified by CLI under original key, channel and parent", flush=True)
+    print("PASS exactly one owner-attested Pi reply verified by CLI under original key, channel and parent", flush=True)
     adopt("rollback", "--destination-excluded", success=False)
     require(adopt("exclude")["step"] == "excluded")
     require(host.child is None and not host.model.active and not host.model.loaded and not host.model.enabled)
@@ -384,14 +414,14 @@ def exercise(host, source, args, relay, owner, outsider, gateway, model):
         require(verified["step"] == "returned" and verified["reply_event"] == returned != reply)
     require(note.read_bytes() == b"trial work" and os.path.samestat(original, keyfile.stat()))
     host.call("release", ID, success=False)
-    require(len(relay.readback(owner, {"kinds": [9], "authors": [key]})) == 3)
+    require(len(relay.readback(owner, {"kinds": [9], "authors": [key]})) == 4)
     require(not host.model.enabled and not host.model.loaded and host.model.effects.count("start") == 2)
     require(host.store.load("neighbor") == neighbor)
     for path in host.store.root.rglob("*"):
         if path.is_file() and host.store.root / "tools" not in path.parents:
             host.clean(path.read_bytes().decode("utf-8", errors="ignore"))
     host.acquire.assert_not_called()
-    print("PASS excluded Pi, retained work, CLI verified a fresh signed return from the original Claude worker", flush=True)
+    print("PASS excluded Pi, retained work, CLI verified an owner-attested return from the original Claude worker", flush=True)
 
 
 def main():
@@ -421,10 +451,11 @@ def main():
         (source / "tools/goose").unlink()
         info = {"version": 1, "bridge": "buzz-acp", "harness": "claude-code", "identity": agent[1],
                 "relay_url": relay.url, "owner": owner[1], "profile": {"name": "Fixture agent", "about": "", "avatar": ""},
-                "sender_policy": {"mode": "owner-only", "allowlist": []}, "owner_auth": None}
+                "sender_policy": {"mode": "owner-only", "allowlist": []}, "owner_auth": proof(agent[1], owner, "")}
         write_json(source / "source.json", info)
         atomic(source / "identity.key", agent[0].encode())
-        require(profile.publish_profile(relay.url, info["profile"], *agent)["accepted"])
+        require(profile.publish_profile(relay.url, info["profile"], *agent, owner_tag=info["owner_auth"],
+                                        principal=owner[1])["accepted"])
         with standalone(source, args, relay, owner, gateway, secrets.token_hex(12), first=True):
             require(not (root / "destination").exists())
         print("PASS standalone Claude Code replied once and its process group is empty", flush=True)

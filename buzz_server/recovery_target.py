@@ -17,7 +17,7 @@ import shutil
 import stat
 import sys
 
-from .identity import public, decode_key
+from .identity import public, decode_key, verify_full_grant
 
 
 MAX_FILE = 16 * 1024 * 1024
@@ -133,9 +133,19 @@ def definition(fd, root, ident, request):
     require(doc["desired"] in ("running", "stopped"), "definition")
     if request["operation"] in {"backup", "reconcile", "verify"}:
         require(doc["desired"] == "stopped", "definition")
-    # Exact keys also exclude unsupported owner grants. Compare JSON types strictly.
+    # Only an adoption can pin a grant. Ordinary recovery still rejects it.
     expected = {"version": 1, "id": ident, "identity": request["identity"], "revision": revision,
                 "desired": doc["desired"], "config": config}
+    if request.get("grant_sha256") is not None:
+        require(request["operation"] in {"adopt-check", "adopt-stage", "reconcile"}, "definition")
+        tag = doc.get("owner_auth")
+        require(grant_digest(tag, request) == request["grant_sha256"], "grant")
+        expected["owner_auth"] = tag
+        # An interrupted apply can leave the seed beside the committed definition.
+        if "owner-auth.json" in names(fd):
+            require(read(fd, "owner-auth.json", 512)[1] == encode(tag).rstrip(b"\n"), "grant")
+    elif request["operation"] in {"adopt-check", "adopt-stage"}:
+        require("owner-auth.json" not in names(fd), "grant")
     require(encode(doc) == encode(expected), "definition")
     if request["operation"] in {"adopt-check", "adopt-stage"}:
         require(doc["desired"] == request["desired"], "definition")
@@ -294,9 +304,19 @@ def publish(parent, name, tree, *, prefix=".recovery-"):
         verify_tree(fd, tree)
 
 
+def grant_digest(tag, request):
+    """Verify against the operator's independent inputs, never the source's own claims."""
+    try:
+        return verify_full_grant(tag, request["identity"], request["config"]["owner"])
+    except Exception:
+        raise Rejected("grant") from None
+
+
 def fresh_pi(fd):
     """Before first publication only. No inherited work, sessions, settings or provider login."""
-    require(names(fd) == ["definition.json", "home", "identity.key", "user-prompt.txt", "work"], "occupied")
+    # definition() already verified the optional seed against the approved grant.
+    require(set(names(fd)) - {"owner-auth.json"} ==
+            {"definition.json", "home", "identity.key", "user-prompt.txt", "work"}, "occupied")
     with folder(fd, "work") as work:
         verify_tree(work, {})
     with folder(fd, "home") as home:
@@ -343,25 +363,30 @@ def adopt(home, path, binding, request):
         with folder(parent, ident) as fd:
             require(names(fd) == ["identity.key", "source.json"], "source")
             source = parse(read(fd, "source.json", 131072)[1])
-            require(isinstance(source, dict) and source.get("owner_auth", False) is None, "source")
+            require(isinstance(source, dict) and "owner_auth" in source, "source")
+            tag = source["owner_auth"]
             harness = source.get("harness")
             expected = {"version": 1, "bridge": "buzz-acp", "harness": harness, "identity": identity,
-                        "owner_auth": None, **{key: config[key] for key in ("owner", "relay_url", "profile", "sender_policy")}}
+                        "owner_auth": tag, **{key: config[key] for key in ("owner", "relay_url", "profile", "sender_policy")}}
             require(harness in ("claude-code", "codex", "goose", "pi") and encode(source) == encode(expected), "source")
             key = read(fd, "identity.key", 65)[1].removesuffix(b"\n").decode("ascii")
             require(key == key.lower(), "data")
             key = decode_key(key, "nsec") or key
             require(public(key) == identity, "identity")
+    digest = grant_digest(tag, request) if tag is not None else None
     if operation == "adopt-preview":
         with folder(home, path, optional=True) as existing:
             require(existing is None, "occupied")
     else:
         require(harness == request["source_harness"], "source")
-        tree = {"state": {"agents": {ident: {"identity.key": (0o600, key.encode("ascii"))}}},
-                ".adoption.json": marker}
+        require(digest == request.get("grant_sha256"), "grant")
+        agent = {"identity.key": (0o600, key.encode("ascii"))}
+        if tag is not None:
+            agent["owner-auth.json"] = (0o600, encode(tag).rstrip(b"\n"))
+        tree = {"state": {"agents": {ident: agent}}, ".adoption.json": marker}
         with folder(home, path.parent, create=True) as parent:
             publish(parent, ident, tree, prefix=prefix)
-    return {"harness": harness}
+    return {"harness": harness, **({"grant_sha256": digest} if digest is not None else {})}
 
 
 def recover(home, path, binding, request):

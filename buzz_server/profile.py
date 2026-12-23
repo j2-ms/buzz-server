@@ -13,27 +13,10 @@ from urllib.parse import quote, urlsplit
 
 from .config import validate_relay_transport
 from .errors import Error
-from .identity import schnorr_sign, schnorr_verify
+from .identity import owner_digest, schnorr_sign, schnorr_verify, verified_owner_cutoff
 
 
 RESPONSE_LIMIT = 128 * 1024
-
-
-def owner_digest(agent, conditions):
-    return sha256(f"nostr:agent-auth:{agent}:{conditions}".encode()).digest()
-
-
-def verified_owner_cutoff(tag, agent, principal):
-    """Return the exclusive cutoff or None for a verified permanent profile grant."""
-    if (isinstance(tag, list) and len(tag) == 4 and all(isinstance(item, str) for item in tag)
-            and tag[0] == "auth" and tag[1] == principal != agent
-            and re.fullmatch("[0-9a-f]{64}", principal) and re.fullmatch("[0-9a-f]{64}", agent)
-            and re.fullmatch("[0-9a-f]{128}", tag[3])):
-        limit = re.fullmatch(r"kind=0&created_at<([1-9][0-9]{0,9})", tag[2])
-        if (tag[2] in ("", "kind=0") or (limit and int(limit[1]) <= 4294967295)) and schnorr_verify(
-                bytes.fromhex(principal), owner_digest(agent, tag[2]), bytes.fromhex(tag[3])):
-            return int(limit[1]) if limit else None
-    raise Error("invalid_attestation", "Invalid owner signature, keys or grant scope. Request a new signature or clear enrollment while stopped.")
 
 
 def verify_owner_tag(tag, agent, principal, created_at):

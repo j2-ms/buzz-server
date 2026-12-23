@@ -183,6 +183,18 @@ def apply():
             # A staged restore or retained key without a matching fresh-create
             # witness must never be adopted through an ordinary create.
             require(read_private(marker, 32) == creation_marker(doc["identity"]))
+        if adopting:
+            seed = root / "owner-auth.json"
+            if "grant_sha256" in REQUEST:
+                from buzz_server.identity import verify_full_grant
+                require(seed.lstat().st_nlink == 1)
+                raw = read_private(seed, 512)
+                tag = json.loads(raw)
+                require(hashlib.sha256(raw).hexdigest() == REQUEST["grant_sha256"]
+                        == verify_full_grant(tag, doc["identity"], config["owner"]))
+                doc["owner_auth"] = tag
+            else:
+                require(not os.path.lexists(seed))
         prompt = root / "user-prompt.txt"
         if not adopting:
             # Previously deployed workers still use the original atomic API.
@@ -197,6 +209,8 @@ def apply():
             prepare(store, doc, snapshot=False, tools=PAYLOAD)
         if adopting:
             write_json(root / "definition.json", doc, create_only=True)
+            if "owner_auth" in doc:
+                seed.unlink()
         else:
             store.save(doc)
     return {"identity": doc["identity"], "revision": doc["revision"]}

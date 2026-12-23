@@ -75,13 +75,27 @@ def preview(args, store, bindings):
     if args.action == "preview":
         return report(plan, approval=approval, args=args)
     require(args.approve == approval, CHANGED)
+    require(args.trust_full_grant == ("grant_sha256" in plan),
+            "Review the full grant and use --trust-full-grant only if you trust the destination. "
+            "Withdrawal stops Pi but does not revoke the signed grant." if "grant_sha256" in plan else
+            "No full grant was found. Check the original source before omitting --trust-full-grant.")
     return proceed(args, bindings, Receipt.new(store, plan))
+
+
+def enrollment(plan):
+    if "grant_sha256" in plan:
+        return {"enrolled_owner": plan["config"]["owner"], "owner_expires": None, "owner_full": True}
+    return {}
+
+
+def proof(plan):
+    return {"grant_sha256": plan["grant_sha256"]} if "grant_sha256" in plan else {}
 
 
 def reserve(bindings, binding, receipt):
     plan = receipt.plan
     doc = {"version": 1, "id": binding.id, "identity": plan["identity"], "revision": 1,
-           "phase": "creating", "harness": "pi", "desired": "stopped", "adoption_pending": receipt.attempt}
+           "phase": "creating", "harness": "pi", "desired": "stopped", "adoption_pending": receipt.attempt, **enrollment(plan)}
     unshared(bindings, binding, plan["identity"])
     if move.absent(bindings.path(binding.id)):
         recovery.empty_destination(bindings, binding, Commands(move.Vacancy(bindings.store.root), binding))
@@ -105,7 +119,7 @@ def stopped(manager, doc):
 def check_pi(manager, doc, receipt, *, staging=False):
     plan = receipt.plan
     require((doc["phase"] == "ready" or staging and doc["phase"] == "creating")
-            and doc["revision"] == 1 and "enrolled_owner" not in doc
+            and doc["revision"] == 1 and {k: doc[k] for k in ("enrolled_owner", "owner_expires", "owner_full") if k in doc} == enrollment(plan)
             and not any(k.endswith("_pending") and k != "adoption_pending" for k in doc)
             and config.sender_policy(doc) == plan["config"]["sender_policy"]
             and "iron" not in doc and "hold" not in doc and manager.supervisor.payload is not None)
@@ -133,7 +147,7 @@ def stage(manager, doc, receipt, structured):
 
         candidate = config.preserve_sender_policy({**plan["config"], "prompt_file": "/user-prompt.txt"}, {})
         recovery_deployment.install(manager, doc, candidate, prompt(plan), approved=False, structured=structured,
-                                    before_publish=before_publish)
+                                    before_publish=before_publish, **proof(plan))
     stopped(manager, doc)
     check_pi(manager, doc, receipt, staging=True)
     receipt.mark("staged")
@@ -182,7 +196,7 @@ def start(args, manager, doc, receipt):
     manager.commands.authenticate()
     check_pi(manager, doc, receipt)
     # The worker publishes kind 0 during startup. Check before it can overwrite anything.
-    adoption_reply.check_profile(manager, receipt.plan["config"], doc["identity"])
+    adoption_reply.check_profile(manager, receipt.plan["config"], doc["identity"], **proof(receipt.plan))
     check_pi(manager, doc, receipt)
     stopped(manager, doc)
     restore_marker(manager, doc, receipt)
@@ -197,9 +211,9 @@ def start(args, manager, doc, receipt):
 
 def verify(manager, receipt, check):
     plan = receipt.plan
-    adoption_reply.check_profile(manager, plan["config"], plan["identity"])
+    adoption_reply.check_profile(manager, plan["config"], plan["identity"], **proof(plan))
     return adoption_reply.verify(manager, plan["config"], plan["identity"], plan["channel"],
-                                 check["challenge"], check["since"])
+                                 check["challenge"], check["since"], **proof(plan))
 
 
 def finish(manager, doc, receipt):
