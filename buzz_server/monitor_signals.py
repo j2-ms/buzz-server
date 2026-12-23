@@ -30,6 +30,7 @@ REASONS = {
     "configuration_incomplete": "Agent configuration change unfinished",
     "obsolete_config": "Agent configuration needs replacement",
     "recovery": "Agent recovery in progress",
+    "adoption": "Agent adoption in progress",
     "transition": "Service changing state",
     "readiness_unknown": "Local worker readiness unconfirmed",
     "autostart": "Worker autostart unconfirmed",
@@ -129,7 +130,7 @@ def _worker(row):
             return "critical", failure
     if "stop_unverified" in reasons:
         return "unknown", "stop_unverified"
-    for warning in ("configuration_incomplete", "obsolete_config", "recovery",
+    for warning in ("configuration_incomplete", "obsolete_config", "recovery", "adoption",
                     "transition", "readiness_unknown", "autostart"):
         if warning in reasons:
             return "warning", warning

@@ -96,12 +96,23 @@ def manifest_path(bindings, ident):
     return bindings.root / (ident + ".agent.json")
 
 
+def adoption_active(store, doc):
+    # A completion write can be interrupted after the manifest is unlocked.
+    if "adoption_pending" in doc:
+        return True
+    if doc.get("harness") != "pi" or "retired" in doc:
+        return False
+    from .adoption_record import pending
+    return pending(store, doc["id"])
+
+
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
     optional = {"creation_id", "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
                 "enrolled_owner", "owner_expires", "profile_change_pending", "owner_full",
-                "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation", "recovery", "retired"}
+                "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation", "recovery", "retired",
+                "adoption_pending"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
             or not iron_route.valid_manifest(value)
             or "retired" in value and (not isinstance(value["retired"], str)
@@ -110,6 +121,10 @@ def load(bindings, ident):
             or "recovery" in value and (not isinstance(value["recovery"], str)
                     or not re.fullmatch("[0-9a-f]{32}", value["recovery"]) or value.get("harness") != "pi"
                     or value["phase"] not in ("creating", "ready") or value["identity"] is None)
+            or "adoption_pending" in value and (not isinstance(value["adoption_pending"], str)
+                    or not re.fullmatch("[0-9a-f]{32}", value["adoption_pending"]) or value.get("harness") != "pi"
+                    or value["phase"] not in ("creating", "ready") or value["identity"] is None
+                    or {"recovery", "retired", "creation_id"}.intersection(value))
             or "hold" in value and (value["hold"] not in ("holding", "held", "releasing")
                                     or value["phase"] != "ready" or value["desired"] != "stopped")
             or "creation_id" in value and (value.get("phase") != "creating"
@@ -287,6 +302,8 @@ class Lifecycle:
                    "revision": doc["revision"], "identity": doc["identity"]}
         if doc["identity"] is None:
             request["creation_id"] = doc["creation_id"]
+        if "adoption_pending" in doc:
+            request["adoption"] = doc["adoption_pending"]
         result = self.target("apply", request)
         if (set(result) != {"identity", "revision"} or not isinstance(result["identity"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", result["identity"])
@@ -405,6 +422,8 @@ class Lifecycle:
                                                     else config.sender_summary(doc))},
                 "unit": self.binding.service, "service_scope": "system", "phase": doc["phase"],
                 **({"recovery_active": True} if "recovery" in doc else {}),
+                **({"adoption_active": True, "autostart": state["UnitFileState"] == "enabled"}
+                   if adoption_active(self.bindings.store, doc) else {}),
                 **({"retired": True} if "retired" in doc else {}),
                 "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
                 **({"iron": iron.report(doc, state)} if "iron" in doc else {})}
@@ -560,10 +579,11 @@ class Lifecycle:
             if not self.supervisor.stopped():
                 raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
             if doc.get("harness") == "pi":
-                self.commands.progress("In Pi, use /login to sign in, /model to choose a model and /quit to finish. "
-                                       "For Iron, quit without signing in and follow docs/iron.md.")
+                hint = "" if "adoption_pending" in doc else " For Iron, quit without signing in and follow docs/iron.md."
+                self.commands.progress("In Pi, use /login to sign in, /model to choose a model and /quit to finish." + hint)
             self.target("inference", {"identity": doc["identity"]}, terminal=True)
-            return {"id": doc["id"], "harness": doc.get("harness", "goose"), "setup_exited": True, "buzz_response_verified": False}
+            return {"id": doc["id"], "harness": doc.get("harness", "goose"), "setup_exited": True,
+                    **({"adoption_active": True} if "adoption_pending" in doc else {}), "buzz_response_verified": False}
         if op == "delete":
             self.commands.authenticate()
             if doc["phase"] != "unit_removed":

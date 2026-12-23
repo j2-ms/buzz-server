@@ -47,7 +47,7 @@ def read_private(path, limit=131072):
         fail()
 
 
-def atomic(path, value, *, allow_readable_parent=False):
+def atomic(path, value, *, allow_readable_parent=False, create_only=False):
     path = Path(path)
     private_dir(path.parent, allow_readable=allow_readable_parent)
     fd, temp = tempfile.mkstemp(prefix=".write-", dir=path.parent)
@@ -56,7 +56,15 @@ def atomic(path, value, *, allow_readable_parent=False):
             f.write(value)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temp, path)
+        if create_only:
+            # Linux renameat2(AT_FDCWD, ..., RENAME_NOREPLACE). A concurrent
+            # restore must never lose its file, even after a vacancy check.
+            import ctypes
+            rename = ctypes.CDLL(None).renameat2
+            if rename(-100, os.fsencode(temp), -100, os.fsencode(path), 1) != 0:
+                fail("Cannot publish a new private file without replacing existing state.")
+        else:
+            os.replace(temp, path)
         dirfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(dirfd)
@@ -67,8 +75,8 @@ def atomic(path, value, *, allow_readable_parent=False):
             os.unlink(temp)
 
 
-def write_json(path, value):
-    atomic(path, (json.dumps(value, sort_keys=True) + "\n").encode())
+def write_json(path, value, *, create_only=False):
+    atomic(path, (json.dumps(value, sort_keys=True) + "\n").encode(), create_only=create_only)
 
 
 def read_json(path):

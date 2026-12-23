@@ -17,7 +17,7 @@ import shutil
 import stat
 import sys
 
-from .identity import public
+from .identity import public, decode_key
 
 
 MAX_FILE = 16 * 1024 * 1024
@@ -137,7 +137,11 @@ def definition(fd, root, ident, request):
     expected = {"version": 1, "id": ident, "identity": request["identity"], "revision": revision,
                 "desired": doc["desired"], "config": config}
     require(encode(doc) == encode(expected), "definition")
-    if not request["approved"]:
+    if request["operation"] in {"adopt-check", "adopt-stage"}:
+        require(doc["desired"] == request["desired"], "definition")
+        prompt = read(fd, "user-prompt.txt", 65536)[1]
+        require(hashlib.sha256(prompt).hexdigest() == request["prompt_sha256"], "definition")
+    elif not request["approved"]:
         require(read(fd, "user-prompt.txt", 65536)[1] == request["prompt"].encode("utf-8"), "definition")
 
 
@@ -268,13 +272,13 @@ def verify_tree(fd, tree):
             require(read(fd, name, executable=True) == entry, "occupied")
 
 
-def publish(parent, name, tree):
+def publish(parent, name, tree, *, prefix=".recovery-"):
     """Commit a whole directory once. An interrupted caller can verify an exact retry."""
     with folder(parent, name, optional=True) as existing:
         if existing is not None:
             verify_tree(existing, tree)
             return
-    stage = ".recovery-" + secrets.token_hex(16)
+    stage = prefix + secrets.token_hex(16)
     os.mkdir(stage, 0o700, dir_fd=parent)
     try:
         with folder(parent, stage) as fd:
@@ -288,6 +292,76 @@ def publish(parent, name, tree):
     os.fsync(parent)
     with folder(parent, name) as fd:
         verify_tree(fd, tree)
+
+
+def fresh_pi(fd):
+    """Before first publication only. No inherited work, sessions, settings or provider login."""
+    require(names(fd) == ["definition.json", "home", "identity.key", "user-prompt.txt", "work"], "occupied")
+    with folder(fd, "work") as work:
+        verify_tree(work, {})
+    with folder(fd, "home") as home:
+        verify_tree(home, {".config": {}, ".local": {"share": {}}, ".pi": {"agent": {}}})
+
+
+def adopt(home, path, binding, request):
+    """Only the dedicated UID handles the standalone key. Never export a key or its digest."""
+    ident, operation = binding["id"], request["operation"]
+    identity, config = request["identity"], request["config"]
+    attempt = request["attempt"]
+    if operation != "adopt-preview":
+        require(re.fullmatch("[a-f0-9]{32}", attempt))
+        marker = (0o600, encode({"version": 1, "attempt": attempt}))
+    prefix = f".adopt-{attempt}-"
+    # Recheck the entire managed namespace on resume too. A hard interruption
+    # can leave an unpublished private stage from just this attempt.
+    with folder(home, path.parent.parent, optional=True) as root:
+        if root is not None:
+            require(names(root) in ([], [path.parent.name]), "occupied")
+            with folder(root, path.parent.name, optional=True) as namespace:
+                if namespace is not None:
+                    for name in names(namespace):
+                        require(name == ident or operation != "adopt-preview"
+                                and re.fullmatch(re.escape(prefix) + "[a-f0-9]{32}", name), "occupied")
+    if operation in {"adopt-check", "adopt-stage"}:
+        with folder(home, path) as data:
+            require(read(data, ".adoption.json", 256) == marker, "occupied")
+            if operation == "adopt-stage":
+                require(names(data) == [".adoption.json", "state"], "occupied")
+        with folder(home, path / "state/agents") as agents:
+            require(names(agents) == [ident], "occupied")
+        root = Path(binding["data"]) / "state/agents" / ident
+        with folder(home, path / "state/agents" / ident) as fd:
+            definition(fd, root, ident, request)
+            require(public(read(fd, "identity.key", 64)[1].decode("ascii")) == identity, "identity")
+            if operation == "adopt-stage":
+                fresh_pi(fd)
+        return {"checked": True}
+
+    require(operation in ("adopt-preview", "adopt-import"))
+    with folder(home, ".buzz-server-adopt") as parent:
+        require(names(parent) == [ident], "source")
+        with folder(parent, ident) as fd:
+            require(names(fd) == ["identity.key", "source.json"], "source")
+            source = parse(read(fd, "source.json", 131072)[1])
+            require(isinstance(source, dict) and source.get("owner_auth", False) is None, "source")
+            harness = source.get("harness")
+            expected = {"version": 1, "bridge": "buzz-acp", "harness": harness, "identity": identity,
+                        "owner_auth": None, **{key: config[key] for key in ("owner", "relay_url", "profile", "sender_policy")}}
+            require(harness in ("claude-code", "codex", "goose", "pi") and encode(source) == encode(expected), "source")
+            key = read(fd, "identity.key", 65)[1].removesuffix(b"\n").decode("ascii")
+            require(key == key.lower(), "data")
+            key = decode_key(key, "nsec") or key
+            require(public(key) == identity, "identity")
+    if operation == "adopt-preview":
+        with folder(home, path, optional=True) as existing:
+            require(existing is None, "occupied")
+    else:
+        require(harness == request["source_harness"], "source")
+        tree = {"state": {"agents": {ident: {"identity.key": (0o600, key.encode("ascii"))}}},
+                ".adoption.json": marker}
+        with folder(home, path.parent, create=True) as parent:
+            publish(parent, ident, tree, prefix=prefix)
+    return {"harness": harness}
 
 
 def recover(home, path, binding, request):
@@ -341,6 +415,8 @@ def run(binding, request):
     root = os.open("/", DIRECTORY)
     try:
         with folder(root, home.relative_to("/"), trusted_home=True) as fd:
+            if request["operation"].startswith("adopt-"):
+                return adopt(fd, path, binding, request)
             return recover(fd, path, binding, request)
     finally:
         os.close(root)

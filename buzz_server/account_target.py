@@ -127,7 +127,7 @@ def creation_marker(identity):
 
 
 def apply():
-    from buzz_server.storage import atomic, read_private
+    from buzz_server.storage import atomic, read_private, write_json
     from buzz_server.identity import generate
     from buzz_server.runtime import prepare
     from buzz_server.config import validate, validate_relay_transport
@@ -142,7 +142,17 @@ def apply():
     validate_relay_transport(config["relay_url"])
     with store.lock():
         marker = root / ".creation"
+        adopting = "adoption" in REQUEST
+        if adopting:
+            # Only the no-replace import for this attempt can seed an adoption.
+            # A completed apply is reconciled separately, never overwritten.
+            receipt = read_private(Path(BINDING["data"]) / ".adoption.json", 256)
+            expected = json.dumps({"attempt": REQUEST["adoption"], "version": 1}, separators=(",", ":"))
+            require(PAYLOAD is not None and config["harness"]["kind"] == "pi" and receipt == (expected + "\n").encode())
+            require(REQUEST["identity"] is not None and not os.path.lexists(root / "definition.json"))
+            require(not os.path.lexists(marker) and (root / "identity.key").lstat().st_nlink == 1)
         if (root / "definition.json").exists():
+            require(not adopting)
             doc = store.load(ident)
             require(doc["desired"] == "stopped")
             require(doc["config"].get("harness", {}).get("kind", "goose") == config["harness"]["kind"])
@@ -173,12 +183,22 @@ def apply():
             # A staged restore or retained key without a matching fresh-create
             # witness must never be adopted through an ordinary create.
             require(read_private(marker, 32) == creation_marker(doc["identity"]))
-        atomic(root / "user-prompt.txt", REQUEST["prompt"].encode("utf-8"))
+        prompt = root / "user-prompt.txt"
+        if not adopting:
+            # Previously deployed workers still use the original atomic API.
+            atomic(prompt, REQUEST["prompt"].encode("utf-8"))
+        elif os.path.lexists(prompt):
+            require(prompt.lstat().st_nlink == 1 and read_private(prompt, 65536) == REQUEST["prompt"].encode("utf-8"))
+        else:
+            atomic(prompt, REQUEST["prompt"].encode("utf-8"), create_only=True)
         if PAYLOAD is None:
             prepare(store, doc, snapshot=False)
         else:
             prepare(store, doc, snapshot=False, tools=PAYLOAD)
-        store.save(doc)
+        if adopting:
+            write_json(root / "definition.json", doc, create_only=True)
+        else:
+            store.save(doc)
     return {"identity": doc["identity"], "revision": doc["revision"]}
 
 

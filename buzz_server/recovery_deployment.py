@@ -75,7 +75,8 @@ def _stage(lifecycle, doc, prompt, approved, structured):
     # an orphaned payload on a nominally clean host.
     marker = lifecycle.bindings.root / (doc["id"] + ".recovery-stage")
     metadata = worker_metadata(worker_payload.build())
-    intent = {"attempt": doc["recovery"], "worker": metadata, "approved": approved, "iron": doc.get("iron")}
+    intent = {"attempt": doc.get("recovery") or doc["adoption_pending"], "worker": metadata,
+              "approved": approved, "iron": doc.get("iron")}
     has_marker = os.path.lexists(marker)
     prior = read_json(marker) if has_marker else None
     applying = {**intent, "step": "applying"}
@@ -92,7 +93,7 @@ def _stage(lifecycle, doc, prompt, approved, structured):
             if os.path.lexists(commands.deployment_root):
                 conflict()
             write_json(marker, intent)
-        commands.progress("Staging the recovered worker before installing its stopped service.")
+        commands.progress("Staging the Pi worker before installing its stopped service.")
         worker = deployment.stage_worker({}, None, structured=structured)
         snapshot = None
         if approved:
@@ -108,16 +109,19 @@ def _stage(lifecycle, doc, prompt, approved, structured):
     if (record != deployment.record or record["previous"] != {"worker": None, "prompt": None}
             or record["active"]["worker"] != {"slot": 0, **metadata}
             or record["active"]["prompt"] and record["active"]["prompt"]["slot"] != 0):
-        raise Error("recovery_deployment", "The staged selection differs. Retry recovery with the original CLI and backup.")
+        raise Error("recovery_deployment", "The staged selection differs. Resume with the original CLI and inputs.")
     deployment.select()
     check_prompt(lifecycle, prompt, approved)
     return marker, applying, applied, prior
 
 
-def install(lifecycle, doc, config, prompt, *, approved, structured, approved_prompt=None):
+def install(lifecycle, doc, config, prompt, *, approved, structured, approved_prompt=None, before_publish=None):
     """Publish only the final unit. The caller holds the operator mutation lock."""
+    attempt = doc.get("recovery") or doc.get("adoption_pending")
     if (doc.get("phase") != "creating" or doc.get("id") != lifecycle.binding.id
-            or not digest(doc.get("recovery"), 32) or not digest(doc.get("identity"), 64)
+            or ("recovery" in doc) == ("adoption_pending" in doc)
+            or ("adoption_pending" in doc) != (before_publish is not None)
+            or not digest(attempt, 32) or not digest(doc.get("identity"), 64)
             or type(doc.get("revision")) is not int or doc["revision"] != 1 or "creation_id" in doc
             or doc.get("desired") != "stopped" or doc.get("harness") != "pi"
             or config["harness"]["kind"] != "pi" or type(approved) is not bool
@@ -140,7 +144,7 @@ def install(lifecycle, doc, config, prompt, *, approved, structured, approved_pr
                 or supervisor.root_file(lifecycle.commands.stage_path, exact=False, missing=True)):
             conflict()
         if prior == applying and recovery_data.inspect(
-                lifecycle.commands, "reconcile", doc["recovery"], doc["identity"],
+                lifecycle.commands, "reconcile", attempt, doc["identity"],
                 config=config, prompt=raw.decode("utf-8"), revision=1):
             if "sender_policy" in config:
                 doc["sender_policy"] = config["sender_policy"]
@@ -151,6 +155,8 @@ def install(lifecycle, doc, config, prompt, *, approved, structured, approved_pr
         # After the target acknowledges this revision, publication retries
         # must not replay configuration or private file writes.
         write_json(marker, applied)
+    if before_publish is not None:
+        before_publish()
     supervisor.install()
     supervisor.require_disabled(supervisor.inspect())
     lifecycle.save({**doc, "phase": "ready"})

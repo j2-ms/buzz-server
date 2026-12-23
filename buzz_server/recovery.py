@@ -4,7 +4,7 @@ import secrets
 import time
 
 from . import account_lifecycle as lifecycle
-from . import hold, move, pi, recovery_data, recovery_deployment as deployment
+from . import adoption_record, hold, move, pi, recovery_data, recovery_deployment as deployment
 from .account_commands import Commands
 from .account_deployment import digest
 from .account_supervisor import AccountSystemd
@@ -107,12 +107,14 @@ def rehearse(args, store, bindings):
     binding = binding_for(store.root, args.id, account(args.account, diagnose=True))
     commands = Commands(move.Vacancy(store.root), binding, interactive=not args.json)
     if args.action == "check":
+        adoption_record.require_available(bindings, binding, None)
         pi.preflight()
         empty_destination(bindings, binding, commands)
         commands.authenticate()
         move.check_target(commands)
         return {"id": args.id, "account": args.account, "step": "checked", "reserved": False, "vacant": True}
     backup = validate(load_file(args.backup), args.id, receiving=True)
+    adoption_record.require_available(bindings, binding, backup["identity"])
     host = move.destination_id(binding)
     require(host != backup["source"], "Choose a clean destination distinct from the source.")
     approval = code([host, backup])[:24]
@@ -137,6 +139,7 @@ def rehearse(args, store, bindings):
 def reserve(bindings, binding, receipt):
     """Only a checked reservation may precede writing the destination manifest."""
     backup = receipt.backup
+    adoption_record.require_available(bindings, binding, backup["identity"])
     route = load_file(receipt.folder / "local-route.json")
     doc = {"version": 1, "id": binding.id, "identity": backup["identity"], "revision": 1,
            "phase": "creating", "harness": "pi", "desired": "stopped", "recovery": backup["attempt"]}
@@ -419,6 +422,7 @@ def execute(args):
                                 f"{args.id} --{other}-excluded --access-ready")
         return data
     with store.lock():
+        require(not adoption_record.pending(store, args.id), adoption_record.busy(args.id))
         bindings = Bindings(store)
         if args.action in {"capture", "preview", "backup"}:
             return preview(args, store, bindings)

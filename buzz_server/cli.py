@@ -43,10 +43,11 @@ def parser():
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
-    from . import charter_cli, fleet, iron, maintenance_cli, monitor, move, recovery
+    from . import adoption_cli, charter_cli, fleet, iron, maintenance_cli, monitor, move, recovery
     charter_cli.register(commands, Parser)
     maintenance_cli.register(commands, Parser)
     recovery.register(commands, Parser)
+    adoption_cli.register(commands, Parser)
     fleet.register(commands, Parser)
     monitor.register(commands, Parser)
     iron.register(commands, Parser)
@@ -181,11 +182,12 @@ def stop(store, supervisor, doc):
 
 
 def create_dedicated(args, bindings, selected, dedicated_guided, expected_identity):
-    from . import account_lifecycle
+    from . import account_lifecycle, adoption_record
     from .accounts import account
     store = bindings.store
     if bindings.expected(args.id, account(args.account)) != selected:
         raise Error("account_binding", "The selected account changed while collecting configuration; no action was authorized.")
+    adoption_record.require_available(bindings, selected, expected_identity)
     candidate = config.load(args.config) if args.config else dedicated_guided[0]
     kind = candidate["harness"]["kind"]
     check_harness(kind)
@@ -279,6 +281,9 @@ def execute(args):
     if args.operation == "recover":
         from . import recovery
         return recovery.execute(args)
+    if args.operation == "adopt":
+        from . import adoption
+        return adoption.execute(args)
     if args.operation == "account-plan":
         plan = account_plan(args.account)
         if args.id:
@@ -362,7 +367,8 @@ def execute(args):
                      else store.lock())
     with account_guard:
         if hasattr(args, "id") and args.id:
-            from . import recovery
+            from . import adoption, recovery
+            adoption.guard(store, args)
             recovery.guard(store, args)
         if args.operation == "create" and args.account:
             return create_dedicated(args, bindings, selected, dedicated_guided, expected_identity)
@@ -379,6 +385,8 @@ def execute(args):
                     continue
                 lifecycle = account_lifecycle.Lifecycle(store, bound, doc=doc)
                 if doc["phase"] != "ready":
+                    if "adoption_pending" in doc:
+                        raise Error("adoption_active", f"Adoption is incomplete. Check buzz-server adopt status {ident}.")
                     raise Error("account_incomplete", "A dedicated-account lifecycle is incomplete. Retry the original create/delete command; private state and the binding were retained.")
                 separate.append(lifecycle.view(doc))
             if not store.ids():
@@ -389,6 +397,8 @@ def execute(args):
             if doc["phase"] == "deleted":
                 raise Error("not_found", "This agent was removed from management. Private state and its binding are retained.")
             if doc["phase"] != "ready" and not (args.operation == "delete" and doc["phase"] in {"deleting", "unit_removed"}):
+                if "adoption_pending" in doc:
+                    raise Error("adoption_active", adoption.busy(args.id))
                 raise Error("account_incomplete", "The dedicated-account lifecycle is incomplete. Retry the original create/delete command.")
             return account_lifecycle.Lifecycle(store, bound, interactive=not args.json, doc=doc).execute(args, doc)
     if args.operation in {"worker", "prompt", "profile", "diagnostics", "iron"}:
@@ -446,6 +456,8 @@ def execute(args):
         if args.operation == "list":
             return {"agents": separate + [view(store, supervisor, store.load(ident)) for ident in store.ids()]}
         if args.operation == "create":
+            from . import adoption
+            adoption.guard(store, args)
             if bindings.path(args.id).exists() or bindings.path(args.id).is_symlink():
                 raise Error("already_exists", "This ID is reserved by a dedicated-account binding.")
             directory = store.directory(args.id)
@@ -608,6 +620,9 @@ def render(operation, data):
     if operation == "recover":
         from . import recovery
         return recovery.render(data)
+    if operation == "adopt":
+        from . import adoption_cli
+        return adoption_cli.render(data)
     if operation == "stop" and data.get("iron_pending"):
         return (f"{data['id']} stopped. The Iron change remains pending.\n"
                 f"Finish with buzz-server iron connect {data['id']} --resume.")
@@ -642,7 +657,8 @@ def render(operation, data):
             name = data["service_account"]["name"]
             if "pi" in data:
                 return (f"Dedicated-account preflight passed for {name}.\n{pi.render(data['pi'])}\n"
-                        f"{DOCTOR_SCOPE}\nNext, run buzz-server create AGENT --account {name} --harness pi.")
+                        f"{DOCTOR_SCOPE}\nFor a new identity, run buzz-server create AGENT --account {name} --harness pi.\n"
+                        "For an existing standalone buzz-acp identity, run buzz-server adopt preview --help.")
             return (f"Dedicated-account preflight passed for {name}. Account layout and system manager reachability verified.\n"
                     f"Runtime tools were not checked. {DOCTOR_SCOPE}\n"
                     f"Check Pi with buzz-server doctor --account {name} --harness pi.\n"
@@ -653,6 +669,13 @@ def render(operation, data):
         if data.get("retired"):
             return (f"{data['id']} · Retired on this host. The service is absent and cannot be released.\n"
                     f"Buzz identity: {data['identity']}\nPrivate files and external access remain.")
+        if data.get("adoption_active"):
+            ident = data["id"]
+            service = "service removed" if "hold" in data else f"system unit {data['service_state']}"
+            autostart = "enabled" if data["autostart"] else "disabled"
+            return (f"{ident} · Adoption in progress · {service} · autostart {autostart}\n"
+                    f"Buzz identity  {data['identity']}\n"
+                    f"Check the last verified step with buzz-server adopt status {ident}.")
         if data.get("recovery_active"):
             ident = data["id"]
             return (f"{ident} · Recovery in progress · system unit {data['service_state']}\n"
@@ -720,6 +743,9 @@ def render(operation, data):
             lines.append(f"To verify a reply in Buzz, follow {FIRST_REPLY_URL}")
         return "\n".join(lines)
     if operation == "inference":
+        if data.get("adoption_active"):
+            return (f"{data['id']} · Pi setup closed. Confirm access and model selection privately.\n"
+                    f"Keep Pi stopped until the source is excluded. Run buzz-server adopt status {data['id']}.")
         if "login_deadline" in data:
             from . import fleet
             if data["login_deadline"] is None:
@@ -767,7 +793,7 @@ def main(argv=None):
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if (operation not in {"move", "recover", "fleet", "monitor", "iron", "hold", "release", "charter", "maintain"}
+        if (operation not in {"adopt", "move", "recover", "fleet", "monitor", "iron", "hold", "release", "charter", "maintain"}
                 and (operation != "doctor" or not args.account)
                 and (operation != "inference" or args.inference_operation != "remind")):
             release.before_command(prefix, operation, structured,

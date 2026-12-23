@@ -19,6 +19,7 @@ These terms mean the same thing in the interface, the documentation and the impl
 | **Linux Account** | The operating system account an agent runs under. A separate unprivileged **service account** per agent can keep its files and credentials apart from those of other agents. Not the operator's login and not the Agent Identity. |
 | **Create Agent** | Create a new agent with its own identity on the chosen Run Target. Not moving an existing agent. |
 | **Reconfigure Agent** | Change the configuration or profile of an existing agent, through the Server-CLI. |
+| **Adopt Agent** | Bring one standalone `buzz-acp` Agent Identity under management on a dedicated Pi account. Keep its public key, profile and sender access. Start fresh Agent State and keep the original worker available for rollback. |
 | **Move Agent** | Shift operation, configuration and durable state to another Run Target while keeping the same Agent Identity. Never a second active agent under that key. |
 | **Delete Agent** | Take the managed agent out of operation on the host and remove it from management. Private data and earlier Buzz messages are retained. |
 

@@ -17,7 +17,7 @@ jobs:
   offline:
     name: Offline verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 48
+    timeout-minutes: 52
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -70,7 +70,7 @@ jobs:
             /usr/bin/python3 -IB "$PWD/scripts/acceptance_charter.py" --disposable --tools "$BUZZ_FIXTURE_TOOLS"
       - name: Exercise alternate adapters without credentials or external network
         if: github.event_name == 'pull_request'
-        timeout-minutes: 19
+        timeout-minutes: 23
         run: |
           set -euo pipefail
           export PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
@@ -88,6 +88,10 @@ jobs:
               /usr/bin/python3 -IB "$PWD/scripts/acceptance_${kind}.py" --disposable --stage "$stage" \
                 --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" "${extra[@]}" || failed=1
           done
+          sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+            -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=240 \
+            /usr/bin/python3 -IB "$PWD/scripts/acceptance_adopt.py" --disposable --stage "$stage" \
+              --tools "$BUZZ_FIXTURE_TOOLS" --node "$(command -v node)" || failed=1
           # Only the public test CA is installed. All fixture programs run
           # unprivileged with no network except this unit's own loopback.
           umask 077

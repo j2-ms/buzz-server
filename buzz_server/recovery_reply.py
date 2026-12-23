@@ -106,6 +106,20 @@ def _channel(event, author, earliest, now):
     return channel[1]
 
 
+def signed_mention(mention, owner, identity, since, now):
+    """Authenticate the parent before using its ID in another query."""
+    channel = _channel(mention, owner, since, now)
+    if [t for t in mention["tags"] if t[0] == "p"] != [["p", identity]]:
+        raise ValueError()
+    return channel
+
+
+def signed_reply(reply, identity, mention, channel, now):
+    if (_channel(reply, identity, mention["created_at"], now) != channel
+            or [t for t in reply["tags"] if t[0] == "e"] != [["e", mention["id"], "", "reply"]]):
+        raise ValueError()
+
+
 def signed_thread(raw, owner, identity, since):
     """Validate the signed channel, participants, times and thread before checking behavior."""
     pair = move.load(raw.decode("utf-8"))
@@ -113,11 +127,8 @@ def signed_thread(raw, owner, identity, since):
         raise ValueError()
     mention, reply = pair
     now = int(time.time())
-    channel = _channel(mention, owner, since, now)
-    if ([t for t in mention["tags"] if t[0] == "p"] != [["p", identity]]
-            or _channel(reply, identity, mention["created_at"], now) != channel
-            or [t for t in reply["tags"] if t[0] == "e"] != [["e", mention["id"], "", "reply"]]):
-        raise ValueError()
+    channel = signed_mention(mention, owner, identity, since, now)
+    signed_reply(reply, identity, mention, channel, now)
     return mention, reply
 
 
