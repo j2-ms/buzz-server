@@ -194,12 +194,20 @@ buzz-server adopt finish assistant
 buzz-server status assistant
 ```
 
-Finish reads the relay directly. It checks the signed request and reply,
-freshness, authors, channel, parent ID, exact answer and same running
-service invocation. It enables autostart only after verification. A missing
-reply, error, duplicate, full result page or ambiguous thread fails the
-check. This establishes what the relay returned at verification time.
-Keep watching for late replies and keep the original excluded.
+Finish reads the relay directly. It verifies the owner's fresh signed
+request and exactly one signed reply under the original key in the expected
+channel and thread. The answer must match the code exactly. An error,
+duplicate, full result page or ambiguous thread fails the check. Separately,
+the CLI checks that systemd still reports the same running Pi invocation
+before enabling autostart. The signature identifies the key. Attributing
+the reply to Pi depends on your exclusion of every other copy. Keep the
+original excluded and watch for late replies.
+
+**After `complete`**, have the dedicated account's key custodian secure or
+retire `~/.buzz-server-adopt/assistant/identity.key` and any backups of that
+transfer under your retention policy. The CLI leaves this extra plaintext
+copy in place. Pi and return verification use the managed key. Keep it
+intact and preserve the original host's key for rollback.
 
 ## After an interruption
 
@@ -220,11 +228,18 @@ Validate sudo in the operator terminal before using JSON or redirected output.
 | Last step or problem | Safe next action |
 | --- | --- |
 | No receipt after preview | Check the inputs and preview again. |
-| Reserving, importing or installing | Restore the original inputs and run `adopt resume`. Leave partial data in place. |
+| Reserving, importing or installing | Restore the approved inputs and run `buzz-server adopt resume assistant`. Keep the receipt and partial files intact. |
+| Approved inputs lost before the service is ready | There is no cancellation command. The ID, dedicated account and public key stay reserved. Keep the destination offline and leave its private state intact. |
 | Startup uncertain | Keep the original offline. Check live status and resume to observe the running trial. |
 | No reply yet | Wait for relay delivery and retry `adopt finish` without resending the request. A failed check can leave Pi running. |
 | Failed or restarted trial | Keep the source excluded. Run `buzz-server stop assistant`, verify stopped and disabled, inspect new work and fix access. Repeat `adopt start` with both confirmations for a fresh code, or exclude Pi below. |
 | Exclusion uncertain or state inconsistent | Prevent both workers from running. Investigate the service, processes and private records before proceeding. Never clear a receipt to bypass a check. |
+
+An `installing` receipt alone cannot tell you whether the service exists.
+Check `buzz-server --json status assistant`. If `data.phase` is `ready`,
+Buzz Server has recorded the installation and you can still
+[exclude Pi](#return-to-the-original). If exclusion fails, keep both
+workers offline. Ordinary `delete` cannot release an unfinished adoption.
 
 ## Return to the original
 

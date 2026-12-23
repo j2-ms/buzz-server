@@ -318,7 +318,9 @@ def exercise(host, source, args, relay, owner, outsider, gateway, model):
     print("PASS wrong key and occupied target refused before reservation, preview left both sides alone", flush=True)
     host.interrupt_import = True
     require(adopt("stage", *options, "--approve", preview["approval"], success=False)["code"] == "interrupted")
-    require(adopt("status")["step"] == "importing" and not host.scratch.exists())
+    interrupted = adopt("status")
+    require(interrupted["step"] == "importing" and not host.scratch.exists())
+    require("stay reserved" in interrupted["next"] and "adopt resume" in interrupted["next"])
     keyfile = host.agent / "identity.key"
     original = keyfile.stat()
     require(adopt("resume")["step"] == "staged" and os.path.samestat(original, keyfile.stat()))
@@ -361,6 +363,11 @@ def exercise(host, source, args, relay, owner, outsider, gateway, model):
     reply = host.turn(owner, key, model, retry["challenge"])
     result = adopt("finish")
     require(result["step"] == "complete" and result["reply_event"] == reply and host.model.enabled)
+    require(f"~/.buzz-server-adopt/{ID}/identity.key" in result["next"])
+    require(private.read_bytes() == keyfile.read_bytes() and not os.path.samestat(private.stat(), keyfile.stat()))
+    # Simulate the custodian setting the transfer aside. Return verification
+    # must work with the managed key alone.
+    inbox.rename(host.home / "retained-transfer")
     print("PASS exactly one signed Pi reply verified by CLI under original key, channel and parent", flush=True)
     adopt("rollback", "--destination-excluded", success=False)
     require(adopt("exclude")["step"] == "excluded")

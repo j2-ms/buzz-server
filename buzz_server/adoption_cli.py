@@ -81,6 +81,10 @@ def next_action(data, args):
         return ("Review the settings and Pi prompt. To install stopped, run\n"
                 f"  {cmd}stage {ident} --account {data['account']} --expect-identity {data['identity']} "
                 f"--channel {data['channel']} --config {argument(args.config.absolute())} --approve {data['approval']}")
+    if step in {"reserving", "importing", "installing"}:
+        return ("The ID, account and Buzz key stay reserved. Staging cannot be cancelled before the service is ready.\n"
+                f"Keep the receipt and partial files. Restore the approved inputs, then run\n  {cmd}resume {ident}\n"
+                "If exclusion is uncertain, keep both workers offline. See docs/adopt.md#after-an-interruption.")
     if step == "staged" or data.get("stop_requested"):
         setup = (f"Confirm Pi stopped with buzz-server status {ident}. Review any trial work before retrying."
                  if data.get("stop_requested") else f"If Pi needs setup, sign in and choose a model with buzz-server inference configure {ident}.")
@@ -112,6 +116,8 @@ def next_action(data, args):
                 f"Wait for one reply containing only the code. {action}")
     if step == "complete":
         return (f"Keep the original worker excluded. Check Pi with buzz-server status {ident}.\n"
+                f"In {data['account']}'s home, secure or retire the transfer copy at ~/.buzz-server-adopt/{ident}/identity.key "
+                "and its backups. Keep Pi's managed key intact and the original host's key available for rollback.\n"
                 f"If you need to return to the original, first run {cmd}exclude {ident}.")
     if step == "excluded":
         return ("Keep the source stopped. Review retained Pi work and independently prevent all destination copies "

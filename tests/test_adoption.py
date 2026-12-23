@@ -193,7 +193,10 @@ class AdoptionTests(unittest.TestCase):
         with patch.object(self.host.bindings.__class__, "reserve", interrupted):
             self.call("stage", *self.options, "--approve", self.preview(), success=False)
         self.assertFalse(self.manifest.exists())
-        self.assertEqual(self.call("status")["step"], "reserving")
+        status = self.call("status")
+        self.assertEqual(status["step"], "reserving")
+        self.assertIn("stay reserved", status["next"])
+        self.assertIn("adopt resume assistant", status["next"])
         self.assertIn("adopt status assistant", self.host.call("status", self.name, success=False)["message"])
         self.host.call("create", self.name, *self.options[:-2], success=False)
         self.call("preview", *self.options, success=False)
@@ -227,6 +230,9 @@ class AdoptionTests(unittest.TestCase):
         with patch.object(AccountSystemd, "install", side_effect=KeyboardInterrupt):
             self.call("stage", *self.options, "--approve", self.preview(), success=False)
         self.assertEqual(self.call("status")["step"], "installing")
+        self.assertIn("cannot be cancelled", self.call("status", structured=False))
+        self.call("exclude", success=False)
+        self.assertEqual(self.host.call("delete", self.name, success=False)["code"], "adoption_active")
         self.assertEqual([request[0] for request in self.host.requests], ["apply"])
         self.private.side_effect = Error("adoption_data", "Unexpected credentials or changed identity.")
         self.call("resume", success=False)
@@ -247,9 +253,22 @@ class AdoptionTests(unittest.TestCase):
         self.private.side_effect = changed
         self.call("stage", *self.options, "--approve", self.preview(), success=False)
         self.assertEqual(self.call("status")["step"], "installing")
+        self.assertEqual(self.host.call("status", self.name)["phase"], "ready")
         self.host.call("start", self.name, success=False)
         self.assertEqual(self.call("exclude")["step"], "excluded")
         self.assertFalse(self.host.model.loaded or self.host.model.enabled or self.host.model.active)
+
+    def test_completion_distinguishes_the_transfer_copy_from_both_workers_keys(self):
+        transfer = "~/.buzz-server-adopt/assistant/identity.key"
+        self.assertNotIn(transfer, self.trial()["next"])
+        complete = self.call("finish")
+        self.assertEqual(complete["step"], "complete")
+        self.assertEqual(complete["next"], self.call("status")["next"])
+        for guidance in (complete["next"], self.call("status", structured=False)):
+            for term in ("fixture", "secure or retire", transfer, "backups", "managed key", "original host", "rollback"):
+                self.assertIn(term, guidance)
+            self.assertIn("adopt exclude assistant", guidance)
+        self.assertNotIn(transfer, self.call("exclude")["next"])
 
     def test_lost_start_and_enable_ack_do_not_replay_and_recheck_the_same_thread(self):
         self.stage()
