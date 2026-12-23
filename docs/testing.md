@@ -205,7 +205,8 @@ the gateway returned HTTP 503. Test a real host's egress controls separately.
 
 ## Retirement and operator trials
 
-Before release use disposable Ubuntu hosts with synthetic data, a loopback
+Choose the relevant cases using the [release checklist](releasing.md#choose-additional-trials).
+Use disposable Ubuntu hosts with synthetic data, a loopback
 relay and deterministic harness. Record CLI revision, OS, boot IDs and
 redacted results separately for each case. Use existing fixture accounts
 and ordinary operator sudo. Do not add privilege grants.
@@ -409,8 +410,9 @@ timeout 600s /usr/bin/python3 -B scripts/acceptance.py --disposable --releases
 This mode builds local v1.0.0/v1.1.0 artifacts, checks a stable-path upgrade while
 a worker runs, and checks stop/uninstall and identity-preserving reinstall.
 The source-installer acceptance mode remains available without `--releases`.
-Independent review, both disposable modes, public anonymous asset downloads,
-a fresh OS install and live provider/relay verification remain separate gates.
+These modes do not prove a fresh OS install, a public download or a live
+provider reply. See the [release checklist](releasing.md#collect-evidence-for-review)
+for required checks and when to run additional trials.
 
 ## Qualify a dedicated worker release
 
