@@ -14,6 +14,9 @@ def guard(doc, operation):
     phase = doc.get("hold")
     if not phase or operation in {"show", "status"}:
         return
+    if "adoption_pending" in doc:
+        raise Error("agent_held", f"Pi is being excluded. Check buzz-server adopt status {doc['id']} "
+                    "and keep the other worker offline until exclusion is confirmed.")
     command = "hold" if phase == "holding" else "release"
     raise Error("agent_held", f"Starts and changes are blocked. Run buzz-server {command} {doc['id']} to "
                 + ("finish the hold." if command == "hold" else "restore the service stopped."))
@@ -39,6 +42,9 @@ def render(data):
 
 
 def unverified(doc):
+    if "adoption_pending" in doc:
+        raise Error("hold_unverified", f"Cannot verify destination exclusion. Keep both workers offline. "
+                    f"Check systemd, then run buzz-server adopt resume {doc['id']}.")
     if doc.get("hold") == "releasing":
         raise Error("hold_unverified", f"Cannot verify the restored service is stopped and disabled. Check systemd, then retry buzz-server release {doc['id']}.")
     raise Error("hold_unverified", f"Cannot verify the managed service is absent. Check systemd, then retry buzz-server hold {doc['id']}.")
@@ -51,7 +57,7 @@ def absent():
 
 
 def system_state(lifecycle, doc):
-    if doc["hold"] != "held" or not lifecycle.supervisor.detached():
+    if doc.get("hold") != "held" or not lifecycle.supervisor.detached():
         unverified(doc)
     return absent()
 

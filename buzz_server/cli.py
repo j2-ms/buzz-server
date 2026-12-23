@@ -385,6 +385,8 @@ def execute(args):
                     continue
                 lifecycle = account_lifecycle.Lifecycle(store, bound, doc=doc)
                 if doc["phase"] != "ready":
+                    if "adoption_pending" in doc:
+                        raise Error("adoption_active", f"Adoption is incomplete. Check buzz-server adopt status {ident}.")
                     raise Error("account_incomplete", "A dedicated-account lifecycle is incomplete. Retry the original create/delete command; private state and the binding were retained.")
                 separate.append(lifecycle.view(doc))
             if not store.ids():
@@ -395,6 +397,8 @@ def execute(args):
             if doc["phase"] == "deleted":
                 raise Error("not_found", "This agent was removed from management. Private state and its binding are retained.")
             if doc["phase"] != "ready" and not (args.operation == "delete" and doc["phase"] in {"deleting", "unit_removed"}):
+                if "adoption_pending" in doc:
+                    raise Error("adoption_active", adoption.busy(args.id))
                 raise Error("account_incomplete", "The dedicated-account lifecycle is incomplete. Retry the original create/delete command.")
             return account_lifecycle.Lifecycle(store, bound, interactive=not args.json, doc=doc).execute(args, doc)
     if args.operation in {"worker", "prompt", "profile", "diagnostics", "iron"}:
@@ -653,7 +657,8 @@ def render(operation, data):
             name = data["service_account"]["name"]
             if "pi" in data:
                 return (f"Dedicated-account preflight passed for {name}.\n{pi.render(data['pi'])}\n"
-                        f"{DOCTOR_SCOPE}\nNext, run buzz-server create AGENT --account {name} --harness pi.")
+                        f"{DOCTOR_SCOPE}\nFor a new identity, run buzz-server create AGENT --account {name} --harness pi.\n"
+                        "For an existing standalone buzz-acp identity, run buzz-server adopt preview --help.")
             return (f"Dedicated-account preflight passed for {name}. Account layout and system manager reachability verified.\n"
                     f"Runtime tools were not checked. {DOCTOR_SCOPE}\n"
                     f"Check Pi with buzz-server doctor --account {name} --harness pi.\n"

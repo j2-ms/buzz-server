@@ -16,12 +16,13 @@ from .storage import Store, read_json, write_json
 
 def guard(store, args):
     """Check both sides of a possibly interrupted reservation or unlock under the store lock."""
-    if args.operation in {"status", "show", "stop"}:
-        return
     bindings = Bindings(store)
-    token = None
-    if os.path.lexists(lifecycle.manifest_path(bindings, args.id)):
-        token = lifecycle.load(bindings, args.id).get("adoption_pending")
+    manifest = os.path.lexists(lifecycle.manifest_path(bindings, args.id))
+    if args.operation in {"status", "show", "stop"}:
+        if not manifest and pending(store, args.id):
+            raise Error("adoption_active", busy(args.id))
+        return
+    token = lifecycle.load(bindings, args.id).get("adoption_pending") if manifest else None
     if token or pending(store, args.id):
         if token and args.operation == "inference":
             receipt = Receipt.load(store, args.id)
@@ -101,14 +102,16 @@ def stopped(manager, doc):
     require(state["UnitFileState"] == "disabled" and state["Type"] == "notify")
 
 
-def check_pi(manager, doc, receipt):
+def check_pi(manager, doc, receipt, *, staging=False):
     plan = receipt.plan
-    require(doc["phase"] == "ready" and doc["revision"] == 1 and "enrolled_owner" not in doc
+    require((doc["phase"] == "ready" or staging and doc["phase"] == "creating")
+            and doc["revision"] == 1 and "enrolled_owner" not in doc
             and not any(k.endswith("_pending") and k != "adoption_pending" for k in doc)
             and config.sender_policy(doc) == plan["config"]["sender_policy"]
             and "iron" not in doc and "hold" not in doc and manager.supervisor.payload is not None)
     recovery_deployment.check_prompt(manager, None, False)
-    recovery_data.adoption(manager.commands, "check", plan, attempt=receipt.attempt, desired=doc["desired"])
+    recovery_data.adoption(manager.commands, "stage" if staging else "check", plan,
+                           attempt=receipt.attempt, desired=doc["desired"])
 
 
 def stage(manager, doc, receipt, structured):
@@ -123,10 +126,16 @@ def stage(manager, doc, receipt, structured):
         recovery_data.adoption(manager.commands, "import", plan, attempt=receipt.attempt)
         receipt.mark("installing")
     if doc["phase"] == "creating":
+        def before_publish():
+            # This check runs even after a lost configuration acknowledgement.
+            check_pi(manager, doc, receipt, staging=True)
+            check_autostart(manager.commands)
+
         candidate = config.preserve_sender_policy({**plan["config"], "prompt_file": "/user-prompt.txt"}, {})
-        recovery_deployment.install(manager, doc, candidate, prompt(plan), approved=False, structured=structured)
+        recovery_deployment.install(manager, doc, candidate, prompt(plan), approved=False, structured=structured,
+                                    before_publish=before_publish)
     stopped(manager, doc)
-    check_pi(manager, doc, receipt)
+    check_pi(manager, doc, receipt, staging=True)
     receipt.mark("staged")
 
 
@@ -153,11 +162,20 @@ def observe(manager, doc, receipt):
     receipt.mark("trial", trial={**challenge(), "invocation": lifecycle.invocation(state)})
 
 
+def restore_marker(manager, doc, receipt):
+    if "adoption_pending" not in doc:
+        # A stop can interrupt acknowledgement of a completed trial. Reacquire
+        # the marker before the journal can leave its enabling step.
+        require(receipt.step == "enabling")
+        doc["adoption_pending"] = receipt.attempt
+        manager.save(doc)
+
+
 def start(args, manager, doc, receipt):
     require(receipt.step in {"staged", "starting", "trial", "enabling"}, busy(doc["id"]))
     require(args.source_excluded and args.access_ready,
-            "First exclude the original worker and all other copies. Check fresh Pi authorization, model and relay "
-            "access, then use --source-excluded and --access-ready.")
+            "Stop the original, verify it is offline and prevent all other copies from starting. Check fresh Pi "
+            "authorization, model and relay access, then use --source-excluded and --access-ready.")
     pi.preflight()
     stopped(manager, doc)
     unshared(manager.bindings, manager.binding, doc["identity"])
@@ -167,12 +185,7 @@ def start(args, manager, doc, receipt):
     adoption_reply.check_profile(manager, receipt.plan["config"], doc["identity"])
     check_pi(manager, doc, receipt)
     stopped(manager, doc)
-    if "adoption_pending" not in doc:
-        # A stop can interrupt acknowledgement of a completed trial. Reacquire
-        # the marker before the journal can leave its enabling step.
-        require(receipt.step == "enabling")
-        doc["adoption_pending"] = receipt.attempt
-        manager.save(doc)
+    restore_marker(manager, doc, receipt)
     receipt.mark("starting", trial=None, reply=None)
     try:
         manager.start(doc, trial=True, report=False)
@@ -227,7 +240,8 @@ def enable_verified_trial(manager, doc, receipt):
 
 
 def exclude(manager, doc, receipt):
-    require(receipt.step in {"staged", "starting", "trial", "enabling", "complete", "excluding", "excluded"},
+    require(receipt.step in {"staged", "starting", "trial", "enabling", "complete", "excluding", "excluded"}
+            or receipt.step == "installing" and doc["phase"] == "ready",
             busy(doc["id"]))
     if receipt.step != "excluded":
         if receipt.step != "excluding":
@@ -309,6 +323,7 @@ def proceed(args, bindings, receipt):
                                     receipt.step in {"starting", "trial", "enabling"} and doc["desired"] == "stopped"):
             stopped(manager, doc)
             check_pi(manager, doc, receipt)
+            restore_marker(manager, doc, receipt)
             return report(plan, receipt=receipt, args=args, stopped=receipt.step != "staged")
         elif action == "resume" and receipt.step == "starting":
             observe(manager, doc, receipt)

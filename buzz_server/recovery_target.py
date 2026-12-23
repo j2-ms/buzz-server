@@ -137,7 +137,7 @@ def definition(fd, root, ident, request):
     expected = {"version": 1, "id": ident, "identity": request["identity"], "revision": revision,
                 "desired": doc["desired"], "config": config}
     require(encode(doc) == encode(expected), "definition")
-    if request["operation"] == "adopt-check":
+    if request["operation"] in {"adopt-check", "adopt-stage"}:
         require(doc["desired"] == request["desired"], "definition")
         prompt = read(fd, "user-prompt.txt", 65536)[1]
         require(hashlib.sha256(prompt).hexdigest() == request["prompt_sha256"], "definition")
@@ -294,6 +294,15 @@ def publish(parent, name, tree, *, prefix=".recovery-"):
         verify_tree(fd, tree)
 
 
+def fresh_pi(fd):
+    """Before first publication only. No inherited work, sessions, settings or provider login."""
+    require(names(fd) == ["definition.json", "home", "identity.key", "user-prompt.txt", "work"], "occupied")
+    with folder(fd, "work") as work:
+        verify_tree(work, {})
+    with folder(fd, "home") as home:
+        verify_tree(home, {".config": {}, ".local": {"share": {}}, ".pi": {"agent": {}}})
+
+
 def adopt(home, path, binding, request):
     """Only the dedicated UID handles the standalone key. Never export a key or its digest."""
     ident, operation = binding["id"], request["operation"]
@@ -313,13 +322,19 @@ def adopt(home, path, binding, request):
                     for name in names(namespace):
                         require(name == ident or operation != "adopt-preview"
                                 and re.fullmatch(re.escape(prefix) + "[a-f0-9]{32}", name), "occupied")
-    if operation == "adopt-check":
+    if operation in {"adopt-check", "adopt-stage"}:
         with folder(home, path) as data:
             require(read(data, ".adoption.json", 256) == marker, "occupied")
+            if operation == "adopt-stage":
+                require(names(data) == [".adoption.json", "state"], "occupied")
+        with folder(home, path / "state/agents") as agents:
+            require(names(agents) == [ident], "occupied")
         root = Path(binding["data"]) / "state/agents" / ident
         with folder(home, path / "state/agents" / ident) as fd:
             definition(fd, root, ident, request)
             require(public(read(fd, "identity.key", 64)[1].decode("ascii")) == identity, "identity")
+            if operation == "adopt-stage":
+                fresh_pi(fd)
         return {"checked": True}
 
     require(operation in ("adopt-preview", "adopt-import"))
@@ -334,6 +349,7 @@ def adopt(home, path, binding, request):
                         "owner_auth": None, **{key: config[key] for key in ("owner", "relay_url", "profile", "sender_policy")}}
             require(harness in ("claude-code", "codex", "goose", "pi") and encode(source) == encode(expected), "source")
             key = read(fd, "identity.key", 65)[1].removesuffix(b"\n").decode("ascii")
+            require(key == key.lower(), "data")
             key = decode_key(key, "nsec") or key
             require(public(key) == identity, "identity")
     if operation == "adopt-preview":

@@ -28,11 +28,11 @@ def _request(commands, request):
 
 def adoption(commands, operation, plan, *, attempt=None, desired=None):
     """Compare the private source with operator inputs. Only a known harness label can come back."""
-    if operation not in ("preview", "import", "check"):
+    if operation not in ("preview", "import", "stage", "check"):
         raise ValueError()
     config = plan["config"].copy()
     config["prompt_file"] = "/user-prompt.txt"
-    if operation == "check":
+    if operation in {"stage", "check"}:
         definitions.preserve_sender_policy(config, {})
     request = {"operation": "adopt-" + operation, "config": config, "identity": plan["identity"],
                "source_harness": plan.get("source_harness"), "attempt": attempt, "desired": desired,
@@ -50,7 +50,7 @@ def adoption(commands, operation, plan, *, attempt=None, desired=None):
     for reason, message in errors.items():
         if raw == (json.dumps({"error": reason}) + "\n").encode():
             raise Error("adoption_data", message)
-    if operation == "check":
+    if operation in {"stage", "check"}:
         if raw == b'{"checked": true}\n':
             return
     else:

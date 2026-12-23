@@ -43,6 +43,7 @@ Resolve any uncertainty about effective settings or other copies first.
    Use the same CLI build, operator login and state directory throughout.
    Check `buzz-server adopt --help` and run
    `buzz-server doctor --account buzz-assistant --harness pi`.
+   Keep the destination vacant. Skip `create` and ordinary `start`.
    Allow for explicit operator sudo and the pinned worker downloads during staging.
 3. Confirm relay admission, synchronized clocks and an existing channel
    shared by the owner and agent. Record its lowercase UUID and the agent's
@@ -211,8 +212,10 @@ buzz-server adopt resume assistant
 `adopt status` reads the last local receipt without sudo or network access.
 Use ordinary `status` to inspect the service once installed. `resume`
 rechecks interrupted work. It can complete a pending install, enablement,
-exclusion or retirement. It never repeats an uncertain start. For scripts,
-put `--json` before `adopt` and inspect `data.step` and `data.next`.
+exclusion or retirement. It never repeats an uncertain start. After a
+disconnect recheck the trial with `resume` before sending its challenge.
+For scripts, put `--json` before `adopt` and inspect `data.step` and `data.next`.
+Validate sudo in the operator terminal before using JSON or redirected output.
 
 | Last step or problem | Safe next action |
 | --- | --- |
@@ -227,6 +230,9 @@ put `--json` before `adopt` and inspect `data.step` and `data.next`.
 
 Use this path from a staged worker, a failed trial or a completed handover
 while the original is still recoverable. Keep the source stopped.
+For as long as you need this path after `finish`, preserve the original
+relay, owner, profile, grant-free configuration and local signing helper.
+Changes to them can prevent verification after Pi has been excluded.
 
 ```sh
 buzz-server adopt exclude assistant

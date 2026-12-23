@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from buzz_server import identity, recovery_data
+from buzz_server import account_target, identity, recovery_data
 from buzz_server.errors import Error
-from buzz_server.storage import atomic, write_json
+from buzz_server.storage import Store, atomic, write_json
 from test_recovery_data import Account
 
 
@@ -111,7 +111,7 @@ class TransferTests(unittest.TestCase):
         public = identity.public(key)
         self.plan["identity"] = public
         write_json(self.file, {**self.source, "identity": public})
-        for damaged in (nsec[:-1] + b"a", nsec + b"\n\n", b" " + nsec, b"N" + nsec[1:]):
+        for damaged in (nsec[:-1] + b"a", nsec + b"\n\n", b" " + nsec, b"N" + nsec[1:], nsec.upper()):
             atomic(self.private, damaged)
             self.refused()
         atomic(self.private, nsec + b"\n")
@@ -123,6 +123,53 @@ class TransferTests(unittest.TestCase):
                 self.assertNotIn(key.encode(), call.kwargs["input"])
         self.assertEqual((self.dest.root / "identity.key").read_bytes(), key.encode())
         self.assertEqual(self.private.read_bytes(), nsec + b"\n")
+
+    def test_first_publication_requires_fresh_pi_state_but_later_checks_keep_work(self):
+        self.check("import")
+        root = self.dest.root
+        prompt = root / "user-prompt.txt"
+        atomic(prompt, self.prompt.encode())
+        write_json(root / "definition.json", {"version": 1, "id": "trial", "revision": 1, "identity": self.public,
+                   "desired": "stopped", "config": {**self.config, "prompt_file": str(prompt)}})
+        for path in (self.dest.work, self.dest.pi, root / "home/.config", root / "home/.local/share"):
+            path.mkdir(parents=True)
+        self.check("stage")
+        for path in (self.dest.work / "note", self.dest.pi / "auth.json", root / "home/.config/script",
+                     self.dest.pi / "settings.json"):
+            atomic(path, b"SYNTHETIC-PRIVATE")
+            self.refused("stage")
+            self.check("check")
+            self.assertEqual(path.read_bytes(), b"SYNTHETIC-PRIVATE")
+            path.unlink()
+        (root.parent / "other").mkdir()
+        self.refused("check")
+        self.refused("stage")
+
+    def test_publication_race_never_overwrites_a_foreign_definition_or_prompt(self):
+        self.check("import")
+        root = self.dest.root
+        store = Store(self.dest.data / "state")
+        request = {"identity": self.public, "adoption": ATTEMPT, "config": dict(self.config),
+                   "revision": 1, "prompt": self.prompt}
+        definition = root / "definition.json"
+        prompt = root / "user-prompt.txt"
+        with (patch.object(account_target, "BINDING", self.dest.binding.document(), create=True),
+              patch.object(account_target, "REQUEST", request, create=True),
+              patch.object(account_target, "PAYLOAD", self.dest.data),
+              patch.object(account_target, "modules", return_value=store),
+              patch("buzz_server.runtime.prepare", side_effect=lambda *_a, **_k: atomic(definition, b"foreign"))):
+            atomic(prompt, b"foreign prompt")
+            with self.assertRaises(ValueError):
+                account_target.apply()
+            self.assertEqual(prompt.read_bytes(), b"foreign prompt")
+            self.assertFalse(definition.exists())
+            atomic(prompt, self.prompt.encode())
+            inode = prompt.stat()
+            with self.assertRaises(Error):
+                account_target.apply()
+            self.assertEqual(definition.read_bytes(), b"foreign")
+            self.assertTrue(os.path.samestat(inode, prompt.stat()))
+            self.assertEqual((root / "identity.key").read_text(), self.key)
 
     def test_no_links_insecure_modes_unlisted_files_or_foreign_destination(self):
         self.private.chmod(0o644)

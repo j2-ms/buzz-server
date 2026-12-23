@@ -115,11 +115,12 @@ def _stage(lifecycle, doc, prompt, approved, structured):
     return marker, applying, applied, prior
 
 
-def install(lifecycle, doc, config, prompt, *, approved, structured, approved_prompt=None):
+def install(lifecycle, doc, config, prompt, *, approved, structured, approved_prompt=None, before_publish=None):
     """Publish only the final unit. The caller holds the operator mutation lock."""
     attempt = doc.get("recovery") or doc.get("adoption_pending")
     if (doc.get("phase") != "creating" or doc.get("id") != lifecycle.binding.id
             or ("recovery" in doc) == ("adoption_pending" in doc)
+            or ("adoption_pending" in doc) != (before_publish is not None)
             or not digest(attempt, 32) or not digest(doc.get("identity"), 64)
             or type(doc.get("revision")) is not int or doc["revision"] != 1 or "creation_id" in doc
             or doc.get("desired") != "stopped" or doc.get("harness") != "pi"
@@ -154,6 +155,8 @@ def install(lifecycle, doc, config, prompt, *, approved, structured, approved_pr
         # After the target acknowledges this revision, publication retries
         # must not replay configuration or private file writes.
         write_json(marker, applied)
+    if before_publish is not None:
+        before_publish()
     supervisor.install()
     supervisor.require_disabled(supervisor.inspect())
     lifecycle.save({**doc, "phase": "ready"})

@@ -31,7 +31,8 @@ def register(commands, parser):
     command("status", "Read the local receipt and next step without sudo or network access")
     command("resume", "Recheck the interrupted step without repeating an uncertain start")
     start = command("start", "Check the signed profile and start one trial with autostart off")
-    start.add_argument("--source-excluded", action="store_true", help="Required. I prevented every other copy from starting")
+    start.add_argument("--source-excluded", action="store_true",
+                       help="Required. I stopped the original, verified it is offline and prevented all other starts")
     start.add_argument("--access-ready", action="store_true", help="Required. I checked Pi access, model, permissions and relay admission")
     command("finish", "Verify the signed trial thread on the relay, then enable normal operation")
     command("exclude", "Stop Pi, remove its service and preserve all work for reconciliation")
@@ -82,24 +83,29 @@ def next_action(data, args):
                 f"--channel {data['channel']} --config {argument(args.config.absolute())} --approve {data['approval']}")
     if step == "staged" or data.get("stop_requested"):
         setup = (f"Confirm Pi stopped with buzz-server status {ident}. Review any trial work before retrying."
-                 if data.get("stop_requested") else f"Sign in and choose a model with buzz-server inference configure {ident}.")
-        return (f"{setup}\nCheck relay access. Finish active turns and prevent the original worker and all other copies "
-                f"from starting. Then run\n  {cmd}start {ident} --source-excluded --access-ready\n"
+                 if data.get("stop_requested") else f"If Pi needs setup, sign in and choose a model with buzz-server inference configure {ident}.")
+        return (f"{setup}\nCheck model and relay access. Finish active turns. Stop the original worker, verify it is offline "
+                f"and independently block restarts and other copies. Then run\n  {cmd}start {ident} --source-excluded --access-ready\n"
                 f"To abandon the trial, run {cmd}exclude {ident}.")
     if step == "starting":
         return (f"Keep the source offline. Check buzz-server status {ident}. Observe without starting again with\n"
                 f"  {cmd}resume {ident}\nIf startup failed, run buzz-server stop {ident} before retrying.")
     if step in {"trial", "returning"}:
+        if args is None:
+            other = "the original worker" if step == "trial" else "Pi"
+            return (f"Keep {other} excluded. Before sending a request, recheck the recorded step with\n"
+                    f"  {cmd}resume {ident}\nIf exclusion is uncertain, keep both workers offline.")
         if step == "trial":
             first = "Keep the source offline. Pi can already answer messages."
             action = f"To verify and enable autostart, run\n  {cmd}finish {ident}\nTo roll back, run {cmd}exclude {ident}."
         else:
-            if args and args.action == "rollback":
+            if args.action == "rollback":
                 first = ("Keep Pi excluded. Start only the original standalone worker using its original supervisor. "
                          "If already running, leave it running.")
             else:
-                first = (f"Keep Pi excluded. If the source is still offline, recheck with {cmd}rollback {ident} "
-                         "--destination-excluded before restarting it. Use the new code.")
+                first = (f"Keep Pi excluded. If the source is still offline, run {cmd}rollback {ident} "
+                         "--destination-excluded and follow only the new instructions.\n"
+                         "Use the command below only if the original worker is already running.")
             action = f"To verify the original worker's reply, run\n  {cmd}verify-return {ident}"
         return (f"{first}\nOn the owner's device, check the relay and send once in a new thread. "
                 f"Skip this if already sent.\n  {data['owner_command']}\n"

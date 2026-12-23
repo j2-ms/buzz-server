@@ -96,6 +96,16 @@ def manifest_path(bindings, ident):
     return bindings.root / (ident + ".agent.json")
 
 
+def adoption_active(store, doc):
+    # A completion write can be interrupted after the manifest is unlocked.
+    if "adoption_pending" in doc:
+        return True
+    if doc.get("harness") != "pi" or "retired" in doc:
+        return False
+    from .adoption_record import pending
+    return pending(store, doc["id"])
+
+
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
     optional = {"creation_id", "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
@@ -413,7 +423,7 @@ class Lifecycle:
                 "unit": self.binding.service, "service_scope": "system", "phase": doc["phase"],
                 **({"recovery_active": True} if "recovery" in doc else {}),
                 **({"adoption_active": True, "autostart": state["UnitFileState"] == "enabled"}
-                   if "adoption_pending" in doc else {}),
+                   if adoption_active(self.bindings.store, doc) else {}),
                 **({"retired": True} if "retired" in doc else {}),
                 "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
                 **({"iron": iron.report(doc, state)} if "iron" in doc else {})}

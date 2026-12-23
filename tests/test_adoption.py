@@ -146,7 +146,10 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual([op for op, _ in self.host.requests].count("inference"), 1)
         self.assertEqual(trial["owner_command"], f"buzz messages send --channel {CHANNEL} --mention {self.key} "
                          f"--content '{adoption_reply.mention(trial['challenge'])}'")
-        self.assertIn(trial["owner_command"], self.call("status", structured=False))
+        historical = self.call("status", structured=False)
+        self.assertNotIn(trial["owner_command"], historical)
+        self.assertIn("adopt resume assistant", historical)
+        self.assertIn(trial["owner_command"], self.call("resume", structured=False))
         self.assertNotIn(self.config["relay_url"], trial["next"])
         self.assertIn("autostart disabled", self.host.call("stop", self.name, structured=False))
         self.assertNotIn(trial["challenge"], self.call("status", structured=False))
@@ -191,6 +194,7 @@ class AdoptionTests(unittest.TestCase):
             self.call("stage", *self.options, "--approve", self.preview(), success=False)
         self.assertFalse(self.manifest.exists())
         self.assertEqual(self.call("status")["step"], "reserving")
+        self.assertIn("adopt status assistant", self.host.call("status", self.name, success=False)["message"])
         self.host.call("create", self.name, *self.options[:-2], success=False)
         self.call("preview", *self.options, success=False)
         self.destination.return_value = "55" * 32
@@ -210,12 +214,42 @@ class AdoptionTests(unittest.TestCase):
         with patch.object(AccountSystemd, "install", interrupt):
             self.call("stage", *self.options, "--approve", self.preview(), success=False)
         self.assertEqual(self.call("status")["step"], "installing")
+        self.assertIn("adopt status assistant", self.host.call("status", self.name, success=False)["message"])
+        self.assertIn("adopt status assistant", self.host.call("list", success=False)["message"])
         self.assertEqual([r[0] for r in self.host.requests], ["apply"])
         self.host.model.fail = None
         self.assertEqual(self.call("resume")["step"], "staged")
         self.assertEqual([r[0] for r in self.host.requests], ["apply"])
         self.assertEqual(self.host.model.effects.count("publish"), 1)
         self.assertFalse(self.host.model.active or self.host.model.enabled)
+
+    def test_interrupted_install_rechecks_private_state_before_publishing(self):
+        with patch.object(AccountSystemd, "install", side_effect=KeyboardInterrupt):
+            self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        self.assertEqual(self.call("status")["step"], "installing")
+        self.assertEqual([request[0] for request in self.host.requests], ["apply"])
+        self.private.side_effect = Error("adoption_data", "Unexpected credentials or changed identity.")
+        self.call("resume", success=False)
+        self.assertEqual(self.private.call_args.args[1], "stage")
+        self.assertNotIn("publish", self.host.model.effects)
+        self.assertEqual(read_json(self.manifest)["phase"], "creating")
+        self.private.side_effect = None
+        self.assertEqual(self.call("resume")["step"], "staged")
+        self.assertEqual([request[0] for request in self.host.requests], ["apply"])
+        self.assertEqual(self.host.model.effects.count("publish"), 1)
+
+    def test_changed_target_after_publication_can_still_be_excluded(self):
+        def changed(_commands, operation, *_args, **_kwargs):
+            if operation == "stage" and "publish" in self.host.model.effects:
+                raise Error("adoption_data", "Target changed.")
+            return "claude-code"
+
+        self.private.side_effect = changed
+        self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        self.assertEqual(self.call("status")["step"], "installing")
+        self.host.call("start", self.name, success=False)
+        self.assertEqual(self.call("exclude")["step"], "excluded")
+        self.assertFalse(self.host.model.loaded or self.host.model.enabled or self.host.model.active)
 
     def test_lost_start_and_enable_ack_do_not_replay_and_recheck_the_same_thread(self):
         self.stage()
@@ -287,6 +321,8 @@ class AdoptionTests(unittest.TestCase):
         with patch.object(adoption_record.Receipt, "mark", lose_ack):
             self.call("finish", success=False)
         self.assertNotIn("adoption_pending", read_json(self.manifest))
+        self.assertTrue(self.host.call("status", self.name)["adoption_active"])
+        self.assertIn("adoption", self.host.call("fleet", "--attention")["agents"][0]["reasons"])
         self.host.call("start", self.name, success=False)
         self.host.call("stop", self.name)
         retry = self.call("start", *START)
@@ -338,12 +374,14 @@ class AdoptionTests(unittest.TestCase):
         model.fail = "reload"
         self.call("exclude", success=False)
         self.assertEqual(self.call("status")["step"], "excluding")
+        self.assertIn("adopt resume assistant", self.host.call("status", self.name, success=False)["message"])
         self.call("rollback", "--destination-excluded", success=False)
         model.fail = None
         self.assertEqual(self.call("resume")["step"], "excluded")
         self.assertFalse(model.enabled or model.active or model.loaded)
         self.assertEqual(model.effects.count("unlink-unit"), 1)
         self.host.call("release", self.name, success=False)
+        self.assertIn("adopt status assistant", self.host.call("stop", self.name, success=False)["message"])
         self.assertNotIn("buzz-server release", self.host.call("fleet", self.name, structured=False))
         self.call("rollback", success=False)
         model.files[model.unit_path] = b"foreign"
@@ -354,6 +392,8 @@ class AdoptionTests(unittest.TestCase):
         self.assertNotEqual(trial["challenge"], returned["challenge"])
         self.assertIn(returned["challenge"], returned["owner_command"])
         self.assertNotIn(trial["challenge"], returned["next"])
+        self.assertIn("adopt resume assistant", self.call("status")["next"])
+        self.assertIn("already running", self.call("resume")["next"])
         self.call("verify-return", success=False)
         self.assertEqual(self.verify.call_args.args[4], returned["challenge"])
         self.verify.side_effect = None

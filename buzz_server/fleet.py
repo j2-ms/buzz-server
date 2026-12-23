@@ -197,7 +197,7 @@ def dedicated(row, store, observe):
     row.update(desired=doc["desired"], harness=doc.get("harness", "goose"))
     if "recovery" in doc:
         row["reasons"].append("recovery")
-    if "adoption_pending" in doc:
+    if account_lifecycle.adoption_active(store, doc):
         row["reasons"].append("adoption")
     if "retired" in doc:
         row["retired"] = True
