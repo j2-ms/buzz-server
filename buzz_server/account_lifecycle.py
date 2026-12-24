@@ -109,7 +109,7 @@ def adoption_active(store, doc):
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
     optional = {*config.BRIDGE_DEFAULTS, "initial_bridge_options_supported", "creation_id",
-                 "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
+                "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
                 "enrolled_owner", "owner_expires", "profile_change_pending", "owner_full",
                 "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation", "recovery", "retired",

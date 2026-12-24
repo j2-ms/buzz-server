@@ -242,7 +242,10 @@ class ManagedTests(unittest.TestCase):
             self.assertEqual(self.invoke("logs", "agent")[0], 0)
 
     def test_running_reconfigure_restarts_without_wizard_and_preserves_private_state(self):
+        self.c.update(session_policy="thread", memory_enabled=False)
+        self.write_config()
         doc = self.create()
+        del self.c["session_policy"], self.c["memory_enabled"]
         store = Store(self.root)
         env, _ = runtime.harness_context(store, doc)
         settings = Path(env["XDG_CONFIG_HOME"]) / "opaque-goose-settings"
@@ -261,6 +264,8 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(updated["identity"], doc["identity"])
         self.assertEqual(updated["desired"], "running")
         self.assertEqual(updated["revision"], doc["revision"] + 1)
+        self.assertEqual(updated["config"]["session_policy"], "thread")
+        self.assertIs(updated["config"]["memory_enabled"], False)
         self.assertEqual(read_private(settings), b"SYNTHETIC-PRIVATE-SETTINGS")
 
     def test_obsolete_config_cli_errors_preserve_existing_definition(self):

@@ -590,7 +590,10 @@ class DedicatedCliTests(unittest.TestCase):
         write_json(self.config, {**original, "session_policy": "thread", "memory_enabled": False})
         created = self.create()
         self.call("start", "assistant")
-        self.call("restart", "assistant")
+        self.call("stop", "assistant")
+        restarted = self.call("start", "assistant")
+        self.assertEqual(restarted["configuration"]["session_policy"], "thread")
+        self.assertIs(restarted["configuration"]["memory_enabled"], False)
         for changes, scope, enabled in (({}, "thread", False), ({"session_policy": "channel"}, "channel", False),
                                         ({"memory_enabled": True}, "channel", True)):
             write_json(self.config, {**original, **changes})

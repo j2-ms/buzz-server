@@ -255,6 +255,18 @@ can copy the pinned Buzz pair into a temporary private tool directory after
 checking both member digests. See the [verification workflow](../.github/workflows/verify.yml)
 for the bounded commands with a delegated cgroup on disposable runners.
 
+### Session scope and core memory
+
+Run `scripts/acceptance_sessions.py --disposable --tools DIR` with the
+verified Buzz pair under the same network isolation and limits as in
+[Verify](../.github/workflows/verify.yml). Each combination gets a fresh
+agent and loopback relay. The trial seeds a random core entry using
+`buzz mem set`, sends two roots and a follow-up to the first, then checks
+the synthetic ACP session IDs and whether the marker reached the prompt.
+An explicit `buzz mem get` must still work. The adapter records only
+session IDs and presence flags. This checks bridge routing and prompt
+delivery without a hosted model.
+
 ### Signed reply and Mobile readback
 
 Run `scripts/acceptance_reply.py --disposable --tools DIR --events FILE`
