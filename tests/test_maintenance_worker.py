@@ -254,6 +254,21 @@ class WorkerMaintenanceTests(unittest.TestCase):
             self.switch(worker.rollback)
         self.assertEqual(self.model.effects, [])
 
+    def test_older_worker_only_qualifies_with_default_bridge_options(self):
+        self.prepare()
+        path = self.host.bindings.root / (AGENT + account_deployment.SUFFIX)
+        record = read_json(path)
+        del record["active"]["worker"]["bridge_options_supported"]
+        write_json(path, record)
+        self.assertTrue(worker.valid(worker.snapshot(self.store, AGENT)))
+        manifest = manifest_path(self.host.bindings, AGENT)
+        doc = read_json(manifest)
+        for change in ({"session_policy": "thread"}, {"memory_enabled": False}):
+            write_json(manifest, {**doc, **change})
+            with self.subTest(change=change), self.assertRaisesRegex(Error, "cannot preserve"):
+                worker.snapshot(self.store, AGENT)
+        self.assertEqual(self.model.effects, [])
+
     def test_unknown_archive_hash_and_config_or_route_drift_block(self):
         self.prepare(protected=True)
         path = self.host.bindings.root / (AGENT + account_deployment.SUFFIX)

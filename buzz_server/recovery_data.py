@@ -36,7 +36,7 @@ def adoption(commands, operation, plan, *, attempt=None, desired=None):
     config = plan["config"].copy()
     config["prompt_file"] = "/user-prompt.txt"
     if operation in {"stage", "check"}:
-        definitions.preserve_sender_policy(config, {})
+        definitions.preserve_options(config, {})
     request = {"operation": "adopt-" + operation, "config": config, "identity": plan["identity"],
                "source_harness": plan.get("source_harness"), "attempt": attempt, "desired": desired,
                "grant_sha256": plan.get("grant_sha256"),

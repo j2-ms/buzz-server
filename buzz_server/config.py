@@ -22,6 +22,23 @@ def require_goose(c):
 
 SENDER_MODES = ("owner-only", "allowlist", "anyone")
 CONFIG_FIELDS = {"relay_url", "owner", "profile", "prompt_file", "provider", "harness"}
+BRIDGE_DEFAULTS = {"session_policy": "channel", "memory_enabled": True}
+
+
+def bridge_options(c):
+    return {key: c.get(key, default) for key, default in BRIDGE_DEFAULTS.items()}
+
+
+def valid_bridge_options(c):
+    return (c.get("session_policy", "channel") in ("channel", "thread")
+            and isinstance(c.get("memory_enabled", True), bool))
+
+
+def record_options(doc, candidate):
+    for key in (*BRIDGE_DEFAULTS, "sender_policy"):
+        doc.pop(key, None)
+        if key in candidate:
+            doc[key] = candidate[key]
 
 
 def valid_sender_policy(policy):
@@ -43,8 +60,14 @@ def sender_summary(c):
     return {"mode": policy["mode"], "allowlist_count": len(policy["allowlist"])}
 
 
-def preserve_sender_policy(candidate, previous):
+def preserve_options(candidate, previous):
     # An older automation client can still replace the rest of the definition.
+    for key, default in BRIDGE_DEFAULTS.items():
+        value = candidate.get(key, previous.get(key, default))
+        if value == default:
+            candidate.pop(key, None)
+        else:
+            candidate[key] = value
     if "sender_policy" not in candidate and "sender_policy" in previous:
         candidate["sender_policy"] = previous["sender_policy"]
     if sender_policy(candidate)["mode"] == "owner-only":
@@ -106,8 +129,10 @@ def validate_profile(profile):
 
 
 def validate(c):
-    if not isinstance(c, dict) or set(c) - {"sender_policy"} != CONFIG_FIELDS:
+    if not isinstance(c, dict) or set(c) - {"sender_policy", *BRIDGE_DEFAULTS} != CONFIG_FIELDS:
         invalid()
+    if not valid_bridge_options(c):
+        raise Error("invalid_config", "Use channel or thread for session_policy and a JSON boolean for memory_enabled.")
     if not valid_sender_policy(sender_policy(c)):
         raise Error("invalid_config", "Invalid sender policy. Use owner-only, allowlist with distinct 64-character lowercase hex public keys, or anyone with an empty allowlist.")
     if not url(c["relay_url"], ("ws", "wss")) or not isinstance(c["owner"], str) or not re.fullmatch("[0-9a-f]{64}", c["owner"]):

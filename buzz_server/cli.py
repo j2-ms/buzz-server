@@ -154,7 +154,8 @@ def view(store, supervisor, doc):
             "service_account": {"uid": os.getuid(), "name": pwd.getpwuid(os.getuid()).pw_name},
             "configuration": {"harness": "goose", "provider": "goose-managed" if config.current(doc["config"]) else "obsolete", "model": None,
                               "profile_configured": True, "prompt_configured": True, "prompt_source": "agent_configuration",
-                              **enrollment.summary(doc), "sender_policy": config.sender_summary(doc["config"])},
+                              **enrollment.summary(doc), **config.bridge_options(doc["config"]),
+                              "sender_policy": config.sender_summary(doc["config"])},
             "unit": supervisor.name(doc["id"]), **hold.summary(doc)}
 
 
@@ -465,7 +466,7 @@ def execute(args):
                 raise Error("already_exists", "This ID already has managed or retained data. Choose another ID; delete retains private data and identity.")
             prompt = None
             if guided is None:
-                c = config.preserve_sender_policy(config.load(args.config), {})
+                c = config.preserve_options(config.load(args.config), {})
             else:
                 c, prompt = guided
             config.require_goose(c)
@@ -508,7 +509,7 @@ def execute(args):
             return start(store, supervisor, doc)
         if args.operation == "configure":
             candidate = copy.deepcopy(doc)
-            candidate["config"] = config.preserve_sender_policy(config.load(args.config), doc["config"])
+            candidate["config"] = config.preserve_options(config.load(args.config), doc["config"])
             config.require_goose(candidate["config"])
             prepare(store, candidate, snapshot=False)
             # Stop is verified before replacing configuration. A failed stop

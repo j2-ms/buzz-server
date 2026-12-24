@@ -343,6 +343,31 @@ mention.
 4. [Configure Goose](#configure-goose) or [configure Pi](#configure-pi), then continue with
    [Admit the key and start](#admit-the-key-and-start) to get the public key.
 
+### Channel sessions and core memory
+
+Add either or both fields to the agent JSON for `create --config` or
+`configure ID --config`. Upgrade an older dedicated worker with
+`buzz-server worker upgrade ID` before changing these settings.
+
+```json
+{"session_policy": "thread", "memory_enabled": false}
+```
+
+- `session_policy` defaults to `"channel"`, one provider session per channel.
+  Use `"thread"` to start a separate session for each root message and
+  reuse it for follow-ups. DM scope stays the same.
+- `memory_enabled` defaults to `true`. Set it to `false` to skip automatic
+  Buzz core memory injection when a session starts. Saved memory remains
+  available through explicit `buzz mem` commands.
+
+Existing agents without these fields use the defaults. Omit a field during
+reconfiguration to keep its current value. Set it explicitly to restore its
+default. Check both values in `buzz-server --json status ID` under
+`configuration`. If a dedicated configuration change is interrupted and the
+settings are unconfirmed, `session_policy`, `memory_enabled` and `sender_policy`
+all report `null`. Retry the original `configure` command before starting.
+Sender access and the agent key are independent of these choices.
+
 ### Sender policy
 
 Guided creation uses and displays `owner-only`. Scripted creation can add this

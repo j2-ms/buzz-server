@@ -149,8 +149,7 @@ def install(lifecycle, doc, config, prompt, *, approved, structured, approved_pr
         if prior == applying and recovery_data.inspect(
                 lifecycle.commands, "reconcile", attempt, doc["identity"],
                 config=config, prompt=raw.decode("utf-8"), revision=1, **grant):
-            if "sender_policy" in config:
-                doc["sender_policy"] = config["sender_policy"]
+            definitions.record_options(doc, config)
             lifecycle.save(doc)
         else:
             write_json(marker, applying)

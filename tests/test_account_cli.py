@@ -585,6 +585,41 @@ class DedicatedCliTests(unittest.TestCase):
         self.call("delete", "assistant")
         self.assertEqual(self.call("list")["agents"], [])
 
+    def test_session_and_memory_options_survive_restart_and_partial_changes(self):
+        original = read_json(self.config)
+        write_json(self.config, {**original, "session_policy": "thread", "memory_enabled": False})
+        created = self.create()
+        self.call("start", "assistant")
+        self.call("stop", "assistant")
+        restarted = self.call("start", "assistant")
+        self.assertEqual(restarted["configuration"]["session_policy"], "thread")
+        self.assertIs(restarted["configuration"]["memory_enabled"], False)
+        for changes, scope, enabled in (({}, "thread", False), ({"session_policy": "channel"}, "channel", False),
+                                        ({"memory_enabled": True}, "channel", True)):
+            write_json(self.config, {**original, **changes})
+            result = self.call("configure", "assistant", "--config", str(self.config))
+            self.assertEqual(result["identity"], created["identity"])
+            self.assertEqual(result["configuration"]["session_policy"], scope)
+            self.assertIs(result["configuration"]["memory_enabled"], enabled)
+            request = next(data for action, data in reversed(self.requests) if action == "apply")
+            self.assertEqual(request["config"].get("session_policy", "channel"), scope)
+            self.assertIs(request["config"].get("memory_enabled", True), enabled)
+
+    def test_bridge_options_require_compatible_worker(self):
+        self.create()
+        manifest = manifest_path(self.bindings, "assistant")
+        original = read_json(manifest)
+        del original["initial_bridge_options_supported"]
+        write_json(manifest, original)
+        write_json(self.config, {**read_json(self.config), "memory_enabled": False})
+        args = ("configure", "assistant", "--config", str(self.config))
+        self.assertEqual(self.call(*args, success=False)["code"], "worker_upgrade_required")
+        packages, staging = self.upgrade_fixture()
+        with packages, staging:
+            self.call("worker", "upgrade", "assistant")
+        self.call(*args)
+        self.assertEqual(self.call("worker", "rollback", "assistant", success=False)["code"], "bridge_options_active")
+
     def test_sender_policy_reconfigure_preserves_identity_and_requires_explicit_change(self):
         created = self.create()
         self.assertEqual(created["configuration"]["sender_policy"]["mode"], "owner-only")
@@ -748,6 +783,22 @@ class DedicatedCliTests(unittest.TestCase):
         write_json(self.config, {**config, "sender_policy": {"mode": "owner-only", "allowlist": []}})
         self.call("configure", "assistant", "--config", str(self.config))
         self.assertIsNone(self.call("worker", "rollback", "assistant")["deployment"]["selected_worker"])
+
+    def test_interrupted_bridge_change_reports_unconfirmed_options_until_retry(self):
+        self.create()
+        write_json(self.config, {**read_json(self.config), "session_policy": "thread", "memory_enabled": False})
+        args = ("configure", "assistant", "--config", str(self.config))
+        with patch("buzz_server.account_lifecycle.Lifecycle.apply",
+                   side_effect=Error("target_report", "Synthetic interrupted apply")):
+            self.assertEqual(self.call(*args, success=False)["code"], "target_report")
+        pending = self.call("status", "assistant")["configuration"]
+        for key in ("session_policy", "memory_enabled", "sender_policy"):
+            self.assertIsNone(pending[key])
+        self.assertEqual(self.call("start", "assistant", success=False)["code"], "configuration_incomplete")
+        confirmed = self.call(*args)["configuration"]
+        self.assertEqual(confirmed["session_policy"], "thread")
+        self.assertIs(confirmed["memory_enabled"], False)
+        self.assertEqual(confirmed["sender_policy"]["mode"], "owner-only")
 
     def test_interrupted_sender_policy_change_blocks_start_until_retry(self):
         self.create()

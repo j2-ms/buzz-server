@@ -37,8 +37,9 @@ def valid_worker(value):
         if (not isinstance(receipt, dict) or set(receipt) != {"plan", "configuration"}
                 or not digest(receipt["plan"], 20) or not digest(receipt["configuration"], 64)):
             return False
-    if (set(value) - {"sender_policy_supported", "enrollment_supported", "owner_lifetime_supported",
+    if (set(value) - {"bridge_options_supported", "sender_policy_supported", "enrollment_supported", "owner_lifetime_supported",
                       "full_ownership_supported", "iron_supported", "maintenance"} != {"slot", "version", "sha256", "tools"}
+            or value.get("bridge_options_supported", True) is not True
             or value.get("iron_supported", True) is not True
             or value.get("enrollment_supported", True) is not True
             or value.get("full_ownership_supported", True) is not True
@@ -75,6 +76,7 @@ def same_slot(left, right):
 
 def worker_metadata(payload):
     return {"version": __version__, "sha256": hashlib.sha256(payload).hexdigest(), "sender_policy_supported": True,
+            "bridge_options_supported": True,
             "enrollment_supported": True, "owner_lifetime_supported": True, "full_ownership_supported": True, "iron_supported": True,
             "tools": {p["name"]: {"version": p["version"], "sha256": p["sha256"]} for p in dependencies.PACKAGES}}
 
@@ -162,6 +164,13 @@ class Deployment:
     def remember_original(self, unit_type):
         self.record = {"version": 1, "active": {"worker": {"legacy": unit_type}, "prompt": None},
                        "previous": {"worker": None, "prompt": None}, "pending": None}
+
+    def supports_bridge_options(self, doc, worker=None):
+        if worker is None and self.record:
+            worker = self.record["active"]["worker"]
+        if worker is None or "legacy" in worker:
+            return doc.get("initial_bridge_options_supported", False)
+        return worker.get("bridge_options_supported", False)
 
     def supports_sender_policy(self, doc, worker=None):
         if worker is None and self.record:
@@ -324,6 +333,9 @@ class Deployment:
                     not self.supports_owner_lifetime(doc, candidate)
                     or doc.get("owner_full") and not self.supports_full_ownership(doc, candidate)):
                 raise Error("owner_enrolled", "This previous worker cannot preserve the installed owner grant.")
+            if (field == "worker" and config.BRIDGE_DEFAULTS.keys() & doc.keys()
+                    and not self.supports_bridge_options(doc, candidate)):
+                raise Error("bridge_options_active", "Reset session_policy to channel and memory_enabled to true before rolling back to this worker.")
             if (field == "worker" and "sender_policy" in doc
                     and not self.supports_sender_policy(doc, candidate)):
                 raise Error("sender_policy_active", "Select owner-only with configure before rolling back to a worker that cannot enforce a custom sender policy.")

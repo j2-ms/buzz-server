@@ -132,11 +132,21 @@ Use an absolute prompt path and a credential-free `wss://` relay URL.
   "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "profile": {"name": "Assistant", "about": "Research assistant", "avatar": ""},
   "sender_policy": {"mode": "owner-only", "allowlist": []},
+  "session_policy": "thread",
+  "memory_enabled": false,
   "prompt_file": "/home/operator/private/pi-prompt.txt",
   "harness": {"kind": "pi", "command": "/usr/local/bin/pi-acp"},
   "provider": {"kind": "pi-managed"}
 }
 ```
+
+This example matches a standalone review agent launched with
+`--session-policy thread --no-memory`. Each channel thread gets its own
+provider session. The agent can still use `buzz mem` explicitly.
+Set [these options](quickstart.md#channel-sessions-and-core-memory) in
+`pi.json` only. Compare the preview with the original launch settings
+before staging. The source record does not supply these values. Omit both
+for channel sessions and automatic core memory injection.
 
 Specify the [sender policy](quickstart.md#sender-policy) on **both** sides,
 even for `owner-only`. That mode includes verified same-owner agents.

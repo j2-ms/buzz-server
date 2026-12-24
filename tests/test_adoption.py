@@ -55,6 +55,23 @@ class AdoptionTests(unittest.TestCase):
         self.stage()
         return self.call("start", *START)
 
+    def test_preview_and_stage_pin_bridge_options(self):
+        preview = self.call("preview", *self.options)
+        self.assertEqual(preview["session_policy"], "channel")
+        self.assertIs(preview["memory_enabled"], True)
+        write_json(self.host.config, {**self.config, "session_policy": "thread", "memory_enabled": False})
+        updated = self.call("preview", *self.options)
+        self.assertNotEqual(preview["approval"], updated["approval"])
+        self.assertEqual(updated["session_policy"], "thread")
+        self.assertIs(updated["memory_enabled"], False)
+        text = self.call("preview", *self.options, structured=False)
+        self.assertIn("sessions by thread", text)
+        self.assertIn("core memory injection off", text)
+        self.stage()
+        doc = read_json(self.manifest)
+        self.assertEqual(doc["session_policy"], "thread")
+        self.assertIs(doc["memory_enabled"], False)
+
     def test_offline_preview_and_status_explain_scope_and_next_actions(self):
         with patch.object(release, "before_command") as offers:
             preview = self.call("preview", *self.options)

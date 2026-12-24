@@ -179,6 +179,17 @@ class RecoveryFlowTests(unittest.TestCase):
         self.assertFalse(model.active or model.enabled)
         self.assertEqual(self.cmd("start", self.name)["identity"], self.agent[1])
 
+    def test_preview_refuses_mismatched_bridge_options_before_inspection(self):
+        self.source()
+        self.inspect.reset_mock()
+        for change in ({"session_policy": "thread"}, {"memory_enabled": False}):
+            with self.subTest(change=change):
+                write_json(self.host.config, {**self.pi, **change})
+                error = self.call("preview", *self.config, success=False)
+                self.assertEqual(error["code"], "recovery_refused")
+                self.inspect.assert_not_called()
+                self.assertTrue(self.host.model.active)
+
     def test_changed_plan_stays_live_and_wrong_backup_never_reserves(self):
         approval = self.source()
         self.data["bytes"] += 4

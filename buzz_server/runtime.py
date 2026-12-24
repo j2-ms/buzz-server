@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 
-from .config import ADAPTERS, current, require_current, sender_policy, validate_relay_transport
+from .config import ADAPTERS, bridge_options, current, require_current, sender_policy, validate_relay_transport
 from .errors import Error
 from . import dependencies
 from .identity import public
@@ -249,9 +249,15 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False, iron
         adapter, arguments = ADAPTERS[kind], ""
     policy = sender_policy(c)
     flags = ["--system-prompt-file", "--agent-command", "--agent-args", "--model", "--permission-mode", "--respond-to", "--session-title", "--config"]
+    extra = []
     if policy["mode"] == "allowlist":
-        flags.append("--respond-to-allowlist")
-    help_check(acp, flags)
+        extra.extend(("--respond-to-allowlist", ",".join(policy["allowlist"])))
+    options = bridge_options(c)
+    if options["session_policy"] == "thread":
+        extra.extend(("--session-policy", "thread"))
+    if not options["memory_enabled"]:
+        extra.append("--no-memory")
+    help_check(acp, flags + [arg for arg in extra if arg.startswith("--")])
     env, work = harness_context(store, doc, tools=tools, iron=iron)
     if snapshot and not managed_prompt:
         atomic(prompt_path, prompt)
@@ -277,9 +283,7 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False, iron
                "--agent-command", adapter, "--agent-args", arguments,
                "--system-prompt-file", str(prompt_path), "--session-title", c["profile"]["name"],
                "--config", str(acp_config), "--respond-to", policy["mode"], "--permission-mode", "dont-ask"]
-    if policy["mode"] == "allowlist":
-        command.extend(("--respond-to-allowlist", ",".join(policy["allowlist"])))
-    return command, env, work
+    return command + extra, env, work
 
 
 def event(directory, code):
