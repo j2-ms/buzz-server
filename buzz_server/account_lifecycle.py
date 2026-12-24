@@ -412,6 +412,9 @@ class Lifecycle:
         deployment = self.deployment.report(startup["local_runtime"] == "ready")
         kind = doc.get("harness", "goose")
         prompt_source = "approved_snapshot" if deployment["prompt_revision"] else "agent_configuration"
+        options = {**config.bridge_options(doc), "sender_policy": config.sender_summary(doc)}
+        if doc.get("sender_policy_pending"):
+            options = dict.fromkeys(options)
         return {"id": doc["id"], "identity": doc["identity"], "revision": doc["revision"],
                 "desired": doc["desired"], "service_state": state["ActiveState"], "service_result": state.get("Result", "unknown"),
                 "runtime_started": startup["local_runtime"] == "ready", "buzz_response_verified": False, "startup": startup,
@@ -422,9 +425,7 @@ class Lifecycle:
                                   "full_ownership_supported": self.deployment.supports_full_ownership(doc),
                                   **enrollment.summary(doc, current_worker=self.deployment.supports_owner_lifetime(doc)),
                                   **({"profile_change_pending": True} if doc.get("profile_change_pending") else {}),
-                                  **({} if doc.get("sender_policy_pending") else config.bridge_options(doc)),
-                                  "sender_policy": (None if doc.get("sender_policy_pending")
-                                                    else config.sender_summary(doc))},
+                                  **options},
                 "unit": self.binding.service, "service_scope": "system", "phase": doc["phase"],
                 **({"recovery_active": True} if "recovery" in doc else {}),
                 **({"adoption_active": True, "autostart": state["UnitFileState"] == "enabled"}

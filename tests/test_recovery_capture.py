@@ -92,6 +92,19 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(self.pages[-1], b"unavailable\n")
             self.assertFalse(self.output.exists())
 
+    def test_capture_requires_matching_session_and_memory_settings(self):
+        for change in ({"session_policy": "thread"}, {"memory_enabled": False}):
+            with self.subTest(change=change), patch.dict(self.doc, change), self.assertRaises(Error):
+                self.capture()
+            self.assertFalse(self.output.exists())
+        self.candidate.update(session_policy="thread", memory_enabled=False)
+        write_json(self.path, self.definition)
+        self.doc.update(session_policy="thread", memory_enabled=False)
+        self.capture()
+        exported = config.load(self.output / "config.json")
+        self.assertEqual(exported["session_policy"], "thread")
+        self.assertIs(exported["memory_enabled"], False)
+
     def test_wrong_policy_or_malformed_prompt_prevents_publication(self):
         with patch.dict(self.doc, sender_policy={"mode": "anyone", "allowlist": []}), self.assertRaises(Error):
             self.capture()

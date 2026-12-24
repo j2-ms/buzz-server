@@ -363,7 +363,10 @@ Add either or both fields to the agent JSON for `create --config` or
 Existing agents without these fields use the defaults. Omit a field during
 reconfiguration to keep its current value. Set it explicitly to restore its
 default. Check both values in `buzz-server --json status ID` under
-`configuration`. Sender access and the agent key are independent of these choices.
+`configuration`. If a dedicated configuration change is interrupted and the
+settings are unconfirmed, `session_policy`, `memory_enabled` and `sender_policy`
+all report `null`. Retry the original `configure` command before starting.
+Sender access and the agent key are independent of these choices.
 
 ### Sender policy
 
