@@ -26,7 +26,7 @@ qualification remain specific to each tested combination.
 ## Can we get buzz-acp without Desktop?
 
 **Yes from source.** The existing managed install already runs headless.
-For v0.13.0 keep the two verified executables from the same upstream release.
+For v0.14.0 keep the two verified executables from the same upstream release.
 The [installer](releases.md#optional-private-prerequisites) reads the Debian
 package as an archive. It never installs or starts Desktop. A separate build
 could eliminate the Desktop download, but would make us responsible for an

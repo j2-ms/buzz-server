@@ -14,7 +14,7 @@ to your relay and a model provider. It can run without a desktop session.
 > [revoke the old management access](docs/desktop.md) before updating or
 > reinstalling. The current CLI cannot revoke those keys or stop the old
 > listener. [Check pending work and backups](docs/releases.md#before-upgrading)
-> before accepting v0.13.0.
+> before accepting v0.14.0.
 
 ## Run an agent from your operator login
 

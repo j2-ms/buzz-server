@@ -20,6 +20,26 @@ before accepting an update or reinstalling. The new CLI cannot revoke old
 SSH keys or stop a running listener. Existing agents and signed grants need
 no conversion. Keep using the same operator, prefix and state directories.
 
+### Moving from v0.13.0 to v0.14.0
+
+Finish any adoption, recovery, move or worker upgrade with the original CLI.
+Keep it for backups made with that version. Recovery requires a matching CLI.
+[Update the operator CLI](#update-the-cli) and check `buzz-server --version`.
+This leaves identities, grants, private state and running workers in place.
+Existing agents keep one session per channel and automatic core memory injection.
+
+To [change either setting](quickstart.md#channel-sessions-and-core-memory),
+upgrade an older dedicated worker first with `buzz-server worker upgrade ID`.
+For [standalone adoption](adopt.md), set the choices in `pi.json` and compare
+the preview with the original launch. The source record doesn't supply them.
+Check `configuration` in `buzz-server --json status ID` before starting.
+
+An older worker cannot enforce non-default settings. Before rolling back to
+one, explicitly restore `"session_policy": "channel"` and `"memory_enabled": true`
+with `configure ID --config`. If that would mix unrelated threads or expose
+unwanted context, leave the agent stopped instead. Do not use an older CLI
+to manage records written by v0.14.0.
+
 ### Moving from v0.12.0 to v0.13.0
 
 Finish any recovery, move or interrupted worker upgrade with the original
