@@ -49,6 +49,7 @@ def report(plan, *, approval=None, receipt=None, args=None, stopped=False):
     step = receipt.step if receipt else "preview"
     data = {"id": ident, "step": step, "identity": plan["identity"], "account": plan["account"],
             "channel": plan["channel"], "source_harness": plan["source_harness"], "harness": "pi",
+            **config.bridge_options(plan["config"]),
             "owner": plan["config"]["owner"], "sender_policy": config.sender_summary(plan["config"])}
     if receipt is None:
         data.update(approval=approval, vacant=True, reserved=False,
@@ -155,7 +156,8 @@ def render(data):
                   "allowlist": f"owner, verified same-owner agents and {policy['allowlist_count']} listed keys",
                   "anyone": "any eligible sender in joined channels"}
         lines += [f"  Owner     {data['owner']}", f"  Channel   {data['channel']}",
-                  f"  Senders   {policy['mode']} ({access[policy['mode']]})", "",
+                  f"  Senders   {policy['mode']} ({access[policy['mode']]})",
+                  f"  Pi sessions by {data['session_policy']} · automatic core memory injection {'on' if data['memory_enabled'] else 'off'}", "",
                   "Matched the transferred key and source record against your key, relay, owner, profile and sender policy.",
                   "The original prompt, files, memory, sessions, tools and credentials stay behind.",
                   "Pi uses your new prompt and needs fresh sign-in. The live profile check happens before startup.",

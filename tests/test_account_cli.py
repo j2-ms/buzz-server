@@ -585,6 +585,38 @@ class DedicatedCliTests(unittest.TestCase):
         self.call("delete", "assistant")
         self.assertEqual(self.call("list")["agents"], [])
 
+    def test_session_and_memory_options_survive_restart_and_partial_changes(self):
+        original = read_json(self.config)
+        write_json(self.config, {**original, "session_policy": "thread", "memory_enabled": False})
+        created = self.create()
+        self.call("start", "assistant")
+        self.call("restart", "assistant")
+        for changes, scope, enabled in (({}, "thread", False), ({"session_policy": "channel"}, "channel", False),
+                                        ({"memory_enabled": True}, "channel", True)):
+            write_json(self.config, {**original, **changes})
+            result = self.call("configure", "assistant", "--config", str(self.config))
+            self.assertEqual(result["identity"], created["identity"])
+            self.assertEqual(result["configuration"]["session_policy"], scope)
+            self.assertIs(result["configuration"]["memory_enabled"], enabled)
+            request = next(data for action, data in reversed(self.requests) if action == "apply")
+            self.assertEqual(request["config"].get("session_policy", "channel"), scope)
+            self.assertIs(request["config"].get("memory_enabled", True), enabled)
+
+    def test_bridge_options_require_compatible_worker(self):
+        self.create()
+        manifest = manifest_path(self.bindings, "assistant")
+        original = read_json(manifest)
+        del original["initial_bridge_options_supported"]
+        write_json(manifest, original)
+        write_json(self.config, {**read_json(self.config), "memory_enabled": False})
+        args = ("configure", "assistant", "--config", str(self.config))
+        self.assertEqual(self.call(*args, success=False)["code"], "worker_upgrade_required")
+        packages, staging = self.upgrade_fixture()
+        with packages, staging:
+            self.call("worker", "upgrade", "assistant")
+        self.call(*args)
+        self.assertEqual(self.call("worker", "rollback", "assistant", success=False)["code"], "bridge_options_active")
+
     def test_sender_policy_reconfigure_preserves_identity_and_requires_explicit_change(self):
         created = self.create()
         self.assertEqual(created["configuration"]["sender_policy"]["mode"], "owner-only")

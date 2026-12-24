@@ -118,10 +118,11 @@ def stage(source, tools):
     (tools / "buzz-acp.toml").touch()
 
 
-def mention(tools, relay, sender, agent, content):
+def mention(tools, relay, sender, agent, content, *, parent=None):
     env = {"PATH": "/usr/bin:/bin", "HOME": str(relay.root), "LANG": "C.UTF-8",
            "BUZZ_PRIVATE_KEY": sender[0], "BUZZ_RELAY_URL": relay.url}
     result = subprocess.run([str(tools / "buzz"), "messages", "send", "--channel", relay.channel,
+                             *(["--reply-to", parent] if parent else []),
                              "--mention", agent, "--content", content], cwd=relay.root, env=env,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=10, check=True)

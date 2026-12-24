@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import uuid
 
 
 def serve(source, sink, on_prompt=None):
@@ -25,8 +26,15 @@ def serve(source, sink, on_prompt=None):
                 assert os.environ.get("GOOSE_DISABLE_KEYRING") == "1"
                 Path(os.environ["HOME"], "fixture-managed-acp-initialized").touch(mode=0o600)
         elif method == "session/new":
-            result = {"sessionId": "synthetic-session", "models": {"currentModelId": "fixture-model", "availableModels": [{"modelId": "fixture-model", "name": "Synthetic"}]}}
+            result = {"sessionId": str(uuid.uuid4()), "models": {"currentModelId": "fixture-model", "availableModels": [{"modelId": "fixture-model", "name": "Synthetic"}]}}
         elif method == "session/prompt":
+            home = Path.home()
+            if (home / "observe-core").exists():
+                marker = (home / "observe-core").read_text()
+                params = request["params"]
+                text = "\n".join(block.get("text", "") for block in params["prompt"])
+                with (home / "observations").open("a") as output:
+                    output.write(json.dumps([params["sessionId"], marker in text]) + "\n")
             if on_prompt:
                 on_prompt(request["params"]["prompt"])
             result = {"stopReason": "end_turn"}

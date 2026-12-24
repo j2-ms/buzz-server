@@ -122,6 +122,7 @@ def check_pi(manager, doc, receipt, *, staging=False):
     require((doc["phase"] == "ready" or staging and doc["phase"] == "creating")
             and doc["revision"] == 1 and installed == enrollment(plan)
             and not any(k.endswith("_pending") and k != "adoption_pending" for k in doc)
+            and config.bridge_options(doc) == config.bridge_options(plan["config"])
             and config.sender_policy(doc) == plan["config"]["sender_policy"]
             and "iron" not in doc and "hold" not in doc and manager.supervisor.payload is not None)
     recovery_deployment.check_prompt(manager, None, False)
@@ -146,7 +147,7 @@ def stage(manager, doc, receipt, structured):
             check_pi(manager, doc, receipt, staging=True)
             check_autostart(manager.commands)
 
-        candidate = config.preserve_sender_policy({**plan["config"], "prompt_file": "/user-prompt.txt"}, {})
+        candidate = config.preserve_options({**plan["config"], "prompt_file": "/user-prompt.txt"}, {})
         recovery_deployment.install(manager, doc, candidate, prompt(plan), approved=False, structured=structured,
                                     before_publish=before_publish, **proof(plan))
     stopped(manager, doc)

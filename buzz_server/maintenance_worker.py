@@ -9,7 +9,7 @@ from hashlib import sha256
 import os
 import stat
 
-from . import dependencies, iron_route, worker_payload
+from . import config, dependencies, iron_route, worker_payload
 from .account_commands import PAYLOAD_MODES
 from .account_deployment import digest, matches_worker, slot_for, valid_worker, worker_metadata
 from .errors import Error
@@ -172,10 +172,11 @@ class _Target(Target):
 
     def compatible(self, worker):
         _require("slot" in worker and ("iron" not in self.doc or worker.get("iron_supported"))
+                 and (not config.BRIDGE_DEFAULTS.keys() & self.doc.keys() or self.deployment.supports_bridge_options(self.doc, worker))
                  and ("sender_policy" not in self.doc or self.deployment.supports_sender_policy(self.doc, worker))
                  and ("enrolled_owner" not in self.doc or self.deployment.supports_owner_lifetime(self.doc, worker)
                       and (not self.doc.get("owner_full") or self.deployment.supports_full_ownership(self.doc, worker))),
-                 "This worker cannot preserve the required Iron route, owner grant or sender policy.")
+                 "This worker cannot preserve the required Iron route, owner grant, session, memory or sender settings.")
 
     def match(self, staged):
         _require(self.configuration() == staged["maintenance"]["configuration"],

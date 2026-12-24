@@ -67,7 +67,8 @@ def plan(args, binding, doc):
     config.validate_relay_transport(candidate["relay_url"])
     require(candidate["harness"]["kind"] == "pi", "Supply the original Pi configuration. Recovery never changes harness.")
     require(config.sender_policy(candidate) == config.sender_policy(doc), "Check the operator-approved sender policy.")
-    config.preserve_sender_policy(candidate, {})
+    require(config.bridge_options(candidate) == config.bridge_options(doc), "Check the session and memory settings.")
+    config.preserve_options(candidate, {})
     prompt = read_prompt(candidate["prompt_file"]).decode()
     snapshot = read_prompt(args.approved_prompt).decode() if args.approved_prompt else None
     # Never use the source operator's file path on another host.

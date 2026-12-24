@@ -32,6 +32,28 @@ class HarnessTests(unittest.TestCase):
                   "harness": {"kind": "codex", "command": "/usr/local/bin/codex-acp"},
                   "provider": {"kind": "codex-managed"}}
 
+    def test_bridge_options(self):
+        doc = {"id": "fixture", "config": self.c, "identity": "ab" * 32}
+        with (patch.object(runtime, "check_system_tool"), patch.object(runtime, "public", return_value=doc["identity"]),
+              patch.object(runtime, "help_check") as check):
+            for options in [{}, *({"session_policy": scope, "memory_enabled": enabled}
+                                  for scope in ("thread", "channel") for enabled in (True, False))]:
+                with self.subTest(options=options):
+                    doc["config"] = config.validate_stored({**self.c, **options})
+                    cmd, _, _ = runtime.prepare(self.store, doc, tools=self.tools)
+                    flags = check.call_args.args[1]
+                    for args in (cmd, flags):
+                        self.assertEqual("--session-policy" in args, options.get("session_policy") == "thread")
+                        self.assertEqual("--no-memory" in args, options.get("memory_enabled") is False)
+                    if "--session-policy" in cmd:
+                        self.assertEqual(cmd[cmd.index("--session-policy") + 1], "thread")
+                    self.assertEqual(cmd[cmd.index("--respond-to") + 1], "owner-only")
+        for key, values in (("session_policy", ["dm", None, False, []]), ("memory_enabled", ["false", 0, 1, None])):
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaises(Error) as caught:
+                    config.validate_stored({**self.c, key: value})
+                self.assertEqual(caught.exception.code, "invalid_config")
+
     def test_expired_grant_permits_launch_only_if_authentic(self):
         from buzz_server.identity import public, schnorr_sign
         from buzz_server.profile import owner_digest

@@ -108,7 +108,8 @@ def adoption_active(store, doc):
 
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
-    optional = {"creation_id", "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
+    optional = {*config.BRIDGE_DEFAULTS, "initial_bridge_options_supported", "creation_id",
+                 "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
                 "enrolled_owner", "owner_expires", "profile_change_pending", "owner_full",
                 "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation", "recovery", "retired",
@@ -132,6 +133,8 @@ def load(bindings, ident):
                                            or not re.fullmatch("[0-9a-f]{32}", value["creation_id"]))
             or not isinstance(value.get("harness", "goose"), str)
             or value.get("harness", "goose") not in config.HARNESS_NAMES
+            or not config.valid_bridge_options(value)
+            or value.get("initial_bridge_options_supported", True) is not True
             or not config.valid_sender_policy(config.sender_policy(value))
             or value.get("initial_sender_policy_supported", True) is not True
             or value.get("initial_enrollment_supported", True) is not True
@@ -314,9 +317,7 @@ class Lifecycle:
             raise Error("target_report", "The target configuration report was invalid; no identity replacement was accepted.")
         doc["identity"] = result["identity"]
         doc.pop("sender_policy_pending", None)
-        doc.pop("sender_policy", None)
-        if "sender_policy" in candidate:
-            doc["sender_policy"] = candidate["sender_policy"]
+        config.record_options(doc, candidate)
         self.save(doc)
 
     def configuration(self, doc, path, prepared=None):
@@ -331,7 +332,7 @@ class Lifecycle:
         check_harness(kind)
         if not config.text(prompt, 65536, True):
             config.invalid()
-        return config.preserve_sender_policy(candidate, doc), prompt
+        return config.preserve_options(candidate, doc), prompt
 
     def create(self, doc, path, *, prepared=None, structured=False):
         # Validate input before downloads, target execution or root unit creation.
@@ -344,6 +345,7 @@ class Lifecycle:
             if state["LoadState"] != "not-found":
                 self.supervisor.require_disabled(state)
         acquired = self.install_payload(structured=structured)
+        doc["initial_bridge_options_supported"] = True
         doc["initial_sender_policy_supported"] = True
         doc["initial_enrollment_supported"] = True
         doc["initial_owner_lifetime_supported"] = True
@@ -420,6 +422,7 @@ class Lifecycle:
                                   "full_ownership_supported": self.deployment.supports_full_ownership(doc),
                                   **enrollment.summary(doc, current_worker=self.deployment.supports_owner_lifetime(doc)),
                                   **({"profile_change_pending": True} if doc.get("profile_change_pending") else {}),
+                                  **({} if doc.get("sender_policy_pending") else config.bridge_options(doc)),
                                   "sender_policy": (None if doc.get("sender_policy_pending")
                                                     else config.sender_summary(doc))},
                 "unit": self.binding.service, "service_scope": "system", "phase": doc["phase"],
@@ -559,6 +562,8 @@ class Lifecycle:
             candidate, prompt = self.configuration(doc, args.config)
             if "enrolled_owner" in doc and doc["enrolled_owner"] != candidate["owner"]:
                 raise Error("owner_enrolled", "Stop the agent and clear the existing grant before changing its principal.")
+            if config.BRIDGE_DEFAULTS.keys() & candidate.keys() and not self.deployment.supports_bridge_options(doc):
+                raise Error("worker_upgrade_required", f"Run buzz-server worker upgrade {doc['id']} before changing sessions or memory.")
             if "sender_policy" in candidate and not self.deployment.supports_sender_policy(doc):
                 raise Error("worker_upgrade_required", f"Run buzz-server worker upgrade {doc['id']} before selecting a custom sender policy.")
             self.commands.authenticate()
@@ -567,7 +572,8 @@ class Lifecycle:
             doc["revision"] += 1
             # A complete replacement explicitly supersedes the profile edit.
             # If apply fails, require a full retry but allow grant repair.
-            if doc.pop("profile_change_pending", None) or config.sender_policy(candidate) != config.sender_policy(doc):
+            if (doc.pop("profile_change_pending", None) or config.sender_policy(candidate) != config.sender_policy(doc)
+                    or config.bridge_options(candidate) != config.bridge_options(doc)):
                 doc["sender_policy_pending"] = True
             self.save(doc)
             self.apply(doc, candidate, prompt)
