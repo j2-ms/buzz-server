@@ -13,106 +13,55 @@ use the system CA bundle. The CLI installs in user-local directories without
 sudo or a systemd session. Runtime requirements depend on the
 [chosen account route](service-accounts.md).
 
-## Before upgrading
-
-If you used the Remote agents plugin, [revoke management access](desktop.md)
-before accepting an update or reinstalling. The new CLI cannot revoke old
-SSH keys or stop a running listener. Existing agents and signed grants need
-no conversion. Keep using the same operator, prefix and state directories.
-
-### Moving from v0.13.0 to v0.14.0
-
-Finish any adoption, recovery, move or worker upgrade with the original CLI.
-Keep it for backups made with that version. Recovery requires a matching CLI.
-[Update the operator CLI](#update-the-cli) and check `buzz-server --version`.
-This leaves identities, grants, private state and running workers in place.
-Existing agents keep one session per channel and automatic core memory injection.
-
-To [change either setting](quickstart.md#channel-sessions-and-core-memory),
-upgrade an older dedicated worker first with `buzz-server worker upgrade ID`.
-For [standalone adoption](adopt.md), set the choices in `pi.json` and compare
-the preview with the original launch. The source record doesn't supply them.
-Check `configuration` in `buzz-server --json status ID` before starting.
-
-An older worker cannot enforce non-default settings. Before rolling back to
-one, explicitly restore `"session_policy": "channel"` and `"memory_enabled": true`
-with `configure ID --config`. If that would mix unrelated threads or expose
-unwanted context, leave the agent stopped instead. Do not use an older CLI
-to manage records written by v0.14.0.
-
-### Moving from v0.12.0 to v0.13.0
-
-Finish any recovery, move or interrupted worker upgrade with the original
-CLI. Keep it for backups made with that version: recovery requires a matching
-CLI. [Update the operator CLI](#update-the-cli), then check `buzz-server --version`
-and `buzz-server adopt --help`. Updating leaves existing identities, grants,
-private state and running workers in place. It does not install Pi or move agents.
-
-To [adopt a standalone agent on Pi](adopt.md), use v0.13.0 throughout the
-handover and any return to the original worker. Keep the original host
-recoverable. Sessions, files and provider logins do not move with the identity.
-If the agent has a full owner grant, decide whether to trust the destination
-and its backups **before transfer**. Removing a worker cannot revoke that grant.
-
-> [!WARNING]
-> **Keep the approved inputs until staging completes.** If setup stops before
-> the service is ready and you lose those inputs, there is no cancellation
-> command. The ID, account and public key stay reserved. Keep the destination
-> offline and follow the [interruption guide](adopt.md#after-an-interruption).
-
-Once staged, [exclude Pi before restarting the original](adopt.md#return-to-the-original).
-Review changes made during the trial; returning does not merge them. If you
-cannot verify that only one copy can run, keep both offline.
-
-### Moving from v0.11.0 to v0.12.0
-
-Finish any [recovery or move](recover.md) or interrupted worker upgrade
-with the original CLI first. The receiving CLI must match the version that
-created the backup. Keep the verified v0.11.0 CLI available for backups
-made with it.
-
-Updating the operator CLI leaves running agents, staged dedicated workers
-and external runtimes in place. After updating, check the CLI version and
-preview the work ahead. These commands stay local and leave services alone.
-
-```sh
-buzz-server --version
-buzz-server fleet --attention
-buzz-server maintain renew preview
-buzz-server maintain preview
-```
-
-Use [private sign-in queues](renew.md) for reminders and
-[worker plans](maintenance.md) for eligible dedicated agents. Review
-[shared charter changes](charters.md) separately. Finish or roll back one
-plan before changing the same agents in another.
-
-After a v0.12.0 switch, older CLIs may reject the deployment record even
-if the prior worker or prompt is selected again. Keep the v0.12.0 CLI to
-manage these agents. Use the original plan's rollback command to restore
-the previous selection.
-
 ## First install
 
-1. [Choose an account and run the installer](../README.md#run-an-agent-from-your-operator-login)
-   as your operator. It downloads the latest stable release. To inspect
-   the installer before running it, use the manual steps below.
-2. Check `buzz-server --version`. If that fails, [find the launcher](#find-the-launcher).
-   If runtime tools are missing, [complete the optional install](#optional-private-prerequisites).
-3. [Check the account](#runtime-preflight) and [set up the agent](quickstart.md).
-   No agent starts during installation.
+Use the [one-line installer](../README.md#buzz-server) on a fresh host.
+It runs as you. No GitHub account or root login is needed.
+
+1. **Read the prompts.** Press Enter to accept the [private worker tools](#optional-private-prerequisites).
+   If the installer asks about changing access to a folder, check the
+   [path and permissions](#custom-paths-and-automation) before agreeing.
+2. **Check the installation.** Run `buzz-server --help`. If Bash says
+   “command not found”, [try the full path](#find-the-launcher).
+   If the help lists `create` without `setup`, [use the manual setup guide](https://github.com/j2-ms/buzz-server/blob/v0.14.0/docs/quickstart.md).
+3. **Give your agent a job.** Run [`buzz-server setup`](setup.md)
+   to check the account, prepare the host and choose when to go online.
+   Installing the CLI alone starts no agents.
 
 ### Verify the download
 
-For manual review, save `install-buzz-server.py` from the
-[stable release](https://github.com/j2-ms/buzz-server/releases/latest)
-in a private directory. Compare its size and `sha256sum` with the asset
-details. After verifying the file, run `/usr/bin/python3 -I install-buzz-server.py`
-from that directory.
+The short command runs code published by Buzz Server on GitHub. Only use it
+if you trust both. It [limits curl to HTTPS](https://curl.se/docs/manpage.html#--proto-redir),
+ignores your curl configuration file and waits up to 90 seconds for a
+successful download before starting Python. A failed curl transfer skips
+Python. There's no installer file to clean up. The installer verifies the
+CLI it downloads. It cannot verify its own publisher.
 
-The README command waits for curl to finish before running the bootstrap.
-It trusts GitHub and the release publisher. If you need a separate source
-review, compare the installer with `scripts/bootstrap.py` at the release tag.
+**Prefer to inspect it first?** These commands download the installer
+into a new private directory and show its size and checksum. They leave
+the installer there for review.
+
+```bash
+review=$(mktemp -d) &&
+  curl -qfsSLm90 --proto '=https' \
+    https://github.com/j2-ms/buzz-server/releases/latest/download/install-buzz-server.py \
+    -o "$review/install-buzz-server.py" &&
+  wc -c "$review/install-buzz-server.py" &&
+  sha256sum "$review/install-buzz-server.py"
+```
+
+Compare both values with the `install-buzz-server.py` asset on the
+[stable release](https://github.com/j2-ms/buzz-server/releases/latest).
+For a source review, compare the file with `scripts/bootstrap.py` at
+that tag. If the checks pass and you trust the release, run this in
+the same terminal.
+
+```bash
+/usr/bin/python3 -I "$review/install-buzz-server.py"
+```
+
+<details>
+<summary>How the installer and updater verify the CLI</summary>
 
 Both bootstrap and updater pin `repos/j2-ms/buzz-server`. Neither supports an
 endpoint or repository override.
@@ -149,6 +98,8 @@ The bootstrap requires a stable numeric `vX.Y.Z`, `draft=false`,
 digest. It verifies exact size, hash, ZIP structure and matching embedded version
 before the first execution. No prerelease or draft is used as the stable channel.
 GitHub’s digest checks integrity. It provides no independent publisher signature.
+
+</details>
 
 ### Custom paths and automation
 
@@ -198,14 +149,15 @@ offline and independent of runtime preflight.
 ### Optional private prerequisites
 
 The installer manages the pinned Buzz pair and Goose. A dedicated worker
-includes these tools even when it uses another harness. Guided creation
-with `--account` defaults to Pi. Have the host administrator separately
-[prepare Pi, pi-acp and Node.js](pi.md#host-prerequisites).
+includes these tools even when it uses another harness. For a dedicated
+Pi agent, `buzz-server setup` offers a separate [shared installation of
+Pi, pi-acp and Node.js](pi.md#host-prerequisites) with explicit operator
+sudo. The host administrator approves the sources and maintains that installation.
 
 Default installation downloads only verified Buzz Server. If tools are missing
-and the installer has a terminal, installation lists existing/missing tools, roles,
-pinned source/version and private destination, explains that no sudo or services
-are involved, then asks `Install missing tools? [Y/n]`. Declining leaves the CLI
+and the installer has a terminal, installation lists missing tools and
+asks `Install missing tools? [Y/n]`. Add `--verbose` to see roles,
+pinned sources, versions and private destinations. Declining leaves the CLI
 installed. When bootstrap input is piped, it reopens the controlling terminal for consent if output is terminal-bound. Noninteractive and `--json` invocations never prompt.
 
 Both the bootstrap and the verified zipapp's `install` command accept mutually
@@ -286,9 +238,38 @@ to check and report that Goose executable.
 
 For a dedicated agent, run `buzz-server doctor --account ACCOUNT`. It checks
 the pre-existing account's layout and system manager reachability without sudo.
-Add `--harness pi` to check the external tools for Pi. Both
-`doctor` routes leave provider credentials, relay access and replies untested.
+Add `--harness pi` to check the external tools for Pi as the operator.
+[Prepare missing tools and check each account](pi.md#prepare-once-and-check-each-account)
+with `buzz-server prepare` and `buzz-server doctor --account ACCOUNT --harness pi --check-access`.
+The optional access check uses sudo. Both routes leave live tools,
+provider credentials, relay access and replies untested.
 Continue with [agent setup](quickstart.md#create-and-configure).
+
+## Before upgrading
+
+**Buzz Server is in v0. Expect breaking changes until v1.** Read the
+[release notes](https://github.com/j2-ms/buzz-server/releases/latest) for
+the version you plan to install. Keep using the same operator, installation
+prefix and state directories.
+
+1. **Finish work in progress with the CLI you started with.** Run
+   `buzz-server` to find pending setup. For an approved setup, use
+   `buzz-server setup scout` with your ID until the agent is saved and
+   stopped. Finish any [adoption](adopt.md#after-an-interruption),
+   [recovery](recover.md#if-interrupted), move, [worker change](maintenance.md#reconnect-or-undo)
+   or [charter change](charters.md#interrupt-resume-or-undo) before updating.
+2. **Keep a way back.** Keep a verified copy of the CLI that made each
+   [backup](recover.md). Recovery needs a matching build. An older CLI
+   may be unable to read newer records, even after rolling back a worker.
+3. **Used Remote agents?** [Retire its access](desktop.md) before updating
+   or reinstalling. The current CLI cannot revoke old SSH keys or stop
+   that listener.
+
+After the update, check `buzz-server --version` and
+`buzz-server fleet --attention`. The CLI update leaves running workers,
+their identities, grants, private state and external tools in place.
+[Check worker compatibility](quickstart.md#channel-sessions-and-core-memory)
+before changing session or memory settings.
 
 ## Upgrade and remove
 
@@ -308,8 +289,10 @@ runtime tools and running services in place. For dedicated workers, follow
 or [preview and pilot a batch](maintenance.md).
 
 `--json` before the subcommand preserves the v1 stdout/stderr contract.
-Bare `buzz-server`, `-v`, `--version`, `version` and command help stay offline so
-you can get the installed version or usage without waiting for a network check.
+Run `buzz-server` in a terminal for a local view of pending setup and agents
+that need attention. Without a terminal, a bare invocation still prints just
+the version. Help, `-v`, `--version` and `version` stay offline. Add
+`--verbose` for more detail in human reports. It leaves JSON unchanged.
 Built-in update checks and downloads use the same fixed anonymous HTTPS contract
 as the bootstrap above. No GitHub login or default credential file is consulted.
 Offline, rate-limit or unavailable-release
@@ -340,9 +323,10 @@ using that installation before upgrading. Old code already in memory keeps its
 old behavior; the new CLI cannot replace it. After upgrading, use `update --auto on`
 if you want the new interactive offers.
 
-With offers enabled, an installed command such as `buzz-server list` or
-`buzz-server status ID` can check for a newer stable release and offer it before
-running. All three streams (stdin, stdout and stderr) must be terminals, so offers
+With offers enabled, only `create`, `configure`, `start` and `restart` can
+offer a verified upgrade before running. Inspection, stops and the guided
+setup stay free of update prompts. All three streams (stdin, stdout and
+stderr) must be terminals, so offers
 skip JSON and redirected invocations and avoid interrupting scripts.
 Only `y` or `yes` (case insensitive, surrounding whitespace ignored) accepts;
 EOF and every other answer decline. The exact checked version, asset ID, digest
@@ -413,7 +397,7 @@ files in the prefix block installation/removal rather than being deleted.
 Reinstall to the same prefix and directories, then `start ID` to restore a unit
 with its original identity. After a completed uninstall you can use an older,
 verified artifact to roll back only if it can read the retained state.
-Check [version compatibility](#moving-from-v0110-to-v0120) first.
+Check the [upgrade and recovery notes](#before-upgrading) first.
 Keep a known-good artifact for recovery. Deleted agent definitions cannot be
 recreated this way.
 

@@ -5,6 +5,7 @@ Run after acceptance_harnesses.py --install. Pi's real RPC process gets a
 synthetic Chat Completions endpoint and a single fixed Buzz CLI tool request.
 """
 import argparse
+from contextlib import contextmanager, nullcontext
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import uuid
 from unittest.mock import patch
 
@@ -24,8 +26,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance_harnesses
 from acceptance_codex import serving, watch
 from acceptance_reply import TrialRelay, mention, require, stage
-from buzz_server import identity, runtime
-from buzz_server.storage import Store, atomic
+from buzz_server import (account_lifecycle, accounts, first_reply, identity, pi_provider_target,
+                         runtime, terminal, worker_payload)
+from buzz_server.account_commands import Commands
+from buzz_server.account_supervisor import AccountSystemd
+from buzz_server.storage import Store, atomic, read_json
 from fixture_openai import Model as ChatCompletions
 
 
@@ -34,14 +39,15 @@ CALL = "call_pi_fixture"
 REPLY = "Signed Pi fixture reply"
 
 
-def fixed_reply(tools, relay, parent):
+def fixed_reply(tools, relay, parent, *, code=None):
     # All arguments come from the test or the verified owner event. Nothing
     # in the prompt, model request or tool output is turned into a command.
     require(str(uuid.UUID(relay.channel, version=4)) == relay.channel)
     require(re.fullmatch("[0-9a-f]{64}", parent))
+    require(code is None or re.fullmatch("honey-[0-9a-f]{16}", code))
     require(relay.url == f"ws://127.0.0.1:{relay.server_port}" and 0 < relay.server_port < 65536)
     return shlex.join([str(tools / "buzz"), "--relay", relay.url, "messages", "send",
-                       "--channel", relay.channel, "--reply-to", parent, "--content", REPLY])
+                       "--channel", relay.channel, "--reply-to", parent, "--content", code or REPLY])
 
 
 def next_chunk(model, body):
@@ -75,7 +81,14 @@ class Completions(ChatCompletions):
             length = int(self.headers.get("Content-Length", "0"))
             require(0 < length <= 8 * 1024 * 1024)
             require(self.path == "/v1/chat/completions" and self.headers.get("Authorization") == "Bearer " + model.key)
-            delta, finish = next_chunk(model, json.loads(self.rfile.read(length)))
+            body = json.loads(self.rfile.read(length))
+            if model.expect_test:
+                require(body == {"model": MODEL, "messages": [{"role": "user", "content": "Reply with OK."}],
+                                 "max_tokens": 16, "stream": False})
+                model.expect_test = False
+                message = {"role": "assistant", "content": "OK"}
+                return self.send({"model": MODEL, "choices": [{"message": message, "finish_reason": "stop"}]})
+            delta, finish = next_chunk(model, body)
         except (LookupError, ValueError, TypeError, AttributeError):
             model.rejected.set()
             self.send_error(400)
@@ -96,6 +109,7 @@ class Model(ThreadingHTTPServer):
         self.token = secrets.token_hex(16)
         self.command = None
         self.lock = threading.Lock()
+        self.expect_test = False
         self.requests = 0
         self.diagnostics = []
         self.rejected = threading.Event()
@@ -126,7 +140,29 @@ def prepare(root, tools, packages, node, relay, agent, owner, model, *, iron=Non
     env["PATH"] = f"{tools}:{node.parent}:{bins}:/usr/bin:/bin"
     env["RUST_LOG"] = "buzz_acp=info,pool::prompt=info"
     require(env["PI_OFFLINE"] == "1")
-    write_models_json(Path(env["PI_CODING_AGENT_DIR"]), model)
+    if iron is not None:
+        write_models_json(Path(env["PI_CODING_AGENT_DIR"]), model)
+    else:
+        # This disposable UID stands in for the service account. Use the
+        # exact connection tested and saved by the guide for the real turn.
+        expected = {"identity": agent[1], "revision": 1}
+        store.save({"id": "trial", "version": 1, "desired": "stopped", "config": definition, **expected})
+        fd = os.open(directory, pi_provider_target.DIRECTORY)
+        try:
+            with pi_provider_target.folder(fd, "home/.pi/agent") as home:
+                state, token = pi_provider_target.connect_agent(fd, "trial", home, {"operation": "inspect", **expected}).split()
+                require(state == "empty")
+                model.expect_test = True
+                connection = [f"http://127.0.0.1:{model.server_port}/v1", MODEL, model.key]
+                request = {"operation": "test", "token": token, "connection": connection, **expected}
+                result, stamp = pi_provider_target.connect_agent(fd, "trial", home, request).split()
+                require(result == "answered" and re.fullmatch("[0-9a-f]{64}", stamp) and stamp != token)
+                inspect = {"operation": "inspect", **expected}
+                require(pi_provider_target.connect_agent(fd, "trial", home, inspect) == f"saved {stamp}")
+                require(not model.expect_test and model.key not in json.dumps([cmd, env]))
+        finally:
+            os.close(fd)
+        print("PASS direct model check and private Pi settings from the guide", flush=True)
     return cmd, env, work
 
 
@@ -140,12 +176,56 @@ def write_models_json(home, model):
     atomic(home / "settings.json", json.dumps(settings).encode())
 
 
-def read_reply(relay, owner, agent_key, parent):
+def read_reply(relay, owner, agent_key, parent, *, code=None):
     reply, = relay.readback(owner, {"kinds": [9], "authors": [agent_key]})
-    require(reply["kind"] == 9 and reply["pubkey"] == agent_key and reply["content"] == REPLY)
+    require(reply["kind"] == 9 and reply["pubkey"] == agent_key and reply["content"] == (code or REPLY))
     require([t for t in reply["tags"] if t[0] == "h"] == [["h", relay.channel]])
     require([t for t in reply["tags"] if t[0] == "e"] == [["e", parent, "", "reply"]])
     return reply
+
+
+@contextmanager
+def guided_thread(host, bridge, agent_key, owner_key):
+    """Drop the terminal after the handoff and resume against the same signed thread."""
+    # Substitute NSS, sudo, manager and keystrokes. Use the real connection,
+    # key, CLI state, worker archive, query subprocess and relay transport.
+    binding = host.binding
+    entry = SimpleNamespace(pw_name=binding.account, pw_uid=binding.uid, pw_gid=binding.gid, pw_dir=binding.home)
+    store = Store(host.home / "operator")
+    target = Store(host.data / "state")
+    target.save({**target.load("trial"), "desired": "running"})
+    atomic(host.data / "worker.pyz", worker_payload.build())
+    state = {"ActiveState": "active", "MainPID": str(bridge.pid), "Type": "notify",
+             "InvocationID": secrets.token_hex(16), "UnitFileState": "enabled"}
+    with (patch.object(accounts, "account", return_value=entry),
+          patch.object(AccountSystemd, "inspect", return_value=state),
+          patch.object(Commands, "startup_status", return_value=b""),
+          patch.object(Commands, "authenticate") as auth,
+          patch.object(Commands, "target", side_effect=host.target) as query,
+          patch.object(terminal, "interactive", return_value=True),
+          patch.object(terminal, "say") as output,
+          patch.object(terminal, "ask", side_effect=[KeyboardInterrupt, "check", "later"])):
+        require(accounts.Bindings(store).reserve("trial", binding.account) == binding)
+        manager = account_lifecycle.Lifecycle(store, binding)
+        doc = {"version": 1, "id": "trial", "phase": "ready", "identity": agent_key,
+               "harness": "pi", "desired": "running", "revision": 1}
+        manager.save(doc)
+        try:
+            first_reply.guide(store, "trial", owner=owner_key, name="Fixture agent")
+            raise ValueError()
+        except KeyboardInterrupt:
+            pass
+        require(not auth.called and not query.called and not manager.view(doc)["buzz_response_verified"])
+        check = read_json(first_reply._path(store, "trial"))["pending"]
+        require(any(call.args and check["code"] in call.args[0] for call in output.call_args_list))
+        yield check["code"]
+        require(bridge.poll() is None)
+        result = first_reply.guide(store, "trial")
+        require(result["outcome"] == "signed_reply" and result["buzz_response_verified"])
+        require(auth.call_count == 1 and query.call_count == 2 and manager.view(doc)["buzz_response_verified"])
+        state["InvocationID"] = secrets.token_hex(16)
+        require(not manager.view(doc)["buzz_response_verified"])
+        print("PASS interrupted reply guide, verified signed thread and stale result after a worker change", flush=True)
 
 
 def trial(root, args, *, model_factory=Model, iron=None, after_reply=None):
@@ -153,8 +233,13 @@ def trial(root, args, *, model_factory=Model, iron=None, after_reply=None):
     stage(args.tools, tools)
     (tools / "goose").unlink()
     agent, owner, outsider = identity.generate(), identity.generate(), identity.generate()
+    host = None
+    if iron is None:
+        from acceptance_recovery import Host
+        host = Host(root / "dedicated")
     with serving(TrialRelay(root, agent[1], owner[1], outsider[1])) as relay, serving(model_factory()) as model:
-        cmd, env, work = prepare(root, tools, args.stage.resolve(), args.node, relay, agent, owner, model, iron=iron)
+        cmd, env, work = prepare(host.data if host else root, tools, args.stage.resolve(), args.node,
+                                 relay, agent, owner, model, iron=iron)
         print("PASS verified tools, isolated Pi home and loopback model", flush=True)
         bridge = subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -164,15 +249,18 @@ def trial(root, args, *, model_factory=Model, iron=None, after_reply=None):
         monitor.start()
         try:
             require(relay.ready.wait(15) and bridge.poll() is None)
-            event = mention(tools, relay, owner, agent[1], "Disposable Pi trial " + model.token)
-            model.parent = event["id"]
-            model.command = fixed_reply(tools, relay, model.parent)
-            relay.deliver(event)
-            print("PASS verified and delivered a signed owner mention", flush=True)
-            require(finished.wait(45) and "end_turn" in flags and bridge.poll() is None)
-            require(model.requests == 2 and not model.rejected.is_set())
-            read_reply(relay, owner, agent[1], event["id"])
-            print("PASS verified signed Pi reply under same agent, channel and parent", flush=True)
+            with (guided_thread(host, bridge, agent[1], owner[1]) if host else nullcontext()) as code:
+                model.token = code or model.token
+                text = first_reply.request(code) if code else "Disposable Pi trial " + model.token
+                event = mention(tools, relay, owner, agent[1], text)
+                model.parent = event["id"]
+                model.command = fixed_reply(tools, relay, model.parent, code=code)
+                relay.deliver(event)
+                print("PASS verified and delivered a signed owner mention", flush=True)
+                require(finished.wait(45) and "end_turn" in flags and bridge.poll() is None)
+                require(model.requests == 2 and not model.rejected.is_set())
+                read_reply(relay, owner, agent[1], event["id"], code=code)
+                print("PASS verified signed Pi reply under same agent, channel and parent", flush=True)
             if after_reply:
                 after_reply(model, env, work)
         finally:

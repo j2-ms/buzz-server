@@ -43,10 +43,18 @@ def version(tag):
 def build(source, target, number):
     version('v' + number)
     source, target = Path(source), Path(target)
-    files = {str(p.relative_to(source)): p.read_bytes() for p in sorted((source / 'buzz_server').glob('*.py'))}
-    files['buzz_server/__init__.py'] = ('"""Standalone headless Buzz agent management."""\n__version__ = ' + repr(number) + '\n').encode()
+    files = {p.relative_to(source).as_posix(): p.read_bytes() for p in sorted((source / 'buzz_server').glob('*.py'))}
+    # Installed updaters and the bootstrap allow at most 64 members. The fixed
+    # target helper is *never* imported by the operator. Ship it as plain source
+    # data beside the code that sends it to the unprivileged target interpreter.
+    helper = files.pop('buzz_server/account_target.py').decode('utf-8')
+    files['buzz_server/worker_payload.py'] += f'\nPACKAGED_TARGET = {helper!r}\n'.encode()
+    # Match the source tree so a same-version zipapp builds the same worker.
+    files['buzz_server/__init__.py'] = f'"""Standalone headless Buzz agent management."""\n\n__version__ = "{number}"\n'.encode()
     files['__main__.py'] = (source / 'entry.py').read_bytes()
     files['VERSION'] = number.encode() + b'\n'
+    if len(files) > 64:
+        raise ValueError('This build would exceed the installed updater limit of 64 archive members.')
     # Fixed timestamps, modes, ordering and no compression-library variability.
     with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_STORED) as archive:
         for name, data in sorted(files.items()):
@@ -681,11 +689,13 @@ def binding(m, state, units):
         raise Error('installation_binding', "Use this installation's original state and unit directories; separate installations need separate prefixes.")
 
 
+OFFER_COMMANDS = frozenset({"create", "configure", "start", "restart"})
+
+
 def before_command(prefix, operation, structured, tty, state, units, argv, now=None):
     """Offer one exact release before dispatch, with no lock across human/network I/O."""
     if (prefix is None or structured or not tty or os.getuid() == 0 or
-            operation in ('update', 'install', 'uninstall', '_worker', 'account-plan', 'version',
-                          'worker', 'prompt', 'dependencies')):
+            operation not in OFFER_COMMANDS):
         return
     path = None
     committed = False

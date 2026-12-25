@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch, Mock
 
 from buzz_server import release
@@ -145,6 +146,18 @@ class ReleaseTests(unittest.TestCase):
         p = subprocess.run(['/usr/bin/python3', '-I', str(self.a), '--version'], capture_output=True, timeout=5)
         self.assertEqual(p.stdout.strip(), b'1.0.0')
         self.assertEqual(p.returncode, 0)
+
+    def test_packaging_keeps_the_same_worker_for_setup_resume(self):
+        from buzz_server import __version__, worker_payload
+        artifact = self.base / 'same.pyz'
+        release.build(self.source, artifact, __version__)
+        expected = worker_payload.build()
+        with zipfile.ZipFile(artifact) as archive:
+            self.assertLessEqual(len(archive.namelist()), 64)
+            def packaged(name):
+                return archive.read('buzz_server/' + name + '.py').decode()
+            with patch.object(worker_payload, 'source', side_effect=packaged):
+                self.assertEqual(worker_payload.build(), expected)
 
     def test_reinstall_upgrade_preserve_payload_and_state(self):
         self.install()
@@ -330,9 +343,16 @@ class ReleaseTests(unittest.TestCase):
         text = cli.render('install', data)
         self.assertNotIn('/usr/local/bin/goose', text)
         self.assertNotIn('harness.command', text)
-        self.assertIn('https://github.com/block/buzz/releases/tag/desktop-v0.5.30', text)
-        self.assertIn('buzz-server doctor', text)
+        self.assertNotIn('https://', text)
+        self.assertIn('https://github.com/block/buzz/releases/tag/desktop-v0.5.30', cli.render('install', data, verbose=True))
+        self.assertIn('buzz-server setup', text)
         self.assertIn('custom prefix', text)
+        self.assertIn(f"{self.prefix}/bin/buzz-server setup", text)
+        data.update(prefix=str(Path.home() / ".local/buzz-server-cli"))
+        self.assertIn("~/.local/bin/buzz-server setup", cli.render('install', data))
+        data["paths"] = (str(self.base / "operator state"), str(self.units))
+        text = cli.render('install', data)
+        self.assertIn(f"--state-dir '{self.base}/operator state' --unit-dir {self.units} setup", text)
 
     def offer(self, answer='yes\n', **kwargs):
         if os.getuid() == 0:
@@ -340,9 +360,9 @@ class ReleaseTests(unittest.TestCase):
         with (patch.object(release.sys, 'argv', [str((self.prefix / 'active/app.pyz').resolve())]),
               patch.object(release.sys, 'stdin', io.StringIO(answer)),
               patch.object(release.sys, 'stderr', io.StringIO())):
-            release.before_command(self.prefix, kwargs.get('operation', 'list'),
+            release.before_command(self.prefix, kwargs.get('operation', 'start'),
                                    kwargs.get('structured', False), kwargs.get('tty', True),
-                                   kwargs.get('state', self.state), self.units, ['list'], now=100000)
+                                   kwargs.get('state', self.state), self.units, ['start', 'scout'], now=100000)
 
     def good_download(self, args, target, limit):
         with release.locked(self.prefix, wait=0):
@@ -355,7 +375,7 @@ class ReleaseTests(unittest.TestCase):
             self.offer()
         self.assertEqual(fetched.call_count, 2)
         path = (self.prefix / 'active/app.pyz').resolve()
-        exe.assert_called_once_with('/usr/bin/python3', ['/usr/bin/python3', '-I', str(path), 'list'])
+        exe.assert_called_once_with('/usr/bin/python3', ['/usr/bin/python3', '-I', str(path), 'start', 'scout'])
         self.assertEqual(path.read_bytes(), self.b.read_bytes())
 
     def test_declines_outages_and_exclusions(self):
@@ -369,6 +389,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(fetched.call_count, 1)
                 exe.assert_not_called()
         for options in ({'structured': True}, {'tty': False}, {'operation': 'version'},
+                        {'operation': 'list'}, {'operation': 'status'}, {'operation': 'setup'}, {'operation': 'stop'},
                         {'operation': 'update'}, {'operation': '_worker'}, {'state': self.base / 'wrong'}):
             (self.prefix / 'update-cache.json').unlink(missing_ok=True)
             with patch.object(release, 'fetch') as fetched:
@@ -426,7 +447,7 @@ class ReleaseTests(unittest.TestCase):
         with (patch.object(release.sys, 'argv', [str((self.prefix / 'active/app.pyz').resolve())]),
               patch.object(release.sys, 'stdin', Consent()), patch.object(release.sys, 'stderr', io.StringIO()),
               patch.object(release, 'fetch', side_effect=self.good_download)):
-            release.before_command(self.prefix, 'list', False, True, self.state, self.units, ['list'])
+            release.before_command(self.prefix, 'start', False, True, self.state, self.units, ['start', 'scout'])
 
     def test_installed_corruption_rolls_back_before_commit(self):
         self.install()
@@ -446,7 +467,7 @@ class ReleaseTests(unittest.TestCase):
     def test_root_and_invalid_installed_artifact_never_offer(self):
         self.install()
         with patch.object(release.os, 'getuid', return_value=0), patch.object(release, 'fetch') as fetched:
-            release.before_command(self.prefix, 'list', False, True, self.state, self.units, ['list'])
+            release.before_command(self.prefix, 'start', False, True, self.state, self.units, ['start', 'scout'])
         fetched.assert_not_called()
         (self.prefix / 'active/app.pyz').write_bytes(b'corrupt')
         with patch.object(release, 'fetch') as fetched:
@@ -473,7 +494,7 @@ class ReleaseTests(unittest.TestCase):
               patch.object(release, 'fetch', side_effect=self.good_download),
               patch.object(release.os, 'execv', side_effect=OSError('synthetic')),
               patch.object(cli, 'execute') as execute):
-            result = cli.main(['--state-dir', str(self.state), '--unit-dir', str(self.units), 'list'])
+            result = cli.main(['--state-dir', str(self.state), '--unit-dir', str(self.units), 'start', 'scout'])
         self.assertEqual(result, 1)
         self.assertIn('local_failure', err.getvalue())
         execute.assert_not_called()

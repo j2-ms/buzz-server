@@ -3,6 +3,7 @@
 Nothing read from the target account is an authority to invoke sudo. Bindings
 live beside (and use the same private-file rules as) the operator's own state.
 """
+import base64
 from dataclasses import dataclass
 from hashlib import sha256
 import os
@@ -10,6 +11,8 @@ from pathlib import Path
 import pwd
 import re
 import stat
+import secrets
+import time
 from typing import NoReturn
 
 from .errors import Error
@@ -22,6 +25,10 @@ def refused() -> NoReturn:
 
 def account(name, *, diagnose=False):
     def reject(prerequisite) -> NoReturn:
+        if diagnose == "setup":
+            login = name if isinstance(name, str) and re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name) else "the agent"
+            raise Error("account_binding", f"{prerequisite} Ask the host administrator for an existing "
+                        f"unprivileged dedicated account for {login} with a private home.")
         if diagnose:
             raise Error("account_binding", prerequisite + " Ask the host administrator to check the dedicated account, then rerun doctor. No privileged action was authorized.")
         refused()
@@ -32,11 +39,15 @@ def account(name, *, diagnose=False):
         entry = pwd.getpwnam(name)
         reverse = pwd.getpwuid(entry.pw_uid)
     except KeyError:
+        if diagnose == "setup":
+            reject(f"I couldn't find a matching Linux login for {name}. Check the spelling.")
         reject("The dedicated account must exist and resolve by name and UID.")
     if (type(entry.pw_uid) is not int or entry.pw_uid <= 0 or entry.pw_uid == os.getuid()
             or type(entry.pw_gid) is not int or entry.pw_gid <= 0
             or entry.pw_name != name or reverse.pw_name != name
             or reverse.pw_dir != entry.pw_dir or reverse.pw_gid != entry.pw_gid):
+        if diagnose == "setup":
+            reject("The agent needs its own login, separate from you and the system administrator.")
         reject("The dedicated account needs a non-root UID distinct from the operator, a non-root GID, and matching name and UID records.")
     home = Path(entry.pw_dir)
     # A deliberately narrow layout makes unit escaping and authority auditable.
@@ -60,6 +71,8 @@ def account(name, *, diagnose=False):
         elif s.st_uid != 0 or stat.S_IMODE(s.st_mode) & 0o022:
             reject(f"{location} ({path}) must be root-owned and not writable by group or others.")
     if home_mode != 0o700:
+        if diagnose == "setup":
+            reject(f"Only {name} should have access to its home directory.")
         if diagnose:
             raise Error("account_binding", f"Dedicated account {name}: home {home} has mode {home_mode:04o}; required mode is 0700. Ask the administrator to run chmod 0700 -- {home} on that directory, then rerun buzz-server doctor --account {name}.")
         refused()
@@ -109,7 +122,9 @@ def trusted_layout(root):
 class Bindings:
     def __init__(self, store):
         self.store = store
-        self.root = private_dir(store.root / "accounts", create=store.create_dirs)
+        self.root = store.root / "accounts"
+        if store.create_dirs or os.path.lexists(self.root):
+            private_dir(self.root, create=store.create_dirs)
 
     def path(self, ident):
         return self.root / (agent_id(ident) + ".json")
@@ -121,9 +136,16 @@ class Bindings:
     def expected(self, ident, entry):
         return binding_for(self.store.root, ident, entry)
 
-    def reserve(self, ident, name, *, expected=None):
+    def reserve(self, ident, name, *, expected=None, setup_attempt=None):
         self.trusted_layout()
         path = self.path(ident)
+        if setup_attempt is None:
+            guard_creation(self.store, ident)
+        else:
+            note = setup_record(self.store, ident)
+            if (not note or note["phase"] != "creating" or note["attempt"] != setup_attempt
+                    or expected is None or note["binding"] != expected.document()):
+                refused()
         # Retained bindings deliberately reserve deleted IDs too.
         if path.exists() or path.is_symlink() or self.store.directory(ident).exists():
             raise Error("already_exists", "This ID has managed or retained data. Choose another ID.")
@@ -149,3 +171,203 @@ class Bindings:
     def revalidate(self, binding):
         if self.load(binding.id) != binding:
             refused()
+
+
+def setup_path(store, ident):
+    return store.root / "setup" / (agent_id(ident) + ".json")
+
+
+def file_label(filename):
+    """A short basename for humans. No directory, control characters or shell syntax."""
+    if isinstance(filename, str) and re.fullmatch(r"[\w][\w .-]{0,47}", filename):
+        return filename
+
+
+def setup_origin(origin):
+    if origin["file"]:
+        return f"file '{origin['name']}'" if origin["name"] else "a private file"
+    return "a private line"
+
+
+def setup_record(store, ident):
+    """The operator's approved choices, never an authority for a service action.
+
+    Keep the private instructions only through publication. A lost terminal
+    before the first target acknowledgement must reuse the same creation ID.
+    """
+    path = setup_path(store, ident)
+    if not os.path.lexists(path.parent):
+        return None
+    private_dir(path.parent, create=False)
+    if not os.path.lexists(path):
+        return None
+    record = read_json(path)
+    try:
+        keys = {"version", "binding", "phase", "identity", "revision", "tested"}
+        if (not isinstance(record, dict) or path.lstat().st_nlink != 1
+                or type(record["version"]) is not int or record["version"] != 1
+                or record["phase"] not in {"creating", "connect", "admit", "done"}
+                or type(record["revision"]) is not int or record["revision"] < 1
+                or type(record["tested"]) is not int or record["tested"] < 0
+                or record["binding"]["id"] != ident or not isinstance(record["binding"]["account"], str)):
+            refused()
+        if "attempt" in record:
+            keys.update(("attempt", "name", "owner", "relay"))
+            if not re.fullmatch("[0-9a-f]{32}", record["attempt"]):
+                refused()
+            setup_config(record)
+        if "origin" in record:
+            keys.add("origin")
+            origin = record["origin"]
+            if (not isinstance(origin, dict) or set(origin) != {"file", "name", "snapshot"}
+                    or type(origin["file"]) is not bool
+                    or origin["name"] is not None and (not origin["file"] or file_label(origin["name"]) is None)
+                    or (origin["snapshot"] is not None if record["phase"] == "creating"
+                        else not re.fullmatch("[0-9a-f]{32}", origin["snapshot"]))):
+                refused()
+        if record["phase"] == "admit":
+            keys.add("stamp")
+            if not re.fullmatch("[0-9a-f]{64}", record["stamp"]):
+                refused()
+        elif record["tested"] != 0:
+            refused()
+        if record["phase"] == "creating":
+            keys.add("instructions")
+            if "attempt" not in record or record["identity"] is not None or record["revision"] != 1:
+                refused()
+            instructions(record)
+        elif not re.fullmatch("[0-9a-f]{64}", record["identity"]):
+            refused()
+        if set(record) != keys:
+            refused()
+    except (KeyError, TypeError, ValueError, UnicodeError):
+        refused()
+    return record
+
+
+def setup_config(record):
+    from . import config
+    binding = record["binding"]
+    if (not isinstance(record["name"], str) or not record["name"].isprintable()
+            or not isinstance(record["relay"], str) or not record["relay"].isprintable()):
+        refused()
+    result = config.validate({
+        "profile": {"name": record["name"], "about": "", "avatar": ""},
+        "owner": record["owner"], "relay_url": record["relay"],
+        "prompt_file": str(Path(binding["data"]) / "state/agents" / binding["id"] / "user-prompt.txt"),
+        "provider": {"kind": "pi-managed"}, "harness": {"kind": "pi", "command": config.ADAPTERS["pi"]},
+    })
+    config.validate_relay_transport(result["relay_url"])
+    return result
+
+
+def instructions(record):
+    from . import config
+    raw = base64.b64decode(record["instructions"], validate=True)
+    value = raw.decode("utf-8")
+    if len(raw) > 65536 or not value.strip() or not config.text(value, 65536):
+        raise Error("invalid_config", "Use non-empty, private UTF-8 instructions up to 64 KiB.")
+    return value
+
+
+def approve_setup(bindings, binding, name, owner, relay, prompt, filename=None):
+    """Under the state lock, immediately after the operator reviewed the plan."""
+    from . import adoption
+    if (bindings.expected(binding.id, account(binding.account)) != binding
+            or os.path.lexists(bindings.path(binding.id))
+            or os.path.lexists(bindings.store.directory(binding.id))):
+        refused()
+    bindings.trusted_layout()
+    adoption.unshared(bindings, binding, None)
+    record = {"version": 1, "binding": binding.document(), "attempt": secrets.token_hex(16),
+              "phase": "creating", "name": name, "owner": owner, "relay": relay,
+              "origin": {"file": filename is not None, "name": file_label(filename), "snapshot": None},
+              "instructions": base64.b64encode(prompt.encode("utf-8")).decode("ascii"),
+              "identity": None, "revision": 1, "tested": 0}
+    setup_config(record)
+    instructions(record)
+    write_json(setup_path(bindings.store, binding.id), record, create_only=True)
+    return record
+
+
+def guard_creation(store, ident):
+    """An ordinary create must never claim a half-published guided identity."""
+    record = setup_record(store, ident)
+    if (record or os.path.lexists(store.root / "accounts" / (ident + ".setup-stage"))):
+        if record and record["phase"] in ("creating", "connect"):
+            raise Error("account_incomplete", f"Keep this identity. Continue with buzz-server setup {ident}.")
+        raise Error("already_exists", f"{ident} already has a dedicated setup. Check buzz-server fleet {ident}.")
+
+
+def publish_setup(bindings, binding, record):
+    """Reserve once and resume only this exact approved, fresh Pi creation."""
+    from . import account_lifecycle as lifecycle, adoption, pi, recovery_deployment
+    ident = binding.id
+    if (record["phase"] not in ("creating", "connect") or "attempt" not in record
+            or record["binding"] != binding.document()
+            or setup_record(bindings.store, ident) != record):
+        refused()
+    pi.preflight()
+    adoption.unshared(bindings, binding, record["identity"])
+    manifest = lifecycle.manifest_path(bindings, ident)
+    path = bindings.path(ident)
+    if record["phase"] == "connect" and (not os.path.lexists(path) or not os.path.lexists(manifest)):
+        refused()
+    if not os.path.lexists(path):
+        if os.path.lexists(manifest):
+            refused()
+        bindings.reserve(ident, binding.account, expected=binding, setup_attempt=record["attempt"])
+    bindings.revalidate(binding)
+    if not os.path.lexists(manifest):
+        write_json(manifest, {"version": 1, "id": ident, "harness": "pi", "identity": None, "revision": 1,
+                              "desired": "stopped", "phase": "creating", "creation_id": record["attempt"]},
+                   create_only=True)
+    doc = lifecycle.load(bindings, ident)
+    manager = lifecycle.Lifecycle(bindings.store, binding, doc=doc, interactive=True)
+    if (doc["phase"] != "creating" or doc.get("creation_id") != record["attempt"]
+            or doc.get("harness") != "pi" or doc["revision"] != 1 or doc["desired"] != "stopped"):
+        refused()
+    if record["phase"] == "creating":
+        recovery_deployment.create_pi(manager, doc, setup_config(record), instructions(record))
+        # Remove the private input before allowing any ordinary management.
+        # Until the ready write, the manifest still proves the creation attempt.
+        record.pop("instructions")
+        if "origin" in record:
+            record["origin"]["snapshot"] = manager.deployment.report(False)["prompt_revision"]
+        record.update(phase="connect", identity=doc["identity"])
+        write_json(setup_path(bindings.store, ident), record)
+    if record["identity"] != doc["identity"]:
+        refused()
+    recovery_deployment.finish_pi(manager, doc)
+
+
+def note_setup(store, doc, phase, *, token=None):
+    """Keep an admission receipt even for a previously configured Pi agent.
+
+    The stamp describes file metadata, never the credential or its digest.
+    Missing or damaged advisory state must never prevent a stop.
+    """
+    try:
+        record = setup_record(store, doc["id"])
+        if (record is None or record["identity"] != doc["identity"] or record["revision"] != doc["revision"]):
+            if phase != "admit":
+                return
+            binding = Bindings(store).load(doc["id"]).document()
+            keep = (record and "origin" in record and record["identity"] == doc["identity"]
+                    and record["binding"] == binding)
+            record = {"version": 1, "binding": binding, "identity": doc["identity"], "revision": doc["revision"],
+                      **({"origin": record["origin"]} if keep else {})}
+        if phase == "admit":
+            if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token):
+                refused()
+            record["stamp"] = token
+        else:
+            record.pop("stamp", None)
+        record.update(phase=phase, tested=int(time.time()) if phase == "admit" else 0)
+        write_json(setup_path(store, doc["id"]), record)
+        return record
+    except (OSError, ValueError, Error):
+        if phase == "admit":
+            raise Error("setup_progress", "The model answered and the connection was saved. "
+                        "I couldn't save the test result. Check private state and available space.") from None
+        return

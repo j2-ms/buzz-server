@@ -42,9 +42,10 @@ class UpdatePtyTests(unittest.TestCase):
                     "    target.write_bytes((root / fixture).read_bytes())\n")
         with (source / 'buzz_server/cli.py').open('a') as f:
             f.write('\n_original_execute = execute\ndef execute(args):\n'
-                    '    if args.operation == "list":\n'
+                    '    if args.operation == "start":\n'
                     f'        with open({str(base / "dispatch")!r}, "a") as f:\n'
                     "            f.write(json.dumps([__version__, sys.argv[1:]]) + '\\n')\n"
+                    '        return {"dispatched": args.id}\n'
                     "    return _original_execute(args)\n")
         self.a, self.b = base / 'a.pyz', base / 'b.pyz'
         release.build(source, self.a, '1.0.0')
@@ -55,7 +56,8 @@ class UpdatePtyTests(unittest.TestCase):
         (base / 'metadata').write_text(json.dumps(metadata))
         (base / 'download').write_bytes(self.b.read_bytes())
         self.state, self.units = base / 'state', base / 'units'
-        self.list_args = ['--state-dir', str(self.state), '--unit-dir', str(self.units), 'list']
+        self.location = ['--state-dir', str(self.state), '--unit-dir', str(self.units)]
+        self.start_args = [*self.location, 'start', 'scout']
 
     def install(self, name):
         prefix = self.base / name
@@ -103,7 +105,7 @@ class UpdatePtyTests(unittest.TestCase):
                 (base / 'download').write_bytes(b'bad' if scenario == 'failure' else self.b.read_bytes())
                 (base / 'dispatch').unlink(missing_ok=True)
                 (base / 'requests').unlink(missing_ok=True)
-                argv = ['--json', *self.list_args] if scenario == 'json' else self.list_args
+                argv = ['--json', *self.start_args] if scenario == 'json' else self.start_args
                 command = [launcher, *argv]
                 if scenario == 'noTTY':
                     p = subprocess.run(command, capture_output=True, timeout=8)
@@ -128,12 +130,12 @@ class UpdatePtyTests(unittest.TestCase):
                 warning = b'Update not applied; continuing with Buzz Server 1.0.0. Run buzz-server update to retry.'
                 self.assertEqual(output.count(warning), int(scenario == 'failure'))
                 if scenario == 'failure':
-                    self.assertLess(output.index(warning), output.index(b'No managed agents.'))
+                    self.assertLess(output.index(warning), output.index(b'"dispatched": "scout"'))
                     self.assertNotIn(b'Activating Buzz Server', output)
                 if scenario == 'accept':
                     phases = [b'[y/N]', b'Downloading and verifying', b'Activating Buzz Server 1.1.0',
                               b'Updated Buzz Server from 1.0.0 to 1.1.0. Workers were not restarted.',
-                              b'No managed agents.']
+                              b'"dispatched": "scout"']
                     offsets = [output.index(phase) for phase in phases]
                     self.assertEqual(offsets, sorted(offsets))
                 if scenario in ('json', 'noTTY'):
@@ -143,9 +145,18 @@ class UpdatePtyTests(unittest.TestCase):
 
     def test_installed_help_and_version_stay_offline(self):
         prefix, launcher = self.install('shortcuts')
-        for args in ([], ['-v'], ['--version']):
+        for args in (['-v'], ['--version']):
             with self.subTest(args=args):
                 self.assertEqual(self.terminal([launcher, *args]), (0, b'1.0.0\n'))
+        for args in ([], ['list'], ['fleet']):
+            with self.subTest(inspect=args):
+                code, output = self.terminal([launcher, *self.location, *args])
+                self.assertEqual(code, 0, output)
+                self.assertNotIn(b'[y/N]', output)
+                self.assertNotIn(b'first agent', output)
+                self.assertFalse(self.state.exists())
+        result = subprocess.run([launcher], capture_output=True, timeout=8)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'1.0.0\n', b''))
         for args in ([], ['update'], ['inference', 'configure']):
             with self.subTest(args=args):
                 code, output = self.terminal([launcher, *args, '--help'])
@@ -168,11 +179,13 @@ class UpdatePtyTests(unittest.TestCase):
 
     def test_explicit_update_bypasses_offer_throttle_with_progress(self):
         prefix, launcher = self.install('explicit')
-        code, output = self.terminal([launcher, *self.list_args], observe=self.decline)
+        code, output = self.terminal([launcher, *self.start_args], observe=self.decline)
         self.assertEqual(code, 0, output)
         self.assertIn(b'Buzz Server 1.1.0 is available', output)
         self.assertTrue(release.cache(prefix)['checked'])
-        self.assertEqual(self.terminal([launcher, *self.list_args]), (0, b'No managed agents.\n'))
+        code, output = self.terminal([launcher, *self.start_args])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output), {"dispatched": "scout"})
         requests = self.base / 'requests'
         self.assertEqual(requests.read_text().splitlines(), [release.API_URL])
 

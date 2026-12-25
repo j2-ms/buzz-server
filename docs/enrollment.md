@@ -39,7 +39,7 @@ outlast the cutoff. Leave the agent unattested if this is unacceptable.
 
 Other agents can also trust a signed profile as evidence of a same-owner
 sender, including in DMs. The configured inbound [sender policy](quickstart.md#sender-policy)
-stays unchanged. Starting with v0.9.0, the [thread reply tool](harnesses.md)
+stays unchanged. The [thread reply tool](harnesses.md)
 also accepts a peer whose signed profile carries a full grant from the
 configured owner, even under the default owner-only policy. Under [NIP-IA](https://github.com/block/buzz/blob/desktop-v0.5.30/docs/nips/NIP-IA.md),
 the owner may request archival using the latest attested profile even
@@ -56,14 +56,13 @@ If you used Remote agents, [retire its access before updating](desktop.md).
 A newly created agent is already stopped. For an existing agent, replace
 `assistant` with its ID and work from your operator login.
 
-1. [Update the CLI](releases.md#update-the-cli) if needed. Full ownership
-   requires Buzz Server v0.9.0 or later.
+1. Use the [current CLI](releases.md#update-the-cli) for full ownership.
 2. Run `buzz-server stop assistant` and check `buzz-server status assistant`.
    Confirm the expected agent is stopped before continuing.
 3. **Dedicated agents only.** Updating the CLI leaves the worker in place.
    [Upgrade the stopped worker](service-accounts.md#upgrade-one-worker)
-   before choosing full ownership. Workers before v0.8.2 can fail to start
-   with an expired grant.
+   before choosing full ownership. An older worker may fail to start
+   when a grant expires.
 
 Check both public keys before signing. Compare the owner with your Buzz
 profile and the agent with the key you recorded independently at creation.
@@ -117,8 +116,8 @@ request to the owner's device.
 
 An optional offline signer is in this repository for trusted Linux owner
 devices with Python 3.12+ and OpenSSL. Use a trusted checkout or extracted
-source archive on the owner's device, outside the agent host. For an
-`nsec1…` key and permanent grants use v0.8.2 or later. Updating the
+source archive on the owner's device, outside the agent host. Use the
+current signer for `nsec1…` keys and permanent grants. Updating the
 server CLI does not replace the signing script on your device. You can
 reuse an unexpired request if both public keys and the scope still match.
 

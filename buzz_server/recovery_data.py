@@ -17,16 +17,19 @@ FAILURES = {
 }
 
 
+def target_source():
+    """Self-contained binding, identity and private-file checks for target UID helpers."""
+    # Use this CLI's verifier. A fresh destination has no worker installed.
+    identity_source = worker_payload.source("identity").replace("from .errors import Error", worker_payload.source("errors"))
+    return worker_payload.source("recovery_target").replace(
+        "from .identity import public, decode_key, verify_full_grant", identity_source)
+
+
 def _request(commands, request):
     payload = json.dumps([commands.binding.document(), request], ensure_ascii=False).encode()
     if len(payload) > 512 * 1024:
         raise Error("recovery_data", "The private recovery request exceeds 512 KiB.")
-
-    # Use this CLI's verifier. A fresh destination has no worker installed.
-    identity_source = worker_payload.source("identity").replace("from .errors import Error", worker_payload.source("errors"))
-    program = worker_payload.source("recovery_target").replace(
-        "from .identity import public, decode_key, verify_full_grant", identity_source)
-    return commands.target(program + "\nmain()\n", input=payload)
+    return commands.target(target_source() + "\nmain()\n", input=payload)
 
 
 def adoption(commands, operation, plan, *, attempt=None, desired=None):

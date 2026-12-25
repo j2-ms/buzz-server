@@ -185,6 +185,20 @@ class Systemd:
             raise
 
 
+def service_warnings(doc, state):
+    """Human guidance from the same inspection used to report the unit state."""
+    if "hold" in doc:
+        return {}
+    if doc["desired"] == "stopped":
+        if (state.get("ActiveState") not in {"inactive", "failed"} or state.get("MainPID") != "0"
+                or state.get("UnitFileState") not in {"disabled", "static"}
+                or "ControlGroup" not in state or not cgroup_empty(state["ControlGroup"])):
+            return {"stop_unverified": True}
+    elif state.get("UnitFileState") != "enabled":
+        return {"autostart_unverified": True}
+    return {}
+
+
 def cgroup_empty(group):
     if not group:
         return True

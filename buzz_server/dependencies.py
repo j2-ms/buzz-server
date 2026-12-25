@@ -386,7 +386,7 @@ def clear_abandoned_stages(tools):
         os.close(fd)
 
 
-def install(store, *, opted, skip, structured):
+def install(store, *, opted, skip, structured, verbose=False):
     installed = []
     failure = None
     # Called only after release.install has released its prefix lock. Never take
@@ -395,13 +395,16 @@ def install(store, *, opted, skip, structured):
         current = paths(store.root)
     approved = NAMES if opted else tuple(n for n in NAMES if current[n] is None)
     if approved and not skip and not opted and not structured and interactive():
-        print('Runtime tools (presence does not prove readiness):', file=sys.stderr)
-        for name in NAMES:
-            package = next(p for p in PACKAGES if any(n == name for n, _ in p['members'].values()))
-            print(f"  {name}: {current[name] or 'missing'}; {ROLES[name]}", file=sys.stderr)
-            if not current[name]:
-                print(f"    planned: {package['url']} ({package['version']}) -> {store.root / 'tools/bin' / name}", file=sys.stderr)
-        print('Private downloads only; no sudo, desktop installation, services or agent changes. Managed downloads require Ubuntu 24.04 or 26.04 amd64.', file=sys.stderr)
+        print("Missing worker tools: " + ", ".join(approved) + ".", file=sys.stderr)
+        print("I'll download verified versions from GitHub for this login.\n"
+              "Agents can reuse them. No sudo or service changes.", file=sys.stderr)
+        if verbose:
+            for name in NAMES:
+                package = next(p for p in PACKAGES if any(n == name for n, _ in p['members'].values()))
+                print(f"  {name} · {current[name] or 'missing'} · {ROLES[name]}", file=sys.stderr)
+                if not current[name]:
+                    print(f"    {package['url']} ({package['version']}) -> {store.root / 'tools/bin' / name}", file=sys.stderr)
+            print("Managed downloads require Ubuntu 24.04 or 26.04 amd64.", file=sys.stderr)
         try:
             opted = input('Install missing tools? [Y/n] ').strip().lower() in ('', 'y', 'yes')
         except EOFError:

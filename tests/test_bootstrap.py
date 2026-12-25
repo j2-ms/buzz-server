@@ -147,7 +147,7 @@ class BootstrapTests(unittest.TestCase):
     def test_failed_retry_preserves_existing_installation(self):
         fake = self.fake_transport()
         prefix = self.base / 'prefix'
-        args = ['--prefix', str(prefix), '--state-dir', str(self.base / 'state'),
+        args = ['--skip-dependencies', '--prefix', str(prefix), '--state-dir', str(self.base / 'state'),
                 '--unit-dir', str(self.base / 'units')]
         with patch.object(bootstrap, 'fetch', side_effect=fake):
             self.assertEqual(bootstrap.main(args), 0)
@@ -185,9 +185,10 @@ class BootstrapTests(unittest.TestCase):
                       patch.object(bootstrap.sys.stdin, 'isatty', return_value=tty),
                       patch.object(bootstrap.sys.stdout, 'isatty', return_value=tty),
                       patch.object(bootstrap.sys.stderr, 'isatty', return_value=tty)):
-                    self.assertEqual(bootstrap.main([flag, *(['--json'] if structured else [])]), 0)
+                    self.assertEqual(bootstrap.main(['--verbose', flag, *(['--json'] if structured else [])]), 0)
                 command = run.call_args.args[0]
                 self.assertIn(flag, command)
+                self.assertEqual('--verbose' in command, not structured)
                 self.assertEqual(command[:2], ['/usr/bin/python3', '-I'])
                 self.assertEqual(run.call_args.kwargs['stdin'], None if tty and not structured else subprocess.DEVNULL)
                 self.assertNotIn('HTTPS_PROXY', run.call_args.kwargs['env'])
@@ -208,7 +209,28 @@ class BootstrapTests(unittest.TestCase):
                 self.assertTrue(interactive)
                 self.assertTrue(os.isatty(stream.fileno()))
 
-    def test_bootstrap_pipe_preserves_real_terminal_consent(self):
+    def readme_install(self):
+        command = (SOURCE / 'README.md').read_text().split('```bash\n', 1)[1].split('\n```', 1)[0]
+        # Only execute this exact command in the fixtures. Never run arbitrary Markdown.
+        expected = ("(buzz=$(curl -qfsSLm90 --proto '=https' "
+                    "https://github.com/j2-ms/buzz-server/releases/latest/download/install-buzz-server.py)"
+                    ' && /usr/bin/python3 -Ic "$buzz")')
+        self.assertEqual(command, expected)
+        return command
+
+    def test_readme_install_rejects_failed_and_partial_downloads(self):
+        command = self.readme_install()
+        for code in (18, 22, 28):
+            with self.subTest(code=code):
+                # Even a partial download that is valid Python must never run.
+                script = "curl() { echo 'open(\"ran\", \"w\").close()'; return %d; }\n" % code
+                result = subprocess.run(['/bin/bash', '-c', script + command], cwd=self.base,
+                                        env={'PATH': '/usr/bin:/bin'}, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, code)
+                self.assertFalse((self.base / 'ran').exists())
+
+    def test_readme_and_bootstrap_pipe_preserve_real_terminal_consent(self):
+        readme = 'installer=$1\ncurl() { /bin/cat "$installer"; }\n' + self.readme_install()
         source = self.base / 'source'
         shutil.copytree(SOURCE / 'buzz_server', source / 'buzz_server')
         shutil.copy2(SOURCE / 'entry.py', source / 'entry.py')
@@ -244,7 +266,8 @@ def acquire(package, directory, *, show_progress=False):
                           + f'    path = {str(metadata)!r} if url == API_URL else {str(self.artifact)!r}\n'
                           + '    __import__("time").sleep(0.2)\n'
                           + '    target.write_bytes(Path(path).read_bytes())\n\n' + separator + tail)
-        for case, repair, deps, code in (('accept', b'yes\n', b'\n', 0),
+        for case, repair, deps, code in (('readme', b'yes\n', b'\n', 0),
+                                        ('accept', b'yes\n', b'\n', 0),
                                         ('skip-tools', b'yes\n', b'no\n', 0),
                                         ('decline-repair', b'\n', None, 1),
                                         ('symlink', None, None, 1)):
@@ -265,8 +288,8 @@ def acquire(package, directory, *, show_progress=False):
                 child, master = pty.fork()
                 if child == 0:
                     os.chdir(home)
-                    os.execve('/bin/bash', ['bash', '-o', 'pipefail', '-c',
-                                             '/bin/cat "$1" | /usr/bin/python3 -I -', 'bash', str(script)],
+                    install = readme if case == 'readme' else '/bin/cat "$1" | /usr/bin/python3 -I -'
+                    os.execve('/bin/bash', ['bash', '-o', 'pipefail', '-c', install, 'bash', str(script)],
                               {'HOME': str(home), 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
                 reaped = False
                 output = b''
@@ -316,7 +339,7 @@ def acquire(package, directory, *, show_progress=False):
                 self.assertEqual(neighbor.stat().st_mode & 0o777, 0o644)
                 tools = home / '.local/share/buzz-server/tools/bin'
                 self.assertEqual({p.name for p in tools.glob('*')},
-                                 {'buzz', 'buzz-acp', 'goose'} if case == 'accept' else set())
+                                 {'buzz', 'buzz-acp', 'goose'} if case in ('readme', 'accept') else set())
 
         for flags in ([], ['--json']):
             home = self.base / ('json' if flags else 'no-tty')

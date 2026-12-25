@@ -8,12 +8,17 @@ Approval for one action does not authorize the others.
 Never use a GitHub draft or prerelease as a test channel for the updater.
 Keep the retired v0.10.0 Desktop candidate unpublished and preserve historical assets.
 
+For the guided Pi setup milestone, [watch a newcomer try the candidate](first-run-trial.md).
+Keep the observations separate from installed CLI tests and loopback
+checks. Repeat the trial after fixing avoidable detours.
+
 ## Build and compare offline
 
 1. Choose a numeric `X.Y.Z`. Update `__version__` in
    [the package](../buzz_server/__init__.py) and [the standalone bootstrap](../scripts/bootstrap.py).
-   Document the upgrade order, backup compatibility, retained state and rollback limits
-   in the [operator guide](releases.md#before-upgrading).
+   Put version-specific changes in the release notes. Keep the
+   [operator guide](releases.md#before-upgrading) useful across releases,
+   including backup compatibility, retained state and rollback limits.
 2. [Run the bounded suite](../CONTRIBUTING.md#develop-and-verify). Use an
    unprivileged Linux shell in the same isolated environment.
 3. Set `version` to the intended release number below. The script checks all

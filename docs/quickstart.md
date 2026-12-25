@@ -1,20 +1,21 @@
-# Set up an agent
+# Set up an agent with individual commands
 
-Create an agent called `assistant` and check its first reply in a test
-channel. Already created the agent? Continue
-with [Pi](#configure-pi), [Goose](#configure-goose) or [Iron](iron.md).
+**Here for your first reply?** Use [the guided setup](setup.md) for a
+dedicated Pi agent with an OpenAI-compatible API key. It walks you
+through the account, the model and your first message in Buzz.
 
-| Where | What to do |
-| --- | --- |
-| Linux host | [Install Buzz Server](releases.md#first-install) and run `buzz-server` as your unprivileged operator. If your shell can't find it, [check the launcher](releases.md#find-the-launcher). |
-| Your Buzz device | Use your existing Buzz identity for `buzz` commands or the Desktop steps. Keep your private key (`nsec`) here. |
-| Relay | Choose a community and a test channel where you can add an agent. Check admission with the relay administrator. |
+Use this page for Goose, same-account setups, native sign-in, JSON
+configuration or any step you want to run separately. If your site
+requires [Iron Proxy](iron.md), follow that guide for model access.
 
 [Choose an account](#choose-an-account) → [Create and configure](#create-and-configure) →
-[Admit the key](#admit-the-key-and-start) → [Check the reply](#first-reply)
+[Admit the key and start](#admit-the-key-and-start) → [Check a reply](#first-reply)
 
 Already running? [Diagnose a missing reply](#if-no-reply-appears),
 [renew access](#renew-provider-access) or [manage the service](#operate-and-recover).
+
+The individual commands below use `assistant` and `buzz-assistant` as
+examples. Substitute your actual ID and Linux account.
 
 ## Choose an account
 
@@ -55,10 +56,11 @@ buzz-server create assistant
 
 **Dedicated account with Pi**
 
-Have the host administrator [install Pi, pi-acp and Node.js](pi.md#host-prerequisites)
-first. Run `buzz-server doctor --account buzz-assistant --harness pi` to
-check the account, system manager and host tools. Pi can run shell commands
-and change files with the account's permissions without asking.
+Run `buzz-server doctor --account buzz-assistant --harness pi` to check
+the account, system manager and host tools. [Prepare any missing tools
+and check the agent's permissions](pi.md#prepare-once-and-check-each-account)
+with your administrator. Pi can run commands and change files as the agent
+without asking.
 
 ```sh
 buzz-server create assistant --account buzz-assistant
@@ -76,7 +78,8 @@ buzz-server create assistant --account buzz-assistant --harness goose
 ```
 
 **What to expect.** The guided prompts ask for the name, optional profile
-details, operator public key, relay and a single-line system prompt.
+details, operator public key, relay and private instructions. Type a line at the
+hidden prompt or press Enter to choose a private file.
 Guided creation selects tool and state paths for the chosen route.
 Empty optional answers use the shown defaults.
 Ctrl+C, Ctrl+D or declining confirmation discards the choices.
@@ -102,8 +105,9 @@ If you require [Iron Proxy](iron.md), skip native setup and follow the
 proxy guide while the agent is stopped. Keep provider credentials on the
 proxy host.
 
-For direct provider access, run the command below in a private operator
-terminal while the Pi agent is stopped.
+For an OpenAI-compatible endpoint, [use the guided connection](#custom-openai-compatible-endpoint).
+For Pi's native sign-in, run the command below in a private operator
+terminal while the agent is stopped.
 
 ```sh
 buzz-server inference configure assistant
@@ -134,13 +138,11 @@ Once ready, [admit the key and start](#admit-the-key-and-start).
 
 ### Custom OpenAI-compatible endpoint
 
-For Pi, use the [custom provider settings](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md)
-in the agent's private Pi home. To locate the data directory, run
-`buzz-server account-plan --account buzz-assistant --id assistant`.
-The dedicated account's settings go under
-`DATA/state/agents/assistant/home/.pi/agent`. Manage them while stopped
-through that account's private administration channel. Follow the
-[Iron guide](iron.md) if the endpoint requires proxy protection.
+For Pi, run `buzz-server setup assistant` to connect and continue through
+admission, or `buzz-server inference connect assistant` for just the
+[private connection and test](pi-provider.md). The agent must be stopped.
+The CLI keeps existing custom settings intact and won't silently switch
+providers. For a required proxy, use [Iron](iron.md).
 
 For Goose, choose **Manual Configuration** → **Search all providers...**.
 Search for `OpenAI` and select **OpenAI** (described as “OpenAI models, including
@@ -219,6 +221,10 @@ in the mention picker.
 
 ## First reply
 
+For a running dedicated agent, start with `buzz-server check assistant`.
+The [guided check](first-reply.md) walks you through a new message and
+checks the reply. The steps below also work for a same-account agent.
+
 For the CLI examples, [set `AGENT_PUBKEY`](#admit-the-key-and-start) on
 your Buzz device. Run `buzz channels list` against the same community
 and copy the `channel_id` UUID for your test channel. Replace the
@@ -276,6 +282,9 @@ slow model. Once you have a reply, [check the fleet](fleet.md) or
 [set a reminder to renew access](renew.md).
 
 ### If no reply appears
+
+For a running dedicated agent, return to `buzz-server check assistant`.
+The same code works for 15 minutes. Check before sending a second message.
 
 Wait and check the original thread as described above before sending another
 mention.
@@ -368,6 +377,11 @@ settings are unconfirmed, `session_policy`, `memory_enabled` and `sender_policy`
 all report `null`. Retry the original `configure` command before starting.
 Sender access and the agent key are independent of these choices.
 
+Before rolling back to a worker that only supports the defaults, explicitly
+restore `"session_policy": "channel"` and `"memory_enabled": true` with
+`configure ID --config`. If that could mix unrelated threads or expose
+unwanted context, keep the agent stopped.
+
 ### Sender policy
 
 Guided creation uses and displays `owner-only`. Scripted creation can add this
@@ -459,7 +473,14 @@ stop failed, assume the agent could still be running.
 For an [Iron-protected agent](iron.md#verify-an-existing-route), renew access at the proxy and
 verify a new brokered request. Native login is blocked.
 
-For several direct sign-ins, use the [private renewal queue](renew.md).
+For the OpenAI-compatible connection made with `setup`, wait for the
+agent to finish its work. Stop it with `buzz-server stop assistant`, then
+run [`buzz-server inference connect assistant`](pi-provider.md). Type
+`back` at the test prompt to replace the saved connection. After the
+model answers, restart only if it was running before. Check a fresh
+reply with `buzz-server check assistant`.
+
+For several native sign-ins, use the [private renewal queue](renew.md).
 For a single direct sign-in, check that the agent has finished its work.
 Note whether it was running, then stop it from your operator login.
 
@@ -531,8 +552,8 @@ Other management commands and updates may wait while the wizard runs
 and cleans up. **Do not forcibly kill the managing CLI.** Use Goose's normal
 cancellation controls and wait for the CLI to return. After a forced kill
 or host failure, resolve any remaining wizard process before managing the
-agent again. Existing v0.2
-dedicated units keep their original retry policy and report local
-readiness as unobserved. See [Goose setup checks](testing.md#goose-focused-offline-checks)
+agent again. Older dedicated units without a readiness signal keep their
+original retry policy and report local readiness as unobserved.
+See [Goose setup checks](testing.md#goose-focused-offline-checks)
 and [first-reply test coverage](testing.md#what-the-tests-prove) for the
 limits of offline verification.

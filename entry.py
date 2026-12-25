@@ -5,6 +5,12 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+if sys.argv[1:] in (["-v"], ["--version"], ["version"]) or (
+        len(sys.argv) == 1 and not all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr))):
+    from buzz_server import __version__
+    print(__version__)
+    sys.exit(0)
+
 if len(sys.argv) == 3 and sys.argv[1] == "_release_probe":
     from buzz_server.release import location, probe
     if os.getuid() != 0 and location() == Path(sys.argv[2]):

@@ -59,6 +59,16 @@ jobs:
           tools=$(mktemp -d "$RUNNER_TEMP/buzz-tools.XXXXXXXX")
           timeout 120s /usr/bin/python3 -B -c 'from buzz_server.dependencies import acquire, PACKAGES, Path, sys; acquire(PACKAGES[0], Path(sys.argv[1]))' "$tools"
           echo "BUZZ_FIXTURE_TOOLS=$tools" >> "$GITHUB_ENV"
+      - name: Check guided Pi tool pins, model setup and a signed loopback reply
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d "$RUNNER_TEMP/buzz-guide.XXXXXXXX")
+          timeout 270s /usr/bin/python3 -IB scripts/acceptance_pi_tools.py --disposable --stage "$stage" --install
+          sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+            -p PrivateNetwork=yes -p MemoryMax=2G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=120 \
+            /usr/bin/python3 -IB "$PWD/scripts/acceptance_pi_tools.py" --disposable --stage "$stage" --tools "$BUZZ_FIXTURE_TOOLS"
       - name: Check channel sessions and core memory through the pinned bridge
         if: github.event_name == 'pull_request'
         timeout-minutes: 3

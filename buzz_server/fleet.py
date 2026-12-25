@@ -8,9 +8,10 @@ import shutil
 import sys
 import textwrap
 import time
+from types import SimpleNamespace
 
 from . import __version__, account_lifecycle, config, hold, iron, observations
-from .accounts import Bindings
+from .accounts import Bindings, setup_record
 from .errors import Error
 from .storage import Store, agent_id, atomic, private_dir, read_private
 from .supervisor import Systemd, cgroup_empty
@@ -25,12 +26,14 @@ WARNINGS = {
     "user_inventory": "Some same-account entries could not be listed.",
     "system_inventory": "Some dedicated entries could not be listed.",
     "deadlines": "Some login reminders could not be read. Check the private deadlines file.",
+    "setup": "Some setup records could not be read. Check the operator's private state.",
 }
 REASONS = {
     "unreadable": "State or service unreadable",
     "account_binding": "Account or binding changed",
     "unit_conflict": "Unit could not be verified",
     "account_incomplete": "Interrupted create or delete",
+    "setup_incomplete": "Approved setup paused",
     "recovery": "Recovery in progress",
     "adoption": "Adoption in progress",
     "deployment_incomplete": "Interrupted worker or prompt change",
@@ -162,6 +165,16 @@ def remind(args):
 def inventory(store, scope, warnings):
     # Discover orphan records as well as bindings. Never echo arbitrary file names.
     found = set()
+    if scope == "system":
+        try:
+            folder = private_dir(store.root / "setup", create=False)
+            for path in folder.iterdir():
+                if path.suffix == ".json":
+                    found.add(agent_id(path.stem))
+        except FileNotFoundError:
+            pass
+        except UNREADABLE:
+            warnings.add("setup")
     try:
         root = private_dir(store.root / ("accounts" if scope == "system" else "agents"), create=False)
     except FileNotFoundError:
@@ -188,9 +201,39 @@ def inventory(store, scope, warnings):
     return found
 
 
+def pi_impact(state_dir, *, node):
+    """Which of this operator's workers might use shared tools on the next start?"""
+    pi, others, warnings = [], [], set()
+    try:
+        store = Store(state_dir, create=False)
+        bindings = Bindings(store)
+        with store.lock():
+            for ident in sorted(inventory(store, "system", warnings)):
+                try:
+                    doc = account_lifecycle.load(bindings, ident)
+                    if doc["phase"] == "deleted" or "retired" in doc:
+                        continue
+                    if doc.get("harness") == "pi":
+                        pi.append(ident)
+                    elif node and doc.get("harness") in {"codex", "claude-code"}:
+                        others.append(ident)
+                except UNREADABLE:
+                    warnings.add("worker")
+    except FileNotFoundError:
+        return {"pi_workers": [], "possible_node_workers": [], "complete": False, "state_missing": True}
+    except UNREADABLE:
+        warnings.add("inventory")
+    return {"pi_workers": pi, "possible_node_workers": others, "complete": not warnings}
+
+
 def dedicated(row, store, observe):
     ident = row["id"]
     bindings = Bindings(store)
+    if not os.path.lexists(account_lifecycle.manifest_path(bindings, ident)):
+        note = setup_record(store, ident)
+        if note and note["phase"] == "creating":
+            row["reasons"].append("setup_incomplete")
+            raise Error("account_incomplete", "Setup paused before the first service write.")
     doc = account_lifecycle.load(bindings, ident)
     if doc["phase"] == "deleted":
         return None
@@ -207,6 +250,8 @@ def dedicated(row, store, observe):
     if not observe:
         return None
     if doc["phase"] != "ready":
+        if doc["phase"] == "creating" and setup_record(store, ident):
+            row["reasons"].append("setup_incomplete")
         raise Error("account_incomplete", "Incomplete lifecycle")
     lifecycle = account_lifecycle.Lifecycle(store, bound, doc=doc)
     lifecycle.deployment.guard(None)
@@ -378,6 +423,115 @@ def execute(args):
             "agents": rows}
 
 
+def home(args):
+    """A view of this operator's work, never a signal to start a service."""
+    from . import first_reply
+    inventory = execute(SimpleNamespace(state_dir=args.state_dir, unit_dir=args.unit_dir, through=None,
+                                        deadlines=None, id=None, attention=False))
+    pending = inventory["setups"] = {}
+    checks = inventory["checks"] = []
+    rows = {row["id"]: row for row in inventory["agents"] if row["scope"] == "system"}
+    if "state_missing" in inventory["warnings"]:
+        return inventory
+
+    def damaged():
+        inventory["complete"] = False
+        if "setup" not in inventory["warnings"]:
+            inventory["warnings"].append("setup")
+
+    try:
+        store = Store(args.state_dir, create=False)
+        for ident, row in rows.items():
+            if row["runtime_started"] and not row["error"] and first_reply.pending(store, ident):
+                checks.append(ident)
+        folder = store.root / "setup"
+        if not os.path.lexists(folder):
+            return inventory
+        for entry in sorted(private_dir(folder, create=False).iterdir()):
+            if entry.suffix != ".json":
+                continue
+            try:
+                ident = agent_id(entry.stem)
+                note = setup_record(store, ident)
+                if not note or note["phase"] == "done":
+                    continue
+                row = rows.get(ident)
+                if note["phase"] == "creating" or (row and row["error"] == "account_incomplete"
+                                                   and note["phase"] == "connect" and "attempt" in note):
+                    pending[ident] = "Finish creating"
+                elif row and not row["error"] and row["priority"] == "stopped" and not row["hold"]:
+                    doc = account_lifecycle.load(Bindings(store), ident)
+                    if (note["identity"] == doc["identity"] and note["revision"] == doc["revision"]
+                            and note["binding"] == Bindings(store).load(ident).document()):
+                        pending[ident] = "Connect a model for" if note["phase"] == "connect" else "Finish setup for"
+            except UNREADABLE:
+                damaged()
+    except UNREADABLE:
+        damaged()
+    return inventory
+
+
+def welcome(data, *, verbose=False):
+    """Keep the useful part of a large fleet within the first screen."""
+    from .terminal import wrap
+    if verbose:
+        summary = render(data, verbose=True)
+    else:
+        rows = data["agents"]
+        counts = data["summary"]
+        lines = [f"Buzz Server {data['cli_version']}"]
+        if not data["complete"] and (data["warnings"] or any(
+                row["error"] and "setup_incomplete" not in row["reasons"] for row in rows)):
+            lines.append("Coverage incomplete. Check this login before creating another identity.")
+            lines.extend(WARNINGS[w] for w in data["warnings"])
+        if not rows and data["complete"] and not data["setups"]:
+            lines.extend(("", "Ready for your first agent? I'll guide you to a reply in Buzz.",
+                          "  buzz-server setup"))
+        elif rows:
+            attention = [r for r in rows if r["priority"] not in ("running", "stopped")
+                         and not (r["error"] == "account_incomplete" and r["id"] in data["setups"])]
+            if attention or counts["running"] or counts["stopped"]:
+                lines.append(f"{counts['running']} running   {counts['stopped']} stopped by request"
+                             + (f"   {len(attention)} to check" if attention else ""))
+            for row in attention[:3]:
+                lines.extend(("", f"{row['id']} · {REASONS[row['reasons'][0]]}", next_step(row)))
+            if len(attention) > 3:
+                lines.append("See all alerts with buzz-server fleet --attention")
+            if not attention:
+                for row in rows[:5]:
+                    if row["error"]:
+                        continue
+                    state = ("retired" if row.get("retired") else "on hold" if row["hold"]
+                             else "stopped" if row["desired"] == "stopped" else "running")
+                    reply = row["diagnostics"]["reply"]
+                    if state == "running" and not reply["stale"]:
+                        if reply["outcome"] == "signed_reply":
+                            state += " · signed reply verified"
+                        elif reply["outcome"] == "operator_confirmed":
+                            state += " · you confirmed a reply"
+                    lines.append(f"  {row['id']} · {state}")
+                if len(rows) > 5:
+                    lines.append("  See the full list with buzz-server fleet")
+                if not data["setups"] and not data["checks"]:
+                    lines.extend(("", "Check one agent and its instructions",
+                                  f"  buzz-server status {rows[0]['id']}"))
+                    if rows[0]["scope"] == "system" and rows[0]["runtime_started"]:
+                        lines.extend(("Verify a new reply in Buzz", f"  buzz-server check {rows[0]['id']}"))
+                    if len(rows) == 1 and rows[0]["runtime_started"]:
+                        lines.extend(("Take this agent offline", f"  buzz-server stop {rows[0]['id']}"))
+        summary = wrap("\n".join(lines))
+    for ident, step in data["setups"].items():
+        summary += f"\n\n{step} {ident}\n  buzz-server setup {ident}"
+    for ident in data["checks"]:
+        summary += f"\n\nContinue the reply check for {ident}\n  buzz-server check {ident}"
+    if data["complete"] and data["agents"]:
+        summary += "\n\nAdd another agent\n  buzz-server setup"
+    if not data["complete"] and not data["setups"]:
+        summary += ("\nIf this is a new installation, run buzz-server setup"
+                    if data["warnings"] == ["state_missing"] else "\n  buzz-server fleet")
+    return summary
+
+
 def stamp(epoch):
     return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -410,6 +564,8 @@ def next_step(row):
         return f"Read the private receipt with buzz-server adopt status {ident}"
     if "recovery" in reasons:
         return f"Read the private receipt with buzz-server recover status {ident}"
+    if "setup_incomplete" in reasons:
+        return f"Continue with buzz-server setup {ident}"
     if row["error"] == "account_incomplete":
         return "Check the original create or delete command before retrying."
     if row["error"] == "deployment_incomplete":
@@ -425,6 +581,9 @@ def next_step(row):
     if "authorization_failed" in reasons or "login_due" in reasons or "login_past" in reasons:
         if row["iron"]:
             return "Check provider access on the Iron proxy host. Keep direct egress blocked."
+        if row["harness"] == "pi":
+            return (f"After buzz-server stop {ident}, use buzz-server inference connect {ident} "
+                    f"for a custom endpoint or buzz-server inference configure {ident} for native sign-in.")
         return f"To renew, stop first. Run buzz-server inference configure {ident}"
     if "shared_uid" in reasons:
         return "Check the Linux account assignment with the host administrator."
@@ -463,7 +622,7 @@ def detail(row, data):
     return lines
 
 
-def render(data):
+def render(data, *, verbose=False):
     terminal = sys.stdout.isatty()
     color = terminal and "NO_COLOR" not in os.environ and os.environ.get("TERM", "dumb") != "dumb"
     width = min(92, max(36, shutil.get_terminal_size().columns)) if terminal else 80
@@ -482,7 +641,8 @@ def render(data):
         lines.append(paint("Coverage incomplete.", tones["check"]) + " Check unreadable entries before relying on this scan.")
     lines.extend(WARNINGS[warning] for warning in data["warnings"])
     if not data["agents"] and data["complete"]:
-        lines.append("No current alerts or login reminders in this window." if total else "Start with buzz-server doctor")
+        lines.append("No current alerts or login reminders in this window." if total else
+                     "Create your first agent with buzz-server setup")
     previous = None
     for row in data["agents"]:
         group = row["priority"]
@@ -498,7 +658,7 @@ def render(data):
             notes.append("On hold. Managed restarts blocked. External access remains.")
             if data["detail"] and not {"recovery", "adoption"}.intersection(row["reasons"]):
                 notes.append(f"Restore stopped with buzz-server release {row['id']}")
-        if data["detail"]:
+        if data["detail"] or verbose:
             notes.extend(detail(row, data))
         else:
             if row["service"] == "active":
@@ -516,5 +676,5 @@ def render(data):
     if data["agents"]:
         lines.extend(("", "Local snapshot only. No login or reply tested."))
         if not data["detail"]:
-            lines.append("Run buzz-server fleet ID for evidence, versions and account access.")
+            lines.append(f"For evidence, versions and account access, run buzz-server fleet {data['agents'][0]['id']}")
     return "\n".join(lines)

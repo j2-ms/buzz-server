@@ -188,7 +188,7 @@ Creation checks the host entry points. Confirm that you created the intended
 agent and that it is stopped. In a private operator terminal, sign in with
 `buzz-server inference configure assistant`.
 
-For automation, omit `--harness` and use [scripted creation](quickstart.md)
+For automation, omit `--harness` and use [scripted creation](quickstart.md#configuration-file-method)
 with `--account` and `--config`. Replace both entries as shown below.
 
 ```json

@@ -150,7 +150,7 @@ class DedicatedCliTests(unittest.TestCase):
             self.assertEqual(argv[:4], ["/usr/bin/sudo", "--user=#" + str(self.entry.pw_uid),
                                        "--group=#" + str(self.entry.pw_gid), "--"])
             self.assertEqual(argv[4:11], ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
-                                         "HOME=/home/fixture", "/usr/bin/python3", "-I"])
+                                         f"HOME={self.entry.pw_dir}", "/usr/bin/python3", "-I"])
             self.assertNotIn("SYNTHETIC-PRIVATE", " ".join(argv))
             assignments = {n.targets[0].id: n.value for n in ast.parse(argv[-1]).body
                            if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
@@ -221,7 +221,9 @@ class DedicatedCliTests(unittest.TestCase):
         argv = ["--state-dir", str(self.store.root), "--unit-dir", str(self.units)]
         if structured:
             argv.insert(0, "--json")
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        mock_private = (patch("buzz_server.terminal._private_line", side_effect=lambda label: input(label))
+                        if args[0] == "create" and not structured else contextlib.nullcontext())
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock_private:
             code = cli.main([*argv, *args])
         self.assertEqual(code, 0 if success else 1, err.getvalue())
         self.assertNotIn("SYNTHETIC-PRIVATE", out.getvalue() + err.getvalue())
@@ -377,6 +379,10 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(status["revision"], 2)
         self.assertEqual(status["desired"], "stopped")
         self.assertIs(status["configuration"]["profile_change_pending"], True)
+        for flags in ([], ["--verbose"]):
+            output = self.call("status", "assistant", *flags, structured=False)
+            self.assertIn("buzz-server profile set assistant", output)
+            self.assertNotIn("buzz-server start assistant", output)
         self.assertEqual(self.call("profile", "show", "assistant")["profile"], original)
         self.assertEqual(self.target_doc["revision"], 1)
         return command, proposed
@@ -465,7 +471,8 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(created["configuration"]["provider"], kind + "-managed")
         if kind == "pi":
             self.assertEqual(created["configuration"]["tool_permissions"], cli.pi.permissions())
-            self.assertIn(cli.pi.WARNING, self.call("status", "assistant", structured=False))
+            status = self.call("status", "assistant", "--verbose", structured=False)
+            self.assertIn(cli.pi.WARNING, " ".join(status.split()))
         self.assertEqual(self.requests[-1][1]["config"]["harness"], alternate["harness"])
         self.assertEqual({entry.args[0] for entry in check.call_args_list},
                          {"/usr/local/bin/" + cli_name, alternate_command})
@@ -494,7 +501,7 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertTrue(self.call("delete", "assistant")["data_retained"])
 
     def test_missing_adapter_refuses_before_binding(self):
-        with (patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "", "yes"]),
+        with (patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "Test instructions", "yes"]),
               patch("sys.stdin.isatty", return_value=True),
               patch("buzz_server.runtime.check_system_tool", side_effect=Error("prerequisite_missing", "synthetic")) as check):
             self.call("create", "assistant", "--account", "fixture", "--harness", "codex", structured=False, success=False)
@@ -550,7 +557,7 @@ class DedicatedCliTests(unittest.TestCase):
         first = self.call("prompt", "activate", "assistant", "--file", str(self.prompt))
         self.assertEqual(first["configuration"]["prompt_source"], "approved_snapshot")
         summary = self.call("show", "assistant", structured=False)
-        self.assertIn("approved snapshot revision " + first["deployment"]["prompt_revision"], summary)
+        self.assertIn("approved snapshot revision " + first["deployment"]["prompt_revision"], " ".join(summary.split()))
         self.assertNotIn(str(self.prompt), summary)
         unit = self.model.files[self.model.unit_path]
         credential = Path(next(line.split(":", 1)[1] for line in unit.decode().splitlines() if line.startswith("LoadCredential=")))
@@ -746,6 +753,9 @@ class DedicatedCliTests(unittest.TestCase):
                    side_effect=[{"owner": public(key)}, Error("target_report", "Synthetic lost response")]):
             self.assertEqual(self.call(*install, success=False)["code"], "target_report")
         self.assertEqual(self.call("start", "assistant", success=False)["code"], "enrollment_incomplete")
+        output = self.call("status", "assistant", structured=False)
+        self.assertIn("buzz-server owner enroll assistant", output)
+        self.assertNotIn("buzz-server start assistant", output)
         result = self.call(*install)
         self.assertEqual(result["revision"], created["revision"] + 1)
         self.assertEqual(result["revision"], self.target_doc["revision"])
@@ -988,7 +998,7 @@ class DedicatedCliTests(unittest.TestCase):
         report = {"pi": "1.10.0", "pi_acp": "0.0.36", "node": "24.24.0"}
         with (patch("sys.stdin.isatty", return_value=True), patch.object(cli.pi, "preflight", return_value=report),
               patch("buzz_server.runtime.node_version"), patch("buzz_server.runtime.check_system_tool"),
-              patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "", "yes"])):
+              patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "Test instructions", "yes"])):
             output = self.call("create", "assistant", "--account", "fixture", structured=False)
         self.assertIn("Pi 1.10.0", output)
         self.assertIn(cli.pi.WARNING, output)
@@ -999,7 +1009,7 @@ class DedicatedCliTests(unittest.TestCase):
         write_json(manifest_path(self.bindings, "assistant"), {"version": 1, "id": "assistant", "phase": "creating",
                    "identity": None, "revision": 1, "desired": "stopped"})
         with (patch("sys.stdin.isatty", return_value=True), patch.object(cli.pi, "preflight") as preflight,
-              patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "", "yes"])):
+              patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "Test instructions", "yes"])):
             self.call("create", "assistant", "--account", "fixture", structured=False)
         preflight.assert_not_called()
         self.assertEqual(self.call("status", "assistant")["configuration"]["harness"], "goose")
@@ -1067,7 +1077,7 @@ class DedicatedCliTests(unittest.TestCase):
             self.assertIs(started["runtime_started"], True)
             self.assertEqual(started["startup"]["profile"], "confirmed")
             self.assertIs(started["buzz_response_verified"], False)
-            self.assertIn(cli.FIRST_REPLY_URL, self.call("start", "assistant", structured=False))
+            self.assertIn("buzz-server check assistant", self.call("start", "assistant", structured=False))
             self.assertEqual(self.call("status", "assistant")["identity"], created["identity"])
             with self.assertRaises(Error) as failure:
                 release.uninstall(prefix)
@@ -1103,7 +1113,8 @@ class DedicatedCliTests(unittest.TestCase):
 
     def test_dedicated_status_separates_profile_from_pending_runtime(self):
         self.create()
-        self.assertIn("Profile publication unobserved", self.call("status", "assistant", structured=False))
+        self.assertIn("stopped by request", self.call("status", "assistant", structured=False))
+        self.assertIn("Profile publication unobserved", self.call("status", "assistant", "--verbose", structured=False))
         self.model.overrides.update(ActiveState="activating", SubState="start", MainPID="23")
         self.startup_status = b"buzz-server:local_runtime\n"
         pending = self.call("status", "assistant")
@@ -1168,8 +1179,11 @@ class DedicatedCliTests(unittest.TestCase):
         self.run.assert_not_called()
 
     def test_pi_preflight_is_explicit_and_keeps_credentials_private(self):
+        from buzz_server import pi_tools
         checks = ("doctor", "--account", "fixture", "--harness", "pi")
         with (patch("buzz_server.account_process.run", return_value=SimpleNamespace(returncode=0, stdout=b"systemd")),
+              patch.object(pi_tools, "present", side_effect=lambda path: path.parent == pi_tools.BIN),
+              patch.object(pi_tools, "unverified_link", return_value=False),
               patch.object(cli.pi, "package_version", side_effect=lambda *args: args[-1]),
               patch("buzz_server.runtime.node_version", return_value=(24, 10, 0)),
               patch("buzz_server.release.before_command") as offer):
@@ -1177,12 +1191,14 @@ class DedicatedCliTests(unittest.TestCase):
             self.assertEqual(data["pi"]["node"], "24.10.0")
             self.assertFalse(data["credentials_checked"])
             self.assertFalse(data["buzz_response_verified"])
+            self.assertFalse(data["pi"]["account_access_checked"])
             self.assertEqual(data["pi"]["tool_permissions"]["approval"], "unattended")
             self.assertIsNone(data["pi"]["tool_permissions"]["active_tools"])
             plain = self.call(*checks, structured=False)
             self.assertIn("Pi 1.10.0, pi-acp 0.0.36, Node.js 24.10.0", plain)
             self.assertIn("without asking", plain)
-            self.assertIn("--harness pi", plain)
+            self.assertIn("buzz-server doctor --account fixture --harness pi --check-access", plain)
+            self.assertIn("buzz-server setup --account fixture", plain)
             offer.assert_not_called()
         self.run.assert_not_called()
         self.assertEqual(self.call("doctor", "--harness", "pi", success=False)["code"], "usage")

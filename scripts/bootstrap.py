@@ -223,6 +223,7 @@ def parser():
     p = Parser(description='Download and verify the public stable Buzz Server release anonymously. Optional private runtime tools; no accounts or services.')
     p.add_argument('--version', action='version', version=__version__)
     p.add_argument('--json', action='store_true', help='Use the versioned CLI JSON contract')
+    p.add_argument('--verbose', action='store_true', help='Show download sources, versions and destinations')
     choice = p.add_mutually_exclusive_group()
     choice.add_argument('--install-dependencies', action='store_true')
     choice.add_argument('--skip-dependencies', action='store_true')
@@ -283,6 +284,8 @@ def main(argv=None):
             command = ['/usr/bin/python3', '-I', str(artifact)]
             if args.json:
                 command.append('--json')
+            elif args.verbose and tuple(map(int, selected['version'].split('.'))) > (0, 14, 0):
+                command.append('--verbose')
             command += ['--state-dir', str(Path(args.state_dir).absolute()), '--unit-dir', str(Path(args.unit_dir).absolute()),
                         'install', '--prefix', str(Path(args.prefix).absolute())]
             if args.install_dependencies:
