@@ -43,6 +43,17 @@ and credentials.
 
 ### Create and check the stopped service
 
+For Pi with a direct OpenAI-compatible endpoint, use
+[`buzz-server setup`](quickstart.md#from-your-terminal-to-a-thread).
+It checks the account, offers to prepare shared tools and installs a
+versioned worker with a private, approved snapshot of your instructions.
+You can leave it stopped at the admission step and come back with
+`buzz-server setup assistant`. Continue with the same ID after a lost
+connection. Setup keeps an existing agent's key, instructions and sender
+access. An existing agent with a different harness stays on that harness.
+
+#### Individual commands and alternative harnesses
+
 Replace `assistant` and `buzz-assistant` throughout with your chosen agent
 ID and Linux account. Run this read-only check from the operator login
 to see the proposed unit and target data directory.
@@ -68,10 +79,11 @@ as the operator and transfers it over private stdin. It selects target
 tool and prompt paths. Put `--json` before the subcommand for structured
 output.
 
-After creation, check `buzz-server status assistant` for the account,
-public key and stopped service. Later commands use the saved binding.
+After creation, check `buzz-server status assistant` for the account and
+stopped service. Add `--verbose` for the public key and worker details.
+Later commands use the saved binding.
 
-**Worker version unrecorded** can be normal for a new dedicated service.
+**Worker version unrecorded** can be normal after the individual `create` command.
 To install a versioned worker, use the [single-agent upgrade](#upgrade-one-worker).
 
 Starting enables the system unit at boot. Stopping disables it.
@@ -96,7 +108,7 @@ Replace `assistant` with the agent ID. Check the host, account, public
 key, harness, requested state and observed service before making a change.
 
 ```sh
-buzz-server status assistant
+buzz-server status assistant --verbose
 ```
 
 | What you see | Next step |
@@ -121,7 +133,7 @@ offline, stop it explicitly and verify shutdown first.
 
 ```sh
 buzz-server worker upgrade assistant &&
-buzz-server status assistant
+buzz-server status assistant --verbose
 ```
 
 The CLI compares local tools with the exact platform pins, fetches missing
@@ -157,8 +169,8 @@ changing prompts, workers or configuration.
 For one dedicated agent, use its system prompt. This preserves identity,
 profile, sender policy and provider setup. Replace `assistant` with the ID.
 
-1. Run `buzz-server status assistant`. Check the host, identity, requested
-   state and **Buzz Server prompt source**. If the worker version is
+1. Confirm the host. Run `buzz-server status assistant --verbose`. Check the identity,
+   requested state and **Buzz Server prompt source**. If the worker version is
    unrecorded, [upgrade it](#upgrade-one-worker) first.
 2. Save the instructions in an operator-owned private UTF-8 file (mode
    0600, at most 64 KiB) inside a private directory. Include a harmless
@@ -168,7 +180,7 @@ profile, sender policy and provider setup. Replace `assistant` with the ID.
 
    ```sh
    buzz-server prompt activate assistant --file /absolute/private/assistant.md &&
-   buzz-server status assistant
+   buzz-server status assistant --verbose
    ```
 
 4. Match the approved snapshot revision in status to the revision returned
@@ -204,7 +216,7 @@ For further maintenance, see [worker upgrades](#maintain-an-existing-agent),
 
 ### Diagnose a silent agent
 
-`buzz-server status assistant` shows systemd state and the dedicated worker's
+`buzz-server status assistant --verbose` shows systemd state and the dedicated worker's
 last observations. Worker readiness concerns the local adapter process.
 Profile publication confirms that the relay accepted the profile write.
 Connection and harness observations come from a fixed set of messages in the
@@ -216,11 +228,11 @@ observation is older than 15 minutes.
 Use the stage and next step printed by status if the worker retries or fails.
 For a deliberate stop, start the agent when it is meant to be active. For a
 running agent, check [routing and provider setup](quickstart.md#if-no-reply-appears).
-After reading a new reply from this identity in the original Buzz thread, run
-`buzz-server diagnostics confirm-reply assistant`. That records the operator's
-confirmation time for the running worker. A restart or reconfiguration makes
-that confirmation historical. The command takes no message or credential
-details. Routine status does not send messages or call providers.
+Run [`buzz-server check assistant`](first-reply.md) for a new signed thread
+check. If you confirmed a reply by sight alone, you can record that instead
+with `buzz-server diagnostics confirm-reply assistant`. Skip manual confirmation
+after a signed check. A restart or reconfiguration makes the evidence
+historical. Routine status does not send messages or call providers.
 
 If a move or recovery is necessary, choose the procedure for
 [dedicated Pi](recover.md) or [dedicated Goose](recovery.md). Their
@@ -232,13 +244,13 @@ Use [a hold](fleet.md#block-restarts-for-one-agent) to temporarily block
 managed restarts. For a Pi move, [retire the held source](recover.md#retire-the-held-copy)
 through the recovery procedure.
 
-For permanent removal from management on this host, first confirm the
-host, ID and Buzz identity with `buzz-server status assistant`. Then stop
+For permanent removal from management, confirm you're on the right host.
+Check the ID and Buzz identity with `buzz-server status assistant --verbose`. Then stop
 the service and check that it is inactive and requested stopped.
 
 ```sh
 buzz-server stop assistant &&
-buzz-server status assistant
+buzz-server status assistant --verbose
 ```
 
 **If the stop fails, do not proceed.** Once you have confirmed shutdown
@@ -259,7 +271,9 @@ can still require offline administrator inspection before uninstall.
 
 ### Resume an interrupted operation
 
-- For interrupted creation or installation of a dedicated unit, retry
+- For guided creation, run `buzz-server setup assistant` with the same
+  ID and CLI build. Omit `--instructions` to keep the approved copy.
+- For interrupted creation with `create` or installation of a dedicated unit, retry
   the same create command with the same account, harness and configuration.
   An earlier attempt keeps its original harness even if the default changed.
 - For an interrupted stop or delete, retry the same command. `list` refuses

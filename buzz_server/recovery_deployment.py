@@ -67,21 +67,28 @@ def check_prompt(lifecycle, prompt, approved):
                 raise Error("prompt_mismatch", "The approved prompt bytes do not match. Check the original snapshot and sudo authorization.")
 
 
-def _stage(lifecycle, doc, prompt, approved, structured):
+def _stage(lifecycle, doc, prompt, approved, structured, *, fresh=False):
     deployment, supervisor = lifecycle.deployment, lifecycle.supervisor
     commands = lifecycle.commands
     deployment.guard(None)
     # Bind any partial, unpublished root files to this attempt. Never overwrite
     # an orphaned payload on a nominally clean host.
-    marker = lifecycle.bindings.root / (doc["id"] + ".recovery-stage")
+    suffix = ".setup-stage" if fresh else ".recovery-stage"
+    marker = lifecycle.bindings.root / (doc["id"] + suffix)
     metadata = worker_metadata(worker_payload.build())
-    intent = {"attempt": doc.get("recovery") or doc["adoption_pending"], "worker": metadata,
+    attempt = doc["creation_id"] if fresh else doc.get("recovery") or doc["adoption_pending"]
+    intent = {"attempt": attempt, "worker": metadata,
               "approved": approved, "iron": doc.get("iron")}
     has_marker = os.path.lexists(marker)
     prior = read_json(marker) if has_marker else None
     applying = {**intent, "step": "applying"}
     applied = {**intent, "step": "configured"}
     if has_marker and prior not in (intent, applying, applied):
+        if (fresh and isinstance(prior, dict) and "worker" in prior
+                and {**prior, "worker": metadata} in (intent, applying, applied)):
+            raise Error("setup_build_changed", "The CLI has changed since this worker was prepared. "
+                        "Use the same CLI build you began with to finish creation.\n"
+                        f"  buzz-server setup {doc['id']}")
         conflict()
     if deployment.record is None:
         if (prior in (applying, applied) or os.path.lexists(deployment.path) or os.path.lexists(supervisor.journal)
@@ -93,7 +100,7 @@ def _stage(lifecycle, doc, prompt, approved, structured):
             if os.path.lexists(commands.deployment_root):
                 conflict()
             write_json(marker, intent)
-        commands.progress("Staging the Pi worker before installing its stopped service.")
+        commands.progress("Preparing the Pi worker and its tools…")
         worker = deployment.stage_worker({}, None, structured=structured)
         snapshot = None
         if approved:
@@ -113,6 +120,64 @@ def _stage(lifecycle, doc, prompt, approved, structured):
     deployment.select()
     check_prompt(lifecycle, prompt, approved)
     return marker, applying, applied, prior
+
+
+def create_pi(lifecycle, doc, candidate, prompt):
+    """Publish a fresh, already versioned worker and its approved instructions.
+
+    A fresh creation uses the target-side creation witness, never the restore
+    or adoption protocol. Apply records the public key *before* publication.
+    """
+    from .adoption import check_autostart
+    if (doc["phase"] != "creating" or doc["id"] != lifecycle.binding.id or doc["revision"] != 1
+            or doc.get("harness") != "pi" or doc["desired"] != "stopped"
+            or not digest(doc.get("creation_id"), 32)
+            or set(doc) - {"version", "id", "harness", "phase", "revision", "identity", "desired", "creation_id"}
+            or definitions.sender_policy(candidate)["mode"] != "owner-only"):
+        conflict()
+    candidate, prompt = lifecycle.configuration(doc, None, (candidate, prompt))
+    check_autostart(lifecycle.commands)
+    marker, applying, applied, prior = _stage(lifecycle, doc, _prompt_bytes(prompt), True, False, fresh=True)
+    supervisor = lifecycle.supervisor
+    if doc["identity"] is None:
+        if (prior == applied or os.path.lexists(supervisor.journal)
+                or supervisor.root_file(lifecycle.commands.unit_path, exact=False, missing=True)
+                or supervisor.root_file(lifecycle.commands.stage_path, exact=False, missing=True)
+                or supervisor.inspect(missing=True)["LoadState"] != "not-found"):
+            conflict()
+        write_json(marker, applying)
+        lifecycle.apply(doc, candidate, prompt)
+    elif prior not in (applying, applied):
+        conflict()
+    write_json(marker, applied)
+    check_autostart(lifecycle.commands)
+    lifecycle.commands.progress("Installing and checking the stopped service…")
+    supervisor.install()
+    supervisor.require_disabled(supervisor.inspect())
+
+
+def finish_pi(lifecycle, doc):
+    """Release the creation witness only after the private setup input is gone."""
+    marker = lifecycle.bindings.root / (doc["id"] + ".setup-stage")
+    deployment = lifecycle.deployment
+    deployment.guard(None)
+    choice = deployment.report(False)
+    if (not choice["selected_worker"] or not choice["prompt_revision"]
+            or deployment.record["previous"] != {"worker": None, "prompt": None}
+            or deployment.record["active"]["worker"]["slot"] != 0
+            or deployment.record["active"]["prompt"]["slot"] != 0):
+        conflict()
+    deployment.validate(lifecycle.supervisor)
+    lifecycle.supervisor.require_disabled(lifecycle.supervisor.inspect())
+    if os.path.lexists(marker):
+        worker = {k: v for k, v in deployment.record["active"]["worker"].items() if k != "slot"}
+        if read_json(marker) != {"attempt": doc["creation_id"], "worker": worker,
+                                 "approved": True, "iron": None, "step": "configured"}:
+            conflict()
+        marker.unlink()
+    doc.pop("creation_id")
+    doc["phase"] = "ready"
+    lifecycle.save(doc)
 
 
 def install(lifecycle, doc, config, prompt, *, approved, structured, approved_prompt=None,

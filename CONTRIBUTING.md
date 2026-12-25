@@ -59,6 +59,7 @@ CLI uses only the standard library. You can run it straight from the checkout.
 | If you are changing… | Start in | Check |
 | --- | --- | --- |
 | Commands, output or state | [CLI](buzz_server/cli.py), [configuration](buzz_server/config.py), [storage](buzz_server/storage.py), [identity](buzz_server/identity.py) | [CLI tests](tests/test_cli.py) |
+| Guided first reply | [Setup](buzz_server/terminal.py), [host tools](buzz_server/pi_tools.py), [model connection](buzz_server/pi_provider.py), [thread check](buzz_server/first_reply.py) | [Installed terminal journey](tests/test_setup_pty.py), [newcomer trial](docs/first-run-trial.md) |
 | Installation or updates | [Bootstrap](scripts/bootstrap.py), [release](buzz_server/release.py), [builder](scripts/build_release.py) | [Transport parity](tests/test_public_transport.py), [update consent](docs/testing.md#installed-cli-and-update-consent-offline) |
 | Services or harnesses | [User units](buzz_server/supervisor.py), [worker runtime](buzz_server/runtime.py), [Pi](buzz_server/pi.py), [Iron](buzz_server/iron_route.py) | [Integration trials](docs/integration-tests.md), [runtime decisions](docs/qualification.md) |
 | Dedicated accounts | [Lifecycle](buzz_server/account_lifecycle.py), [bindings](buzz_server/accounts.py), [system units](buzz_server/account_supervisor.py), [worker bundle](buzz_server/worker_payload.py) | [Dedicated checks](docs/testing.md#dedicated-account-offline-checks) |

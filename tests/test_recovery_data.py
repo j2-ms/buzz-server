@@ -27,9 +27,9 @@ MESSAGE = b'{"type":"message","id":"12345678","parentId":null,"message":{"conten
 
 
 class Account:
-    def __init__(self, root, name):
+    def __init__(self, root, name, *, resume=False):
         self.home = root / name
-        self.home.mkdir(mode=0o700)
+        self.home.mkdir(mode=0o700, exist_ok=resume)
         self.entry = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_name=name, pw_dir=str(self.home))
         self.binding = binding_for(root / ("operator-" + name), "trial", self.entry)
         self.data = Path(self.binding.data)

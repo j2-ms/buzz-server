@@ -8,7 +8,7 @@ import secrets
 import tempfile
 
 from . import __version__, config, dependencies, worker_payload
-from .account_commands import PAYLOAD_MODES
+from .account_commands import Commands, PAYLOAD_MODES
 from .account_supervisor import AccountSystemd, conflict
 from .errors import Error
 from .storage import read_json, read_private, write_json
@@ -249,6 +249,24 @@ class Deployment:
                     command += " --file PATH"
                 raise Error("deployment_incomplete", f"Retry the original {command} command to finish the interrupted deployment.")
 
+    def installed_tools(self):
+        """Public binaries from previous deployments, never another login's private state.
+
+        A prior installation may have skipped private downloads. Check each
+        candidate's ownership, length and pinned digest again in stage_pins.
+        """
+        bindings = self.lifecycle.bindings
+        for path in sorted(bindings.root.glob("*.deployment.json")):
+            if path == self.path:
+                continue
+            try:
+                binding = bindings.load(path.name.removesuffix(SUFFIX))
+            except (Error, OSError):
+                continue
+            previous = Commands(bindings, binding)
+            for slot in SLOTS:
+                yield previous.deployment_directory(slot, prompt=False), 0, 0o755
+
     def stage_worker(self, active, previous, *, structured, authorize=None, expected=None):
         payload = worker_payload.build()
         version = worker_metadata(payload)
@@ -263,6 +281,8 @@ class Deployment:
             local.append((dependencies.bin_dir(self.lifecycle.bindings.store.root), os.getuid(), 0o700))
         except Error:
             pass
+        if not active:
+            local.extend(self.installed_tools())
         with tempfile.TemporaryDirectory(prefix=".deployment-", dir=self.path.parent) as temp:
             stage = Path(temp)
             (stage / "worker.pyz").write_bytes(payload)

@@ -24,14 +24,18 @@ def permissions():
 
 def package_version(entry, package, relative, expected):
     """Bind the npm manifest to the exact system entry point."""
-    target = runtime.check_system_tool(entry)
+    return manifest_version(runtime.check_system_tool(entry), entry, package, relative, expected)
+
+
+def manifest_version(target, entry, package, relative, expected, *, uid=0):
+    """Check the installed launcher or the verified target of a proposed link."""
     try:
         root = target.parents[len(Path(relative).parts) - 1]
         manifest = root / "package.json"
         info = manifest.lstat()
-        # Runtime checked every parent on the way to the executable, including
-        # this package directory. No links, pipes or writable metadata.
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+        # Runtime or the tool-tree verifier checked every parent on the way
+        # to the executable. No links, pipes or writable metadata.
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022
                 or info.st_size > 65536 or root / relative != target):
             raise ValueError()
         doc = json.loads(manifest.read_bytes())
@@ -44,21 +48,26 @@ def package_version(entry, package, relative, expected):
                     "Check the system npm installation and its package.json. See docs/pi.md.") from None
 
 
+def installed(name):
+    if name == "node":
+        return ".".join(map(str, runtime.node_version()))
+    return package_version(*PACKAGES[name])
+
+
 def preflight():
     versions, missing = {}, []
-    for name, spec in PACKAGES.items():
+    for name in (*PACKAGES, "node"):
         try:
-            versions[name] = package_version(*spec)
+            versions[name] = installed(name)
         except Error:
-            entry, package, _, expected = spec
-            missing.append(f"{package}@{expected} at {entry}")
-    try:
-        versions["node"] = ".".join(map(str, runtime.node_version()))
-    except Error:
-        missing.append("Node.js 22.19.0+ at /usr/local/bin/node or /usr/bin/node")
+            if name == "node":
+                missing.append("Node.js 22.19.0+ at /usr/local/bin/node or /usr/bin/node")
+            else:
+                entry, package, _, expected = PACKAGES[name]
+                missing.append(f"{package}@{expected} at {entry}")
     if missing:
-        raise Error("prerequisite_missing", "Ask the host administrator to check " + ", ".join(missing)
-                    + ". See docs/pi.md for the required npm layout and permissions.")
+        raise Error("prerequisite_missing", "Run buzz-server prepare to check " + ", ".join(missing)
+                    + ". See docs/pi.md for the administrator handoff.")
     return {**versions, "managed_by": "host", "tool_permissions": permissions(), "provider_checked": False}
 
 

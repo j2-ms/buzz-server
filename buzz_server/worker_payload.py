@@ -5,6 +5,7 @@ import zipfile
 
 
 MODULES = ("__init__", "config", "errors", "identity", "iron_route", "observations", "pi", "profile", "reply_tool", "runtime", "storage")
+PACKAGED_TARGET = None
 TOOL_FUNCTIONS = ("refused", "bin_dir", "resolve", "child_path")
 TOOL_CONSTANTS = ("SYSTEM_PATH", "NAMES", "FAILURE")
 ENTRY = b'''"""Worker only: no operator management commands."""
@@ -44,6 +45,8 @@ def source(name):
     # Works from source and from an installed zipapp without opening an operator
     # installation to the target. Only the explicit allowlist is packaged.
     import importlib.util
+    if name == "account_target" and PACKAGED_TARGET is not None:
+        return PACKAGED_TARGET
     spec = importlib.util.find_spec("buzz_server." + name)
     value = spec.loader.get_source("buzz_server." + name)
     if value is None:

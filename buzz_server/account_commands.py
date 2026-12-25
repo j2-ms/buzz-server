@@ -28,7 +28,8 @@ class Commands:
         if not self.interactive or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
             return
         self.bindings.revalidate(self.binding)
-        self.progress("Waiting for operator sudo authorization. Respond to the sudo prompt if it appears.")
+        from .terminal import explain_sudo
+        explain_sudo()
         try:
             # sudo uses the operator's controlling TTY and existing policy.
             auth = run(["/usr/bin/sudo", "--validate"], env=CLEAN_ENV.copy(),
@@ -43,8 +44,9 @@ class Commands:
         self.bindings.revalidate(self.binding)
 
     def progress(self, message):
-        if self.interactive and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
-            print(message, file=sys.stderr, flush=True)
+        if self.interactive:
+            from .terminal import progress
+            progress(message)
 
     def _run(self, argv, *, input=None, stdin=None, terminal=False, timeout=30, allow_missing=False,
              allow_difference=False):

@@ -5,25 +5,80 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import secrets
+import shlex
 import shutil
 import sys
 
-from . import __version__, config, release, dependencies, enrollment, pi
+from . import __version__, config, release, dependencies, enrollment, pi, terminal
 from .errors import Error
 from .identity import generate, operator_public_key
 from .runtime import check_harness, configure_harness, prepare
 from .storage import Store, agent_id, atomic, private_dir, read_json, read_private
-from .supervisor import PreexistingUnit, Systemd
+from .supervisor import PreexistingUnit, Systemd, service_warnings
 
 
 class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Suppress the child default so a parent's --verbose survives descent.
+        self.add_argument("--verbose", action="store_true", default=argparse.SUPPRESS,
+                          help="Include checks, versions and other details")
+
     def error(self, message):
-        raise Error("usage", "Invalid command arguments. Run buzz-server --help or buzz-server COMMAND --help.")
+        # argparse includes user-supplied values in its errors. Keep only the
+        # trusted command path and known parameter names.
+        missing = "the following arguments are required: "
+        if message.startswith(missing) and "{" not in message:
+            detail = "Missing " + message.removeprefix(missing) + "."
+        else:
+            detail = "I couldn't match those arguments."
+        raise Error("usage", f"{detail} Try {self.prog} --help.")
+
+    def format_help(self):
+        if self.prog != "buzz-server":
+            return super().format_help()
+        return HELP
+
+
+HELP = """usage: buzz-server [--verbose] [--json] COMMAND ...
+
+Get started
+  buzz-server setup         Create or continue a Pi agent
+  buzz-server               See where you left off
+  Also try prepare, doctor, create
+
+Who can reply?
+  buzz-server fleet         See who needs attention
+  buzz-server status scout  See active instructions and access
+  buzz-server check scout   Verify a new reply in Buzz
+  Also try list, show
+
+Change an agent
+  buzz-server stop scout    Stop now and after reboot
+  buzz-server start scout   Start now and after reboot
+  Also try restart, prompt, profile, configure, delete,
+  owner, hold, release
+
+Fix a problem
+  buzz-server status scout --verbose
+  buzz-server inference connect scout
+  Also try logs, diagnostics, account-plan, iron, dependencies
+
+Maintain or recover
+  buzz-server update        Install the latest stable CLI
+  Also try version (-v), install, uninstall, worker, monitor,
+  charter, maintain, recover, adopt, move
+
+Replace scout with your ID. Try buzz-server COMMAND --help.
+Use --verbose for details or --json before a command for scripts.
+Set --state-dir and --unit-dir before the command to override paths.
+"""
 
 
 UPDATE_OFFERS = (
-    "When enabled, commands like 'buzz-server list' can offer a verified update before running. "
+    "When enabled, commands like 'buzz-server start scout' can offer a verified update before running. "
     "Offers require terminal stdin, stdout and stderr and your consent. The first eligible command "
     "checks when due, at most once every 24 hours even if the check fails or you decline. Help and "
     "version stay offline for quick use. JSON and redirected runs skip offers to avoid interrupting "
@@ -35,14 +90,30 @@ FIRST_REPLY_URL = "https://github.com/j2-ms/buzz-server/blob/main/docs/quickstar
 
 
 def parser():
-    p = Parser(prog="buzz-server", description="Manage headless Buzz agents with native systemd services.",
-               epilog=UPDATE_OFFERS)
+    p = Parser(prog="buzz-server", usage="buzz-server [--verbose] [--json] COMMAND ...")
+    p.set_defaults(verbose=False)
     p.add_argument("-v", "--version", action="version", version=__version__,
-                   help="Show the installed version offline, as when invoked without arguments")
+                   help="Show the installed version offline")
     p.add_argument("--json", action="store_true", help="Versioned JSON response, including errors")
     p.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "buzz-server"))
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
-    commands = p.add_subparsers(dest="operation", required=True, parser_class=Parser)
+    commands = p.add_subparsers(dest="operation", prog="buzz-server", parser_class=Parser)
+    setup = commands.add_parser("setup", help="Create or continue a dedicated Pi agent",
+                                description="Go from a Linux login to a reply in Buzz. Use an existing dedicated "
+                                "account and a direct OpenAI-compatible endpoint. Reuse the same ID to continue.",
+                                epilog="Example: buzz-server setup scout --account buzz-scout. "
+                                "You approve the service, model test and start separately. "
+                                "For a required Iron Proxy, use buzz-server iron --help.")
+    setup.add_argument("id", nargs="?", type=agent_id, help="Short agent ID, like scout")
+    setup.add_argument("--account", help="Existing dedicated Linux login for the agent")
+    setup.add_argument("--instructions", metavar="FILE", help="Private UTF-8 instructions for a new agent")
+    commands.add_parser("prepare", help="Prepare host tools for Pi",
+                        description="Check Node, Pi and pi-acp. Install missing tools only with approval. "
+                        "This does not create accounts or start agents.")
+    check = commands.add_parser("check", help="Check a new reply from a running dedicated agent",
+                                description="Follow a test mention from your Buzz device. Check the signed thread "
+                                "with your permission or record what you saw. Example: buzz-server check scout")
+    check.add_argument("id", type=agent_id)
     from . import adoption_cli, charter_cli, fleet, iron, maintenance_cli, monitor, move, recovery
     charter_cli.register(commands, Parser)
     maintenance_cli.register(commands, Parser)
@@ -84,7 +155,10 @@ def parser():
         "delete": "Stop and remove an agent from management, retaining private data",
     }
     for op, help_text in agent_commands.items():
-        sub = commands.add_parser(op, help=help_text)
+        sub = commands.add_parser(op, help=help_text, description=help_text + ".",
+                                  epilog=("For a guided Pi setup through the first reply, run buzz-server setup."
+                                          if op == "create" else "Example: buzz-server " + op + " scout"
+                                          + (" --config ~/scout.json" if op == "configure" else "")))
         sub.add_argument("id", type=agent_id)
         if op in ("create", "configure"):
             sub.add_argument("--config", required=(op == "configure"), help="Private JSON configuration file; configure replaces the complete config")
@@ -106,6 +180,11 @@ def parser():
     inference = sub.add_subparsers(dest="inference_operation", required=True, parser_class=Parser)
     setup = inference.add_parser("configure", help="Run native provider setup interactively for a stopped agent")
     setup.add_argument("id", type=agent_id)
+    connect = inference.add_parser("connect", help="Test and save a direct OpenAI-compatible model for Pi",
+                                   description="Stop the dedicated Pi agent first. Enter the API key only at the "
+                                   "hidden prompt. This uses the agent's Linux account and never starts it.",
+                                   epilog="Example: buzz-server inference connect scout")
+    connect.add_argument("id", type=agent_id)
     remind = inference.add_parser("remind", help="Set or clear a local sign-in deadline for fleet",
                                   description="Save a reminder for fleet. No login or provider request is made.")
     remind.add_argument("id", type=agent_id)
@@ -144,7 +223,7 @@ def is_ready(store, doc, state):
         return False
 
 
-def view(store, supervisor, doc):
+def view(store, supervisor, doc, *, guidance=False):
     from . import hold
     s = hold.user_state(supervisor, doc) if "hold" in doc else supervisor.inspect(doc["id"])
     ready = s["ActiveState"] == "active" and is_ready(store, doc, s)
@@ -156,7 +235,8 @@ def view(store, supervisor, doc):
                               "profile_configured": True, "prompt_configured": True, "prompt_source": "agent_configuration",
                               **enrollment.summary(doc), **config.bridge_options(doc["config"]),
                               "sender_policy": config.sender_summary(doc["config"])},
-            "unit": supervisor.name(doc["id"]), **hold.summary(doc)}
+            "unit": supervisor.name(doc["id"]), **hold.summary(doc),
+            **(service_warnings(doc, s) if guidance else {})}
 
 
 def start(store, supervisor, doc):
@@ -184,8 +264,9 @@ def stop(store, supervisor, doc):
 
 def create_dedicated(args, bindings, selected, dedicated_guided, expected_identity):
     from . import account_lifecycle, adoption_record
-    from .accounts import account
+    from .accounts import account, guard_creation
     store = bindings.store
+    guard_creation(store, args.id)
     if bindings.expected(args.id, account(args.account)) != selected:
         raise Error("account_binding", "The selected account changed while collecting configuration; no action was authorized.")
     adoption_record.require_available(bindings, selected, expected_identity)
@@ -259,6 +340,24 @@ def execute(args):
         return {"version": __version__}
     if os.getuid() == 0:
         raise Error("root_denied", "Run Buzz Server as an unprivileged service user. For a dedicated account, use the documented, explicitly authorized host-admin procedure.")
+    if args.operation == "home":
+        from . import fleet
+        return fleet.home(args)
+    if args.operation == "prepare":
+        from . import pi_tools
+        if args.json or not terminal.interactive():
+            return pi_tools.inspect()
+        if not pi_tools.prepare(verbose=args.verbose):
+            return {"declined": True}
+        return pi_tools.inspect()
+    if args.operation in {"setup", "check"}:
+        if args.json or not terminal.interactive():
+            raise Error("interactive_required", f"Run buzz-server {args.operation} in a private terminal without "
+                        "--json or redirection. For a local report use buzz-server --json fleet.")
+        if args.operation == "setup":
+            return terminal.setup(args)
+        from . import first_reply
+        return first_reply.guide(Store(args.state_dir), args.id, verbose=args.verbose)
     if args.operation == "charter":
         from . import charter_cli
         return charter_cli.execute(args)
@@ -296,7 +395,9 @@ def execute(args):
         data = release.install(Path(sys.argv[0]).absolute(), args.prefix, args.state_dir, args.unit_dir,
                                offer_repair=not args.json and dependencies.interactive())
         result = dependencies.install(Store(args.state_dir), opted=args.install_dependencies,
-                                      skip=args.skip_dependencies, structured=args.json)
+                                      skip=args.skip_dependencies, structured=args.json, verbose=args.verbose)
+        if not args.json:
+            result["paths"] = (args.state_dir, args.unit_dir)
         return {**data, **result}
     if args.operation in ("update", "uninstall"):
         prefix = args.prefix or release.location()
@@ -335,14 +436,20 @@ def execute(args):
     if doctor_progress:
         check = "dedicated account layout" if args.account else "systemd user manager"
         print(f"Checking the {check}...", file=sys.stderr, flush=True)
-    store = Store(args.state_dir)
+    inspect_only = args.operation in {"list", "status", "show", "logs", "doctor"}
+    store = Store(args.state_dir, create=not inspect_only, allow_missing=True)
     if args.operation == "dependencies":
         return dependencies.refresh(store, structured=args.json)
+    if args.operation == "inference" and args.inference_operation == "connect":
+        from . import pi_provider
+        return pi_provider.connect(store, args.id, verbose=args.verbose)
     from . import account_lifecycle
-    from .accounts import Bindings, account
+    from .accounts import Bindings, account, guard_creation
     bindings = Bindings(store)
     dedicated_guided = None
     selected = None
+    if args.operation == "create":
+        guard_creation(store, args.id)
     if args.operation == "create" and args.account:
         selected = bindings.expected(args.id, account(args.account))
         if not args.config:
@@ -371,25 +478,38 @@ def execute(args):
             from . import adoption, recovery
             adoption.guard(store, args)
             recovery.guard(store, args)
+            if (args.operation in {"status", "show"}
+                    and not os.path.lexists(account_lifecycle.manifest_path(bindings, args.id))):
+                guard_creation(store, args.id)
         if args.operation == "create" and args.account:
             return create_dedicated(args, bindings, selected, dedicated_guided, expected_identity)
         if args.operation == "list":
+            from . import fleet
+            if not os.path.lexists(store.root):
+                if args.json:
+                    raise Error("state_missing", "Check your login and --state-dir. No inventory was available.")
+                return {"agents": [], "state_missing": True}
+            warnings = set()
+            dedicated = fleet.inventory(store, "system", warnings)
+            fleet.inventory(store, "user", warnings)
+            if warnings:
+                raise Error("inventory_incomplete", "I couldn't check every record. Run buzz-server fleet for details.")
             separate = []
-            for path in sorted(bindings.root.glob("*.json")):
-                # Only the exact binding filename grammar, never journal files.
-                if path.name.endswith(account_lifecycle.RECORD_SUFFIXES):
-                    continue
-                ident = agent_id(path.stem)
+            for ident in sorted(dedicated):
+                if not os.path.lexists(account_lifecycle.manifest_path(bindings, ident)):
+                    guard_creation(store, ident)
                 bound = bindings.load(ident)
                 doc = account_lifecycle.load(bindings, ident)
                 if doc["phase"] == "deleted":
                     continue
                 lifecycle = account_lifecycle.Lifecycle(store, bound, doc=doc)
                 if doc["phase"] != "ready":
+                    if doc["phase"] == "creating":
+                        guard_creation(store, ident)
                     if "adoption_pending" in doc:
                         raise Error("adoption_active", f"Adoption is incomplete. Check buzz-server adopt status {ident}.")
                     raise Error("account_incomplete", "A dedicated-account lifecycle is incomplete. Retry the original create/delete command; private state and the binding were retained.")
-                separate.append(lifecycle.view(doc))
+                separate.append(lifecycle.view(doc, guidance=not args.json))
             if not store.ids():
                 return {"agents": separate}
         elif hasattr(args, "id") and (bindings.path(args.id).exists() or bindings.path(args.id).is_symlink()):
@@ -398,10 +518,22 @@ def execute(args):
             if doc["phase"] == "deleted":
                 raise Error("not_found", "This agent was removed from management. Private state and its binding are retained.")
             if doc["phase"] != "ready" and not (args.operation == "delete" and doc["phase"] in {"deleting", "unit_removed"}):
+                if doc["phase"] == "creating":
+                    guard_creation(store, args.id)
                 if "adoption_pending" in doc:
                     raise Error("adoption_active", adoption.busy(args.id))
                 raise Error("account_incomplete", "The dedicated-account lifecycle is incomplete. Retry the original create/delete command.")
-            return account_lifecycle.Lifecycle(store, bound, interactive=not args.json, doc=doc).execute(args, doc)
+            result = account_lifecycle.Lifecycle(store, bound, interactive=not args.json, doc=doc).execute(args, doc)
+            if args.operation == "status" and not args.json and doc["desired"] == "stopped":
+                from .accounts import setup_record
+                try:
+                    note = setup_record(store, args.id)
+                    if (note and note["phase"] in ("admit", "connect") and note["binding"] == bound.document()
+                            and note["identity"] == doc["identity"] and note["revision"] == doc["revision"]):
+                        result["setup_pending"] = note["phase"]
+                except (Error, OSError):
+                    result["setup_pending"] = "unknown"
+            return result
     if args.operation in {"worker", "prompt", "profile", "diagnostics", "iron"}:
         raise Error("dedicated_required", "This command requires an existing dedicated-account agent.")
     supervisor = Systemd(store, args.unit_dir)
@@ -444,7 +576,7 @@ def execute(args):
             dependencies.bin_dir(store.root)
             # Bounded offline checks, with no provider or relay invocation.
             import tempfile
-            with tempfile.TemporaryDirectory(prefix=".doctor-", dir=store.root) as temp:
+            with tempfile.TemporaryDirectory(prefix=".doctor-") as temp:
                 home = private_dir(temp)
                 dependencies.probe(buzz, ["users", "set-profile", "--help"], ["--name", "--about", "--avatar"], home)
                 dependencies.probe(acp, ["--help"], dependencies.ACP_FLAGS, home)
@@ -455,10 +587,12 @@ def execute(args):
             return {"goose_path": str(Path(goose).resolve()), "systemd_user": "verified", "buzz_acp_interface": "verified", "openssl_secp256k1": "verified", "live_buzz_tested": False,
                     "provider": "Checked for each agent during create/start; no provider or relay contacted by doctor."}
         if args.operation == "list":
-            return {"agents": separate + [view(store, supervisor, store.load(ident)) for ident in store.ids()]}
+            return {"agents": separate + [view(store, supervisor, store.load(ident), guidance=not args.json)
+                                          for ident in store.ids()]}
         if args.operation == "create":
             from . import adoption
             adoption.guard(store, args)
+            guard_creation(store, args.id)
             if bindings.path(args.id).exists() or bindings.path(args.id).is_symlink():
                 raise Error("already_exists", "This ID is reserved by a dedicated-account binding.")
             directory = store.directory(args.id)
@@ -504,7 +638,7 @@ def execute(args):
             require_stopped(supervisor, doc)
             return configure_harness(store, doc)
         if args.operation in ("show", "status"):
-            return view(store, supervisor, doc)
+            return view(store, supervisor, doc, guidance=not args.json)
         if args.operation == "start":
             return start(store, supervisor, doc)
         if args.operation == "configure":
@@ -560,7 +694,7 @@ def guided_create(ident, directory, root, dedicated=None, kind="goose"):
             break
         print("Enter a valid public key in lowercase hex (64 characters) or npub format.", file=sys.stderr)
     relay = ask("Relay URL (wss://)")
-    prompt = ask("System prompt (single line)", "You are a helpful assistant.")
+    prompt, _ = terminal._instructions()
     if len(prompt.encode("utf-8")) > 65536:
         raise Error("invalid_config", "System prompt must be UTF-8 text of at most 64 KiB.")
     if kind == "goose":
@@ -608,7 +742,136 @@ def account_plan(name):
             "procedure": "docs/service-accounts.md", "authorization_required": "The operator must explicitly authorize fixed system-unit tools and target-UID operations through ordinary sudo. No account creation/deletion, permission grant or linger change."}
 
 
-def render(operation, data):
+def unfinished_edit(data):
+    ident, options = data["id"], data["configuration"]
+    if options.get("provider") == "obsolete":
+        return f"Replace the obsolete provider settings before starting. Use your new configuration file.\n  buzz-server configure {ident} --config PATH"
+    if options.get("profile_change_pending"):
+        return f"Retry the profile change with the same file\n  buzz-server profile set {ident} --file PATH"
+    if (options.get("owner_grant") or {}).get("state") == "pending":
+        return (f"Finish the owner change. Retry the original enrollment or clear it while stopped.\n"
+                f"  buzz-server owner enroll {ident} --file PATH\n  buzz-server owner clear {ident}")
+    if options["sender_policy"] is None:
+        return f"Sender policy unconfirmed. Retry\n  buzz-server configure {ident} --config PATH"
+
+
+def service_summary(operation, data):
+    """Use observations for guidance only. Never infer a reply from an active unit."""
+    ident = data["id"]
+    service = data["service_state"]
+    wanted = data["desired"]
+    kind = data["configuration"]["harness"]
+    account = data["service_account"]["name"]
+    dedicated = "startup" in data
+    if data.get("retired"):
+        outcome = "retired"
+    elif "hold" in data:
+        outcome = "on hold"
+    elif data.get("recovery_active"):
+        outcome = "recovery in progress"
+    elif data.get("adoption_active"):
+        outcome = "adoption in progress"
+    elif data.get("stop_unverified"):
+        outcome = "stop unconfirmed"
+    elif wanted == "running":
+        outcome = ("running" if data["runtime_started"] else "starting" if service == "activating"
+                   else "active, readiness unknown" if service == "active" else "expected to run, now " + service)
+    elif service in ("inactive", "failed"):
+        outcome = "stopped by request"
+    else:
+        outcome = f"stop requested, still {service}"
+    lines = [f"{ident} · {outcome} · {config.HARNESS_NAMES[kind]} as {account}"]
+    if operation == "stop" and outcome == "stopped by request":
+        return f"{ident} stopped. Automatic starts are off."
+
+    if data.get("stop_unverified"):
+        lines.append(f"I couldn't verify that the service is stopped and automatic starts are off. Retry\n  buzz-server stop {ident}")
+    elif action := unfinished_edit(data):
+        lines.append(action)
+    elif wanted == "stopped" and service not in ("inactive", "failed"):
+        lines.append(f"Check the stop with buzz-server fleet {ident}")
+    elif dedicated and wanted == "running":
+        from .account_lifecycle import render_startup
+        report = data["startup"]
+        signals = data["diagnostics"]
+        reply = signals["reply"]
+        relay, harness = signals["relay"], signals["harness"]
+        if report["failure_stage"] or not data["runtime_started"]:
+            lines.extend(render_startup(data))
+            if report["profile"] == "unconfirmed":
+                lines.append(data["identity"])
+            if service == "inactive" and not report["failure_stage"]:
+                lines.append(f"Retry with buzz-server start {ident} or cancel with buzz-server stop {ident}.")
+        elif not relay["stale"] and relay["outcome"] in {"connection_failed", "disconnected", "refused"}:
+            lines.extend(("The worker reported a relay problem. Check admission and connectivity for this key.",
+                          data["identity"]))
+        elif not harness["stale"] and harness["outcome"] in {"failed", "authorization_failed"}:
+            lines.append("Check the harness and provider setup. The service is running but a request failed.")
+            if data.get("iron"):
+                lines.append("Check access on the Iron proxy host.")
+            else:
+                command = "setup" if kind == "pi" else "inference configure"
+                lines.append(f"When work is idle, run these in order\n  buzz-server stop {ident}\n  buzz-server {command} {ident}")
+        elif data["buzz_response_verified"]:
+            from .fleet import stamp
+            lines.append(f"Signed Buzz reply verified at {stamp(reply['observed_at'])}.")
+        elif reply["outcome"] == "operator_confirmed" and not reply["stale"]:
+            lines.append("You confirmed a reply in Buzz. Signatures unchecked.")
+        else:
+            message = "An earlier reply is historical." if reply["observed_at"] else "No fresh reply checked yet."
+            lines.append(f"{message} Try\n  buzz-server check {ident}")
+    elif wanted == "running" and operation in ("start", "restart"):
+        lines.append(f"Check for a reply in Buzz\n  {FIRST_REPLY_URL}")
+    elif wanted == "stopped" and operation == "status":
+        if data.get("setup_pending") == "unknown":
+            lines.append("Setup details unreadable. Check your private state before starting.")
+        elif data.get("setup_pending"):
+            lines.append(f"Continue setup with\n  buzz-server setup {ident}")
+        else:
+            lines.append(f"When ready, run buzz-server start {ident}")
+    if data.get("autostart_unverified") and data["runtime_started"]:
+        lines.append(f"Automatic start after reboot is unconfirmed. Check buzz-server fleet {ident}")
+
+    if operation in {"status", "prompt"}:
+        deployment = data.get("deployment", {})
+        if revision := deployment.get("prompt_revision"):
+            lines.append(f"Instructions · approved snapshot {revision}")
+            if plan := deployment.get("charter_plan"):
+                lines.append(f"Check the shared instructions with buzz-server charter status {plan}")
+        else:
+            lines.append("Buzz Server prompt source: agent configuration.")
+        if policy := data["configuration"]["sender_policy"]:
+            who = {"owner-only": "you and verified agents you own",
+                   "allowlist": f"you, verified agents you own and {policy['allowlist_count']} listed keys",
+                   "anyone": "any eligible sender in joined channels"}
+            lines.append(f"Who can message · {who[policy['mode']]}")
+        if grant := data["configuration"].get("owner_grant"):
+            lines.append(enrollment.describe(grant))
+    if operation == "worker":
+        selected = data["deployment"]["selected_worker"]
+        lines.append(f"Worker {selected['version']} selected." if selected else "Original worker selected.")
+    if data.get("iron"):
+        from . import iron
+        lines.extend(iron.describe(data["iron"]))
+    return "\n".join(lines)
+
+
+def render(operation, data, *, verbose=False):
+    if operation == "home":
+        from . import fleet
+        return fleet.welcome(data, verbose=verbose)
+    if operation == "prepare":
+        from . import pi_tools
+        if data.get("declined"):
+            return "No host changes. Run buzz-server prepare when you're ready."
+        next_step = ("\nNext, run buzz-server setup" if data["ready"] else "" if data["blocked"]
+                     else "\nFor an installation offer, run buzz-server prepare in a terminal.")
+        return pi_tools.describe(data, verbose=verbose) + next_step
+    if operation in {"check", "setup"}:
+        if "outcome" in data:
+            from . import first_reply
+            return first_reply.render(data, setup=operation == "setup")
+        return data["message"]
     if operation == "maintain":
         from . import maintenance_cli
         return maintenance_cli.render(data)
@@ -629,7 +892,7 @@ def render(operation, data):
                 f"Finish with buzz-server iron connect {data['id']} --resume.")
     if operation == "fleet":
         from . import fleet
-        return fleet.render(data)
+        return fleet.render(data, verbose=verbose)
     if operation == "iron":
         from . import iron
         return iron.render(data)
@@ -639,8 +902,12 @@ def render(operation, data):
     if operation == "owner":
         return enrollment.render(data)
     if operation == "list":
+        if data.get("state_missing"):
+            return "State directory missing. Check your login. For a new installation, run buzz-server setup"
         if not data["agents"]:
-            return "No managed agents."
+            return "No managed agents. Get started with buzz-server setup"
+        if not verbose:
+            return "\n".join(service_summary("list", a).splitlines()[0] for a in data["agents"])
         return "\n".join(f"{a['id']}  observed {a['service_state']}  operator requested {a['desired']}  identity={a['identity']}" for a in data["agents"])
     if operation == "logs":
         return "\n".join(f"{e['time']} {e['event']}" for e in data["events"]) or "No lifecycle events yet."
@@ -658,12 +925,11 @@ def render(operation, data):
             name = data["service_account"]["name"]
             if "pi" in data:
                 return (f"Dedicated-account preflight passed for {name}.\n{pi.render(data['pi'])}\n"
-                        f"{DOCTOR_SCOPE}\nFor a new identity, run buzz-server create AGENT --account {name} --harness pi.\n"
-                        "For an existing standalone buzz-acp identity, run buzz-server adopt preview --help.")
+                        f"{DOCTOR_SCOPE}\nCreate or continue with\n  buzz-server setup --account {name}")
             return (f"Dedicated-account preflight passed for {name}. Account layout and system manager reachability verified.\n"
                     f"Runtime tools were not checked. {DOCTOR_SCOPE}\n"
-                    f"Check Pi with buzz-server doctor --account {name} --harness pi.\n"
-                    f"Then run buzz-server create AGENT --account {name} or add --harness goose for bundled Goose.")
+                    f"For Pi, continue with buzz-server setup --account {name}\n"
+                    f"For Goose, run buzz-server create AGENT --account {name} --harness goose")
         return ("Local preflight passed. The systemd user manager and local Buzz, buzz-acp, Goose and "
                 f"OpenSSL secp256k1 interfaces were verified.\nGoose executable: {data['goose_path']}\n{DOCTOR_SCOPE}")
     if "service_state" in data:
@@ -685,9 +951,19 @@ def render(operation, data):
         if "hold" in data or operation == "release":
             from . import hold
             return hold.render(data)
+        if not verbose and operation not in {"create", "show", "diagnostics"}:
+            return service_summary(operation, data)
         heading = (f"{data['id']}: created and left stopped." if operation == "create" else
                    f"{data['id']}: systemd reports {data['service_state']}; operator requested {data['desired']}.")
         lines = [heading, f"Buzz identity: {data['identity']}", f"Service account: {data['service_account']['name']}"]
+        if data.get("stop_unverified"):
+            lines.append(f"Complete stop unconfirmed. Retry buzz-server stop {data['id']}")
+        if data.get("autostart_unverified"):
+            lines.append("Automatic start after reboot unconfirmed.")
+        if action := unfinished_edit(data):
+            lines.append(action)
+        elif data.get("setup_pending") in ("admit", "connect") and not data.get("stop_unverified"):
+            lines.append(f"Continue setup with buzz-server setup {data['id']}")
         kind = data["configuration"]["harness"]
         if kind != "goose":
             lines.append(f"Harness: {config.HARNESS_NAMES[kind]} (host-installed).")
@@ -710,7 +986,8 @@ def render(operation, data):
             lines.append(f"To link an owner publicly before starting, run buzz-server owner request {data['id']} (optional).")
             if kind == "pi":
                 lines.append("Using Iron Proxy? Skip direct sign-in and follow docs/iron.md before starting.")
-            lines.append(f"Next, run buzz-server inference configure {data['id']}. Follow docs/quickstart.md for relay admission before first start.")
+                lines.append(f"For a direct OpenAI-compatible model, run buzz-server setup {data['id']}.")
+            lines.append(f"For native sign-in, run buzz-server inference configure {data['id']}.")
         elif "startup" in data:
             from .account_lifecycle import render_diagnostics, render_startup
             lines.extend(render_startup(data))
@@ -741,9 +1018,16 @@ def render(operation, data):
             else:
                 lines.append(f"Use {command} to change the configured prompt.")
         if operation in {"start", "restart"}:
-            lines.append(f"To verify a reply in Buzz, follow {FIRST_REPLY_URL}")
+            lines.append(f"Check the reply with buzz-server check {data['id']}" if "startup" in data
+                         else f"To verify a reply in Buzz, follow {FIRST_REPLY_URL}")
         return "\n".join(lines)
     if operation == "inference":
+        if data.get("provider_answered"):
+            ident = data["id"]
+            command = (f"adopt status {ident}" if data.get("adoption_active") else
+                       f"recover status {ident}" if data.get("recovery_active") else f"setup {ident}")
+            return (f"The model answered. Saved the connection privately for {ident}.\n"
+                    f"{ident} is still stopped. Continue with\n  buzz-server {command}")
         if data.get("adoption_active"):
             return (f"{data['id']} · Pi setup closed. Confirm access and model selection privately.\n"
                     f"Keep Pi stopped until the source is excluded. Run buzz-server adopt status {data['id']}.")
@@ -766,42 +1050,57 @@ def render(operation, data):
     if operation == "dependencies":
         return "Refreshed private tools: " + ", ".join(data["dependencies_refreshed"]) + "."
     if operation == "install":
-        lines = [f"Installed Buzz Server {data['version']} at {data['prefix']}."]
+        home = Path.home().absolute()
+        prefix = Path(data["prefix"])
+        standard = prefix == home / ".local/buzz-server-cli"
+        command = "~/.local/bin/buzz-server" if standard else shlex.quote(str(prefix / "bin/buzz-server"))
+        paths = data.get("paths")
+        if paths:
+            for option, path, usual in zip(("--state-dir", "--unit-dir"), paths,
+                                           (home / ".local/share/buzz-server", home / ".config/systemd/user")):
+                if Path(path).absolute() != usual:
+                    command += f" {option} " + shlex.quote(str(Path(path).absolute()))
+        lines = [f"Installed Buzz Server {data['version']}. No services started."]
         if data.get("dependencies_installed"):
-            lines.append("Installed private tools: " + ", ".join(data["dependencies_installed"]) + ".")
+            lines.append("Private tools ready · " + ", ".join(data["dependencies_installed"]))
         if data.get("dependency_error"):
             lines.append(data["dependency_error"])
         if data["missing_runtime_tools"]:
-            lines.append("Missing runtime tools: " + ", ".join(data["missing_runtime_tools"]) + ".")
-            lines.append("Install prerequisites yourself: https://github.com/block/buzz/releases/tag/desktop-v0.5.30 and https://github.com/aaif-goose/goose/releases/tag/v1.60.2; see docs/releases.md.")
-        lines.append("Next: run buzz-server doctor, then follow docs/quickstart.md. No services were started.")
-        if Path(data["prefix"]) != Path.home().absolute() / ".local/buzz-server-cli":
-            lines.append("For a custom prefix, use its bin/buzz-server launcher; see docs/releases.md.")
+            lines.append("Missing worker tools · " + ", ".join(data["missing_runtime_tools"]))
+            if verbose:
+                lines.append("See https://github.com/block/buzz/releases/tag/desktop-v0.5.30 and https://github.com/aaif-goose/goose/releases/tag/v1.60.2.")
+        lines.append("Create or continue an agent" + (" with this custom prefix" if not standard else ""))
+        lines.append("  " + command + " setup" if command.isprintable() else "  Check your launcher in docs/releases.md.")
+        if verbose and str(prefix).isprintable():
+            lines.append(f"Installation directory · {prefix}")
         return "\n".join(lines)
     return json.dumps(data, indent=2)
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if not argv:
+    if not argv and not terminal.interactive():
         print(__version__)
         return 0
     structured = "--json" in argv
     operation = "unknown"
     try:
         args = parser().parse_args(argv)
+        if args.operation is None:
+            if args.json or not terminal.interactive():
+                raise Error("usage", "Choose a command. Try buzz-server --help.")
+            args.operation = "home"
         operation = args.operation
         structured = args.json
         prefix = release.location()
         ordinary = operation not in ("install", "update", "uninstall", "version", "account-plan")
-        if (operation not in {"adopt", "move", "recover", "fleet", "monitor", "iron", "hold", "release", "charter", "maintain"}
-                and (operation != "doctor" or not args.account)
-                and (operation != "inference" or args.inference_operation != "remind")):
+        # Never delay a stop or interrupt inspection, setup or a reply check.
+        if operation in release.OFFER_COMMANDS:
             release.before_command(prefix, operation, structured,
                                    sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(),
                                    args.state_dir, args.unit_dir, argv)
         guard = release.locked(prefix, shared=True) if prefix and ordinary else contextlib.nullcontext()
-        with guard:
+        with guard, terminal.session(verbose=args.verbose):
             if prefix and ordinary:
                 m = release.manifest(prefix)
                 release.binding(m, args.state_dir, args.unit_dir)
@@ -809,14 +1108,23 @@ def main(argv=None):
         if structured:
             print(json.dumps({"schema_version": 1, "operation": operation, "ok": True, "data": data}, sort_keys=True))
         else:
-            print(render(operation, data))
+            message = render(operation, data, verbose=args.verbose)
+            if message:
+                if operation in {"status", "show", "stop", "start", "restart", "setup", "check", "prepare", "inference"} and terminal.interactive():
+                    message = terminal.wrap(message)
+                print(message)
             if operation in ("doctor", "status") and os.path.lexists(Path(args.unit_dir) / release.RETIRED_UNIT):
                 print(f"Warning: {release.RETIRED_UNIT} is still installed and may keep restarting. "
                       "Follow https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#already-upgraded",
                       file=sys.stderr)
         return 0
     except KeyboardInterrupt:
-        code, message = "interrupted", "Operation interrupted. No successful setup or Buzz reply is claimed."
+        code, message = "interrupted", "Interrupted. Run buzz-server fleet to check the current state."
+        if operation == "prepare":
+            message = "Paused. Some tools may already be installed. Continue with buzz-server prepare"
+        if operation in {"setup", "check"}:
+            command = f"{operation} {args.id}" if args.id else operation
+            message = f"Paused. Pick up from the last saved step with buzz-server {command}."
     except Error as e:
         code, message = e.code, str(e)
     except (OSError, UnicodeError, ValueError, TypeError, KeyError):
@@ -830,5 +1138,13 @@ def main(argv=None):
             message += f"\nPreflight did not complete. {DOCTOR_SCOPE}"
         elif operation == "update":
             heading = "Could not change interactive update offers" if args.auto else "Buzz Server update failed"
+        elif operation == "setup" and args.id and f"buzz-server setup {args.id}" not in message and code in {
+                "prerequisite_missing", "setup_paused", "provider_changed", "account_command_failed", "private_input",
+                "local_failure", "stage_failed", "setup_progress"}:
+            account = args.account if code in {"prerequisite_missing", "setup_paused"} else None
+            option = f" --account {account}" if account and re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", account) else ""
+            message += f"\nTo continue, run\n  buzz-server setup {args.id}{option}"
+        elif code == "not_found":
+            message = "I couldn't find that agent here. Check your login and run buzz-server fleet."
         print(f"{heading} [{code}]: {message}", file=sys.stderr)
     return 1

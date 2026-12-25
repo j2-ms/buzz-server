@@ -363,9 +363,9 @@ class DependencyTests(unittest.TestCase):
         with (patch.object(d, 'paths', return_value={'buzz': '/usr/bin/buzz', 'buzz-acp': None, 'goose': None}),
               patch.object(d, 'interactive', return_value=True), patch('builtins.input', return_value='no') as ask,
               patch('sys.stderr', output)):
-            d.install(self.store, opted=False, skip=False, structured=False)
+            d.install(self.store, opted=False, skip=False, structured=False, verbose=True)
         for value in ('/usr/bin/buzz', 'missing', 'ACP adapter', 'desktop-v0.5.30', 'v1.60.2',
-                      str(self.store.root / 'tools/bin/goose'), 'no sudo', 'no sudo, desktop installation, services'):
+                      str(self.store.root / 'tools/bin/goose'), 'No sudo or service changes'):
             self.assertIn(value, output.getvalue())
         ask.assert_called_once_with('Install missing tools? [Y/n] ')
 

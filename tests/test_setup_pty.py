@@ -1,0 +1,187 @@
+"""Installed setup across logins, real private prompts and a loopback model."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import textwrap
+import time
+from unittest.mock import patch
+from uuid import uuid4
+
+from buzz_server import accounts, first_reply, identity, profile, release
+from buzz_server.account_commands import Commands
+from buzz_server.storage import Store, read_json, write_json
+import test_account_supervisor
+import test_first_reply_query
+import test_pi_provider as provider
+import test_setup
+import test_update_pty
+
+
+@contextlib.contextmanager
+def synthetic_host(root):
+    """Only the fixture zipapp imports this. Keep manager state between launches."""
+    fixture = test_setup.HostFixture()
+    fixture.setUp()
+    host = fixture.host
+    service = provider.Account(root, "dedicated", resume=True)
+    host.initial_identity = read_json(service.root / "definition.json")["identity"]
+    bindings = accounts.Bindings(Store(root / "buzz-server", create=False))
+    model = host.model = test_account_supervisor.FakeCommands(bindings.root)
+    model.binding = bindings.expected("trial", host.entry)
+    commands = Commands(bindings, model.binding)
+    model.unit_path, model.stage_path = commands.unit_path, commands.stage_path
+    model.overrides["InvocationID"] = "12" * 16
+    state = root / "manager.json"
+    if state.exists():
+        saved = read_json(state)
+        model.loaded = True
+        model.files[model.unit_path] = model.loaded_definition = saved["unit"].encode()
+        model.enabled, model.active = saved["enabled"], saved["active"]
+        host.target_doc = saved["target"]
+        host.deployment_files = {Path(path): (root / f"file-{i}").read_bytes()
+                                 for i, path in enumerate(saved["files"])}
+
+    original = Commands.target
+
+    def target(commands, program, *, input, **options):
+        if program.endswith("\nprovider_main()\n"):
+            binding, request = json.loads(input)
+            assert binding == commands.binding.document() and binding["id"] == service.binding.id
+            return service.target(program, input=json.dumps([service.binding.document(), request]).encode())
+        if program.endswith(first_reply.QUERY):
+            mention, reply = read_json(root / "events")
+            parent = json.loads(input)[6]
+            assert parent in (None, mention["id"])
+            return profile.json_bytes(mention if parent is None else reply)
+        return original(commands, program, input=input, **options)
+
+    try:
+        with patch.object(Commands, "target", target):
+            yield
+    finally:
+        if model.effects:
+            for i, data in enumerate(host.deployment_files.values()):
+                (root / f"file-{i}").write_bytes(data)
+            write_json(state, {"unit": model.loaded_definition.decode(), "enabled": model.enabled,
+                               "active": model.active, "effects": model.effects, "target": host.target_doc,
+                               "files": list(map(str, host.deployment_files))})
+        fixture.doCleanups()
+
+
+class SetupPtyTests(provider.Loopback):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, HOME=str(self.root), XDG_DATA_HOME=str(self.root),
+                                     XDG_CONFIG_HOME=str(self.root), COLUMNS="44"))
+        self.store = Store(self.root / "buzz-server")
+        self.service, doc = provider.dedicated(self.root)
+        self.events = test_first_reply_query.SignedReplyTest()
+        self.events.owner = identity.generate()
+        self.events.agent = (self.service.root.joinpath("identity.key").read_text(), doc["identity"])
+        self.events.channel = str(uuid4())
+        doc["config"]["owner"] = self.events.owner[1]
+        write_json(self.service.root / "definition.json", doc)
+        here = Path(__file__).resolve().parent
+        source, archive, prefix = self.root / "source", self.root / "test.pyz", self.root / "cli"
+        shutil.copytree(here.parent / "buzz_server", source / "buzz_server")
+        entry = (here.parent / "entry.py").read_text()
+        (source / "entry.py").write_text(
+            f"import sys\nfrom pathlib import Path\nsys.dont_write_bytecode = True\nsys.path.append({str(here)!r})\n"
+            f"from test_setup_pty import synthetic_host\nwith synthetic_host(Path({str(self.root)!r})):\n"
+            + textwrap.indent(entry, "    "))
+        release.build(source, archive, "1.0.0")
+        release.install(archive, prefix, self.store.root, self.root / "systemd/user")
+        self.launcher = prefix / "bin/buzz-server"
+
+    def drive(self, *args, steps=()):
+        pending = list(steps)
+        offset = 0
+
+        def respond(fd, output):
+            nonlocal offset
+            if pending and (start := output.find(pending[0][0], offset)) >= 0:
+                marker, answer = pending.pop(0)
+                offset = start + len(marker)
+                if callable(answer):
+                    answer = answer(output)
+                os.write(fd, answer.encode() + b"\n")
+
+        try:
+            code, output = test_update_pty.UpdatePtyTests().terminal([self.launcher, *args], observe=respond)
+        except subprocess.TimeoutExpired:
+            step = pending[0][0] if pending else b"exit"
+            self.fail(f"Timed out waiting for {step!r}")
+        text = output.decode()
+        private = ("SYNTHETIC-PRIVATE", self.events.agent[0], *self.events.owner,
+                   str(self.root), "/home/fixture", "/var/lib/buzz-server")
+        self.assertFalse(any(value in text for value in private), "Private input or a host path was printed")
+        self.assertEqual(code, 0, text)
+        if pending:
+            self.fail(f"Exited before the prompt {pending[0][0]!r}")
+        return text
+
+    def send_reply(self, output):
+        # Sign the code actually shown in the terminal, independently of the CLI's saved check.
+        self.events.code = re.search(rb"honey-[0-9a-f]{16}", output).group().decode()
+        now = int(time.time())
+        pair = self.events.pair(content="@Trial " + first_reply.request(self.events.code), sent=now, answered=now)
+        write_json(self.root / "events", pair)
+        return "c"
+
+    def test_setup_pause_resume_and_signed_reply(self):
+        home = self.drive()
+        self.assertIn("first agent", home)
+        self.assertIn("buzz-server setup", home)
+        paused = self.drive("setup", steps=[
+            (b"Short ID", "trial"), (b"Existing Linux account", "fixture"), (b"Name people", "Trial"),
+            (b"Your public key (", self.events.owner[1]), (b"Community relay URL", test_setup.RELAY),
+            (b"Instructions (hidden", test_setup.PROMPT), (b"Create this agent?", "yes"),
+            (b"API base URL", self.url), (b"Model ID", provider.MODEL),
+            (b"API key (hidden", "SYNTHETIC-PRIVATE-rejected"), (b"[y/N/back]", "yes"),
+            (b"API key (hidden", provider.KEY), (b"[y/N/back]", "yes"), (b"[y/N]", "")])
+        self.assertIn("denied access", paused)
+        self.assertEqual(paused.count("Sudo may ask"), 1)
+        self.assertEqual(paused.count("Model ID"), 1)
+        self.assertIn("trial stays stopped", paused)
+        self.assertIn(self.events.agent[1], paused)
+        saved = read_json(self.root / "manager.json")
+        self.assertFalse(saved["active"] or saved["enabled"] or {"start", "enable"} & set(saved["effects"]))
+        self.assertEqual(saved["target"]["desired"], "stopped")
+        prompt, = (i for i, path in enumerate(saved["files"]) if Path(path).name == "prompt")
+        self.assertTrue((self.root / f"file-{prompt}").read_bytes() == test_setup.PROMPT.encode())
+        self.assertEqual(read_json(self.service.pi / "settings.json"),
+                         {"defaultProvider": "buzz-server", "defaultModel": provider.MODEL})
+        self.assertIn("buzz-server setup trial", self.drive())
+        resumed = self.drive("setup", "trial", steps=[(b"[y/N]", "yes"), (b"[c]heck", self.send_reply)])
+        self.assertIn("start trial and enable it after reboot?", " ".join(resumed.split()))
+        self.assertIn(self.events.agent[1], resumed)
+        self.assertIn("trial answered!", resumed)
+        self.assertIn("while signed out", " ".join(resumed.split()))
+        self.assertIn("buzz-server check trial", resumed)
+        self.assertIn("Sign out, then send the @mention", " ".join(resumed.split()))
+        self.assertIn(first_reply.request(self.events.code), resumed.splitlines())
+        self.assertEqual(resumed.count("Sudo may ask"), 1)
+        saved = read_json(self.root / "manager.json")
+        self.assertTrue(saved["active"] and saved["enabled"])
+        self.assertEqual(saved["effects"].count("start"), 1)
+        self.assertEqual(self.counts, {"requests": 2, "unauthorized": 1, "shell_calls": 0})
+        self.assertIn("signed reply verified", self.drive())
+
+    def test_redirected_setup_refuses_before_creation(self):
+        for flags in ([], ["--json"]):
+            result = subprocess.run([self.launcher, *flags, "setup"], input=b"yes\n", capture_output=True, timeout=8)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+            if flags:
+                response = json.loads(result.stderr)
+                self.assertEqual((response["schema_version"], response["operation"], response["ok"]),
+                                 (1, "setup", False))
+                self.assertEqual(response["error"]["code"], "interactive_required")
+            else:
+                self.assertIn(b"Error [interactive_required]", result.stderr)
+        self.assertFalse((self.store.root / "accounts").exists())
+        self.assertFalse((self.root / "manager.json").exists())
+        self.assertEqual(self.counts["requests"], 0)

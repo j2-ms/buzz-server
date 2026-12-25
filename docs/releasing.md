@@ -8,6 +8,10 @@ Approval for one action does not authorize the others.
 Never use a GitHub draft or prerelease as a test channel for the updater.
 Keep the retired v0.10.0 Desktop candidate unpublished and preserve historical assets.
 
+For the guided Pi setup milestone, [watch a newcomer try the candidate](first-run-trial.md).
+Keep the observations separate from installed CLI tests and loopback
+checks. Repeat the trial after fixing avoidable detours.
+
 ## Build and compare offline
 
 1. Choose a numeric `X.Y.Z`. Update `__version__` in

@@ -12,10 +12,11 @@ import tempfile
 import time
 
 from . import config, dependencies, enrollment, hold, iron, iron_route, observations, pi, worker_payload
-from .accounts import Bindings
+from .accounts import Bindings, note_setup
 from .account_commands import Commands
 from .account_deployment import Deployment, SUFFIX as DEPLOYMENT_SUFFIX
 from .account_supervisor import AccountSystemd
+from .supervisor import service_warnings
 from .errors import Error
 from .runtime import STARTUP_EXIT, check_harness
 from .storage import read_json, read_private, write_json
@@ -104,6 +105,18 @@ def adoption_active(store, doc):
         return False
     from .adoption_record import pending
     return pending(store, doc["id"])
+
+
+def guard_edits(doc, op):
+    """Recheck holds and incomplete edits on each attended operation."""
+    hold.guard(doc, op)
+    if doc.get("profile_change_pending") and op not in {"profile", "configure", "stop", "delete", "show", "status"}:
+        raise Error("configuration_incomplete", "Retry profile set from the operator terminal with the same profile or supply a complete configuration.")
+    if doc.get("owner_change_pending") and op not in {"owner", "stop", "delete", "show", "status"}:
+        raise Error("enrollment_incomplete", "Retry owner enroll or run owner clear before starting or changing the worker.")
+    # Permit grant repair while stopped, keeping the policy retry mandatory before start.
+    if doc.get("sender_policy_pending") and op not in {"configure", "owner", "stop", "delete", "show", "status"}:
+        raise Error("configuration_incomplete", f"Retry the original buzz-server configure {doc['id']} --config PATH command before starting or changing the worker.")
 
 
 def load(bindings, ident):
@@ -396,7 +409,7 @@ class Lifecycle:
                 "retry": ("ended" if service == "failed" else "pending" if retrying
                           else "waiting" if service == "activating" else None)}
 
-    def view(self, doc, state=None):
+    def view(self, doc, state=None, *, guidance=False):
         self.deployment.guard(None)
         if "hold" in doc:
             state = hold.system_state(self, doc)
@@ -405,10 +418,13 @@ class Lifecycle:
         startup = self.startup(state, raw)
         current = state["ActiveState"] in {"active", "activating"} and int(state["MainPID"]) > 1
         diagnostics = observations.parse(raw, current=current)
-        reply = doc.get("reply_observation")
-        diagnostics["reply"] = (observations.observed("operator_confirmed", reply["observed_at"],
-                                current=current and reply["invocation"] == invocation(state)
-                                and reply["revision"] == doc["revision"]) if reply else observations.observed())
+        from .first_reply import latest
+        evidence, reply = latest(self.bindings.store, doc)
+        diagnostics["reply"] = (observations.observed(evidence, reply["observed_at"],
+                                current=current and state["ActiveState"] == "active" and doc["desired"] == "running"
+                                and reply["invocation"] == invocation(state) and reply["revision"] == doc["revision"])
+                                if reply else observations.observed())
+        verified = evidence == "signed_reply" and not diagnostics["reply"]["stale"]
         deployment = self.deployment.report(startup["local_runtime"] == "ready")
         kind = doc.get("harness", "goose")
         prompt_source = "approved_snapshot" if deployment["prompt_revision"] else "agent_configuration"
@@ -417,7 +433,7 @@ class Lifecycle:
             options = dict.fromkeys(options)
         return {"id": doc["id"], "identity": doc["identity"], "revision": doc["revision"],
                 "desired": doc["desired"], "service_state": state["ActiveState"], "service_result": state.get("Result", "unknown"),
-                "runtime_started": startup["local_runtime"] == "ready", "buzz_response_verified": False, "startup": startup,
+                "runtime_started": startup["local_runtime"] == "ready", "buzz_response_verified": verified, "startup": startup,
                 "service_account": {"uid": self.binding.uid, "name": self.binding.account},
                 "configuration": {"harness": kind, "provider": kind + "-managed", "model": None,
                                   **({"tool_permissions": pi.permissions()} if kind == "pi" else {}),
@@ -432,6 +448,7 @@ class Lifecycle:
                    if adoption_active(self.bindings.store, doc) else {}),
                 **({"retired": True} if "retired" in doc else {}),
                 "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
+                **(service_warnings(doc, state) if guidance else {}),
                 **({"iron": iron.report(doc, state)} if "iron" in doc else {})}
 
     def desired(self, doc, value):
@@ -443,7 +460,7 @@ class Lifecycle:
         self.supervisor.inspect()
         self.deployment.validate(self.supervisor)
         self.desired(doc, "running")
-        self.commands.progress("Asking systemd to start the service and waiting for startup.")
+        self.commands.progress(f"Starting {doc['id']} and checking readiness…")
         if trial:
             if self.supervisor.inspect()["ActiveState"] == "failed":
                 self.supervisor.control("reset-failed")
@@ -522,14 +539,7 @@ class Lifecycle:
         if op in {"hold", "release"}:
             self.deployment.guard(None)
             return hold.system_change(self, doc, op)
-        hold.guard(doc, op)
-        if doc.get("profile_change_pending") and op not in {"profile", "configure", "stop", "delete", "show", "status"}:
-            raise Error("configuration_incomplete", "Retry profile set from the operator terminal with the same profile or supply a complete configuration.")
-        if doc.get("owner_change_pending") and op not in {"owner", "stop", "delete", "show", "status"}:
-            raise Error("enrollment_incomplete", "Retry owner enroll or run owner clear before starting or changing the worker.")
-        # Permit grant repair while stopped, keeping the policy retry mandatory before start.
-        if doc.get("sender_policy_pending") and op not in {"configure", "owner", "stop", "delete", "show", "status"}:
-            raise Error("configuration_incomplete", f"Retry the original buzz-server configure {doc['id']} --config PATH command before starting or changing the worker.")
+        guard_edits(doc, op)
         if op in {"worker", "prompt"}:
             return self.deployment.change(args, doc, op + " " + args.deployment_operation)
         if op == "stop" and self.deployment.record and self.deployment.record["pending"]:
@@ -543,7 +553,7 @@ class Lifecycle:
         if op == "owner":
             return enrollment.manage(args, doc, self.supervisor, self.save, self)
         if op in {"show", "status"}:
-            return self.view(doc)
+            return self.view(doc, guidance=not getattr(args, "json", True))
         if op == "diagnostics":
             state = self.supervisor.inspect()
             token = invocation(state)
@@ -554,10 +564,13 @@ class Lifecycle:
             return self.view(doc, state)
         if op == "start":
             self.commands.authenticate()
-            return self.start(doc)
+            result = self.start(doc)
+            note_setup(self.bindings.store, doc, "done")
+            return result
         if op == "stop":
             self.commands.authenticate()
             self.stop(doc)
+            note_setup(self.bindings.store, doc, "done")
             return self.view(doc)
         if op == "configure":
             candidate, prompt = self.configuration(doc, args.config)
@@ -583,11 +596,12 @@ class Lifecycle:
             if "iron" in doc:
                 raise Error("iron_required", "Native setup cannot guarantee the required Iron route. Manage provider access on the proxy host.")
             if doc["desired"] != "stopped":
-                raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
+                raise Error("stop_required", f"Wait for current work to finish, then run buzz-server stop {doc['id']} before provider setup.")
             self.commands.authenticate()
             if not self.supervisor.stopped():
-                raise Error("stop_required", "Explicitly stop and verify this system unit before provider setup.")
+                raise Error("stop_required", f"I couldn't verify a clean stop. Run buzz-server stop {doc['id']} before provider setup.")
             if doc.get("harness") == "pi":
+                note_setup(self.bindings.store, doc, "done")
                 hint = "" if "adoption_pending" in doc else " For Iron, quit without signing in and follow docs/iron.md."
                 self.commands.progress("In Pi, use /login to sign in, /model to choose a model and /quit to finish." + hint)
             self.target("inference", {"identity": doc["identity"]}, terminal=True)

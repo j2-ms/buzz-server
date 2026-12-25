@@ -149,7 +149,7 @@ From your unprivileged operator login, substitute your agent ID for
 
 - **New agent.** Follow [dedicated Pi creation](quickstart.md#create-and-configure)
   through the account and tools check and creation. Leave it stopped.
-- **Existing agent.** Check `buzz-server status assistant` for the expected
+- **Existing agent.** Check `buzz-server status assistant --verbose` for the expected
   account, key and Pi harness. Wait for work to finish, run
   `buzz-server stop assistant` and confirm shutdown before changing files
   or access. Review and remove earlier provider access separately.

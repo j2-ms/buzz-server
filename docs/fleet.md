@@ -4,8 +4,15 @@ To act on this inventory, [work through sign-ins](renew.md) or
 [preview worker upgrades](maintenance.md). Each workflow keeps a private
 receipt so you can reconnect without repeating a service change.
 
-From the operator login, start with the whole host, narrow the report to
-items that need attention, then inspect one agent.
+Run `buzz-server` from your usual operator login for a short local
+overview. It points to interrupted setups, current reply checks and the
+next action for agents needing attention. A deliberate stop is a normal
+state. Use `buzz-server setup` to add another agent with a new ID and
+dedicated account. If output is redirected, the bare command prints the
+version for compatibility.
+
+To see the whole host, narrow the report to alerts or inspect one
+agent, use the following commands. Replace `assistant` with your agent ID.
 
 ```sh
 buzz-server fleet
@@ -13,7 +20,12 @@ buzz-server fleet --attention
 buzz-server fleet assistant
 ```
 
-These commands read local records and systemd. They skip update offers,
+Add `--verbose` to the overview or fleet command for details about each
+agent. Use `buzz-server list --verbose` for all the public keys.
+For one agent, `buzz-server status assistant` shows the active instructions
+by source or approved revision. The CLI keeps the text private.
+
+The overview, fleet, list and status read local records and systemd. They skip update offers,
 sudo, target logins, private provider settings, relay traffic and model
 requests. An unreadable entry stays in the report and doesn't hide its
 neighbors. Check **Coverage incomplete** before relying on the totals.
@@ -21,6 +33,10 @@ The scan covers this operator's state directory. Other installations,
 deleted agents and services outside Buzz Server are outside its scope.
 Terminal headings use color when supported. Set `NO_COLOR=1` for plain
 output. Pipes and JSON always use plain output.
+
+To verify a new thread, run [`buzz-server check assistant`](first-reply.md).
+Choosing **c** uses sudo to read the mention and reply from the relay
+as the agent. Sending a test mention in Buzz may use model credits.
 A concurrent start, stop or configuration change can span a scan. Run it
 again after the change settles.
 
@@ -130,12 +146,12 @@ follow the [stopped-agent setup procedure](quickstart.md#renew-provider-access).
   an inactive worker are historical. A quiet connection can go stale.
   Same-account workers report local startup via their readiness marker.
   Detailed relay and reply observations are unavailable there.
-- **Reply.** For an explicit check, follow [First reply](quickstart.md#first-reply).
-  After seeing a new threaded reply from the dedicated agent, run
-  `buzz-server diagnostics confirm-reply assistant`. The report shows when
-  the operator recorded it. A changed worker invocation or configuration
-  revision makes it historical. The CLI doesn't independently verify that
-  message or send a test during a scan.
+- **Reply.** [Check a new thread](first-reply.md) to verify both signatures
+  and the reply in context. If you could only confirm it by sight, you can
+  record that observation with `buzz-server diagnostics confirm-reply assistant`.
+  Skip this manual step after a signed check. A changed worker invocation
+  or configuration revision makes the evidence historical. A fleet scan
+  never sends a test.
 - **Versions.** A [dedicated deployment](service-accounts.md#maintain-an-existing-agent)
   can record a selected worker, a running worker and bundled Buzz and Goose
   versions. Original unversioned workers stay unknown. The same-account

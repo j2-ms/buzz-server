@@ -8,6 +8,7 @@ agent, use the [operator guide](quickstart.md#if-no-reply-appears).
 
 | Change | Additional checks |
 | --- | --- |
+| Guided Pi setup and first reply | [Newcomer trial and repeatable checks](first-run-trial.md) |
 | Install or update | [Bootstrap](#first-install-bootstrap-checks) · [Update consent](#installed-cli-and-update-consent-offline) · [Disposable lifecycle](#disposable-lifecycle-test) · [Release acceptance](#release-candidate-acceptance) |
 | Accounts and workers | [Dedicated accounts](#dedicated-account-offline-checks) · [Deployments](#worker-and-prompt-deployment) · [Worker qualification](#qualify-a-dedicated-worker-release) |
 | Provider or relay | [Goose](#goose-focused-offline-checks) · [Harnesses, Pi reboot and Iron](integration-tests.md) · [Signed replies](#owner-enrollment-and-signed-replies) |

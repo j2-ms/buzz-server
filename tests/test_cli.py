@@ -22,23 +22,31 @@ from buzz_server.supervisor import PreexistingUnit, Systemd, quote
 class ParserTests(unittest.TestCase):
     def test_command_help(self):
         parser = cli.parser()
-        commands = ('version', 'install', 'update', 'uninstall', 'doctor', 'list', 'create',
-                    'configure', 'show', 'status', 'start', 'restart', 'stop', 'logs', 'delete',
-                    'inference', 'account-plan')
         top = parser.format_help()
-        for command in commands:
+        for command in next(action for action in parser._actions if action.dest == 'operation').choices:
             with self.subTest(command=command):
-                self.assertRegex(top, rf'(?m)^    {command}\s+[A-Z]\S+')
-        for args in ([], ['update']):
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exited:
-                parser.parse_args([*args, '--help'])
-            self.assertEqual(exited.exception.code, 0)
-            help_text = ' '.join(output.getvalue().split())
-            self.assertTrue(help_text.startswith('usage: buzz-server '))
-            for detail in ('buzz-server list', '24 hours', 'Help and version stay offline',
-                           'JSON and redirected runs skip offers', 'update --auto on'):
-                self.assertIn(detail, help_text)
+                self.assertRegex(top, rf'\b{command}\b')
+        for heading in ('Get started', 'Who can reply?', 'Change an agent', 'Fix a problem', 'Maintain or recover'):
+            self.assertIn(heading, top)
+        for command in ('setup', 'status scout', 'check scout', 'stop scout', 'inference connect scout', 'update'):
+            self.assertIn('buzz-server ' + command, top)
+            parser.parse_args(command.split())
+        self.assertIn('--verbose', top)
+        self.assertNotIn('24 hours', top)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exited:
+            parser.parse_args(['update', '--help'])
+        self.assertEqual(exited.exception.code, 0)
+        help_text = ' '.join(output.getvalue().split())
+        self.assertTrue(help_text.startswith('usage: buzz-server update'))
+        for detail in ('buzz-server start scout', '24 hours', 'Help and version stay offline',
+                       'JSON and redirected runs skip offers', 'update --auto on'):
+            self.assertIn(detail, help_text)
+
+    def test_verbose_can_precede_or_follow_the_job(self):
+        for argv in (['--verbose', 'status', 'scout'], ['status', 'scout', '--verbose'],
+                     ['inference', '--verbose', 'connect', 'scout'], ['inference', 'connect', 'scout', '--verbose']):
+            self.assertTrue(cli.parser().parse_args(argv).verbose)
 
     def test_sender_policy_requires_unambiguous_selection(self):
         self.assertTrue(config.valid_sender_policy({"mode": "allowlist", "allowlist": ["01" * 32]}))
@@ -66,7 +74,8 @@ class FakeSystemd:
         pass
 
     def inspect(self, ident):
-        return {"ActiveState": "active" if self.active else "inactive", "MainPID": "10" if self.active else "0", "Result": "success"}
+        return {"ActiveState": "active" if self.active else "inactive", "MainPID": "10" if self.active else "0",
+                "UnitFileState": "enabled" if self.enabled else "disabled", "ControlGroup": "", "Result": "success"}
 
     def stop(self, ident):
         if self.fail_stop:
@@ -125,6 +134,25 @@ class CliTests(unittest.TestCase):
 
     def create(self):
         return self.call("create", "agent", "--config", str(self.config_path))
+
+    def human(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["--state-dir", str(self.root), "--unit-dir", str(self.units), *argv])
+        self.assertEqual(code, 0)
+        return out.getvalue()
+
+    def test_stopped_guidance_requires_disabled_and_empty_unit(self):
+        self.create()
+        self.assertIn("stopped by request", self.human("list"))
+        state = FakeSystemd(None, None).inspect("agent")
+        for change in ({"UnitFileState": "enabled"}, {"MainPID": "123"}, {"ControlGroup": "/unverified"}):
+            with patch.object(FakeSystemd, "inspect", return_value={**state, **change}):
+                self.assertIn("stop unconfirmed", self.human("list"))
+                status = self.human("status", "agent")
+                self.assertIn("buzz-server stop agent", status)
+                self.assertNotIn("buzz-server start", status)
+                self.assertNotIn("stop_unverified", self.call("status", "agent"))
 
     def test_owner_grant_survives_profile_changes_without_changing_sender_policy(self):
         from buzz_server.identity import schnorr_sign, schnorr_verify
@@ -211,6 +239,7 @@ class CliTests(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
              patch("sys.stdin.isatty", return_value=True), \
              patch.object(out, "isatty", return_value=True), patch.object(err, "isatty", return_value=True), \
+             patch("buzz_server.terminal._private_line", side_effect=lambda label: input(label)), \
              patch("builtins.input", side_effect=answers), patch("buzz_server.runtime.tool", return_value="/usr/bin/true"):
             code = cli.main(["--state-dir", str(self.root), "--unit-dir", str(self.units), "create", "agent"])
         return code, out.getvalue(), err.getvalue()
@@ -218,17 +247,17 @@ class CliTests(unittest.TestCase):
     def test_guided_defaults_and_private_files(self):
         old = os.umask(0)
         try:
-            code, out, err = self.guided(["", "", "", "ab" * 32, "wss://relay.example", "", "yes"])
+            code, out, err = self.guided(["", "", "", "ab" * 32, "wss://relay.example", "Test instructions", "yes"])
         finally:
             os.umask(old)
         self.assertEqual(code, 0, err)
         doc = Store(self.root).load("agent")
         self.assertEqual(doc["config"]["profile"], {"name": "agent", "about": "", "avatar": ""})
         prompt = Path(doc["config"]["prompt_file"])
-        self.assertEqual(read_private(prompt), b"You are a helpful assistant.")
+        self.assertEqual(read_private(prompt), b"Test instructions")
         self.assertEqual(prompt.stat().st_mode & 0o777, 0o600)
         self.assertEqual(prompt.parent.stat().st_mode & 0o777, 0o700)
-        self.assertNotIn("You are a helpful assistant.", out)
+        self.assertNotIn("Test instructions", out)
 
     def test_guided_custom_choices_and_unit_conflict(self):
         answers = ["Custom", "Description", "https://example.org/avatar", "ab" * 32,
@@ -246,7 +275,7 @@ class CliTests(unittest.TestCase):
 
     def test_guided_invalid_and_discard_leave_no_agent(self):
         for answers in (["", "", "", "invalid", EOFError()],
-                        ["", "", "", "ab" * 32, "wss://relay.example", "", "no"],
+                        ["", "", "", "ab" * 32, "wss://relay.example", "Test instructions", "no"],
                         ["", "", EOFError()], ["", "", KeyboardInterrupt()]):
             code, _, _ = self.guided(answers)
             self.assertEqual(code, 1)
@@ -263,13 +292,13 @@ class CliTests(unittest.TestCase):
 
     def test_guided_prepare_failure_removes_agent(self):
         with patch("buzz_server.cli.prepare", side_effect=Error("synthetic", "failed")):
-            code, _, _ = self.guided(["", "", "", "ab" * 32, "wss://relay.example", "", "yes"])
+            code, _, _ = self.guided(["", "", "", "ab" * 32, "wss://relay.example", "Test instructions", "yes"])
         self.assertEqual(code, 1)
         self.assertFalse((self.root / "agents/agent").exists())
 
     def test_guided_prompts_do_not_hold_lifecycle_lock(self):
         def answers():
-            for value in ["", "", "", "ab" * 32, "wss://relay.example", "", "yes"]:
+            for value in ["", "", "", "ab" * 32, "wss://relay.example", "Test instructions", "yes"]:
                 self.assertFalse((self.root / ".lock").exists())
                 yield value
 
@@ -359,6 +388,9 @@ class CliTests(unittest.TestCase):
         self.assertTrue(FakeSystemd.active)
         self.assertEqual(self.call("stop", "agent")["desired"], "stopped")
         self.assertFalse(FakeSystemd.active)
+        message = self.human("status", "agent")
+        self.assertIn("buzz-server configure agent", message)
+        self.assertNotIn("buzz-server start", message)
         repaired = self.call("configure", "agent", "--config", str(self.config_path))
         self.assertEqual(repaired["identity"], identity)
         self.assertEqual(repaired["configuration"]["provider"], "goose-managed")

@@ -147,7 +147,7 @@ class BootstrapTests(unittest.TestCase):
     def test_failed_retry_preserves_existing_installation(self):
         fake = self.fake_transport()
         prefix = self.base / 'prefix'
-        args = ['--prefix', str(prefix), '--state-dir', str(self.base / 'state'),
+        args = ['--skip-dependencies', '--prefix', str(prefix), '--state-dir', str(self.base / 'state'),
                 '--unit-dir', str(self.base / 'units')]
         with patch.object(bootstrap, 'fetch', side_effect=fake):
             self.assertEqual(bootstrap.main(args), 0)
@@ -185,9 +185,10 @@ class BootstrapTests(unittest.TestCase):
                       patch.object(bootstrap.sys.stdin, 'isatty', return_value=tty),
                       patch.object(bootstrap.sys.stdout, 'isatty', return_value=tty),
                       patch.object(bootstrap.sys.stderr, 'isatty', return_value=tty)):
-                    self.assertEqual(bootstrap.main([flag, *(['--json'] if structured else [])]), 0)
+                    self.assertEqual(bootstrap.main(['--verbose', flag, *(['--json'] if structured else [])]), 0)
                 command = run.call_args.args[0]
                 self.assertIn(flag, command)
+                self.assertEqual('--verbose' in command, not structured)
                 self.assertEqual(command[:2], ['/usr/bin/python3', '-I'])
                 self.assertEqual(run.call_args.kwargs['stdin'], None if tty and not structured else subprocess.DEVNULL)
                 self.assertNotIn('HTTPS_PROXY', run.call_args.kwargs['env'])

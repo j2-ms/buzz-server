@@ -20,6 +20,18 @@ before accepting an update or reinstalling. The new CLI cannot revoke old
 SSH keys or stop a running listener. Existing agents and signed grants need
 no conversion. Keep using the same operator, prefix and state directories.
 
+**Finish an interrupted creation first.** Run `buzz-server` to find work
+in progress. Use the exact CLI build you started with and run
+`buzz-server setup scout` with your agent ID. The staged worker must match
+that build. Once the agent is saved and stopped, you can upgrade before
+continuing model setup or admission.
+
+**For scripts** the v1 JSON envelope remains the same. A missing state
+directory now gives `buzz-server --json list` exit status 1 and
+`state_missing` on stderr. The command no longer initializes state or
+reports a successful empty list in that case. Use
+`buzz-server --json fleet` to check coverage and inspect readable agents.
+
 ### Moving from v0.13.0 to v0.14.0
 
 Finish any adoption, recovery, move or worker upgrade with the original CLI.
@@ -94,13 +106,12 @@ the previous selection.
 
 ## First install
 
-1. [Choose an account and run the installer](../README.md#run-an-agent-from-your-operator-login)
+1. [Run the installer](../README.md#install-the-latest-stable-cli)
    as your operator. It downloads the latest stable release. To inspect
    the installer before running it, use the manual steps below.
-2. Check `buzz-server --version`. If that fails, [find the launcher](#find-the-launcher).
-   If runtime tools are missing, [complete the optional install](#optional-private-prerequisites).
-3. [Check the account](#runtime-preflight) and [set up the agent](quickstart.md).
-   No agent starts during installation.
+2. Run [`buzz-server setup`](quickstart.md) for a dedicated Pi agent. The
+   guide checks the account and host tools. Installation by itself starts
+   no agents. If the shell can't find the command, [find the launcher](#find-the-launcher).
 
 ### Verify the download
 
@@ -198,14 +209,15 @@ offline and independent of runtime preflight.
 ### Optional private prerequisites
 
 The installer manages the pinned Buzz pair and Goose. A dedicated worker
-includes these tools even when it uses another harness. Guided creation
-with `--account` defaults to Pi. Have the host administrator separately
-[prepare Pi, pi-acp and Node.js](pi.md#host-prerequisites).
+includes these tools even when it uses another harness. For a dedicated
+Pi agent, `buzz-server setup` offers a separate [shared installation of
+Pi, pi-acp and Node.js](pi.md#host-prerequisites) with explicit operator
+sudo. The host administrator approves the sources and maintains that installation.
 
 Default installation downloads only verified Buzz Server. If tools are missing
-and the installer has a terminal, installation lists existing/missing tools, roles,
-pinned source/version and private destination, explains that no sudo or services
-are involved, then asks `Install missing tools? [Y/n]`. Declining leaves the CLI
+and the installer has a terminal, installation lists missing tools and
+asks `Install missing tools? [Y/n]`. Add `--verbose` to see roles,
+pinned sources, versions and private destinations. Declining leaves the CLI
 installed. When bootstrap input is piped, it reopens the controlling terminal for consent if output is terminal-bound. Noninteractive and `--json` invocations never prompt.
 
 Both the bootstrap and the verified zipapp's `install` command accept mutually
@@ -308,8 +320,10 @@ runtime tools and running services in place. For dedicated workers, follow
 or [preview and pilot a batch](maintenance.md).
 
 `--json` before the subcommand preserves the v1 stdout/stderr contract.
-Bare `buzz-server`, `-v`, `--version`, `version` and command help stay offline so
-you can get the installed version or usage without waiting for a network check.
+Run `buzz-server` in a terminal for a local view of pending setup and agents
+that need attention. Without a terminal, a bare invocation still prints just
+the version. Help, `-v`, `--version` and `version` stay offline. Add
+`--verbose` for more detail in human reports. It leaves JSON unchanged.
 Built-in update checks and downloads use the same fixed anonymous HTTPS contract
 as the bootstrap above. No GitHub login or default credential file is consulted.
 Offline, rate-limit or unavailable-release
@@ -340,9 +354,10 @@ using that installation before upgrading. Old code already in memory keeps its
 old behavior; the new CLI cannot replace it. After upgrading, use `update --auto on`
 if you want the new interactive offers.
 
-With offers enabled, an installed command such as `buzz-server list` or
-`buzz-server status ID` can check for a newer stable release and offer it before
-running. All three streams (stdin, stdout and stderr) must be terminals, so offers
+With offers enabled, only `create`, `configure`, `start` and `restart` can
+offer a verified upgrade before running. Inspection, stops and the guided
+setup stay free of update prompts. All three streams (stdin, stdout and
+stderr) must be terminals, so offers
 skip JSON and redirected invocations and avoid interrupting scripts.
 Only `y` or `yes` (case insensitive, surrounding whitespace ignored) accepts;
 EOF and every other answer decline. The exact checked version, asset ID, digest
