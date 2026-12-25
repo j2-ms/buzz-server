@@ -18,6 +18,22 @@ CLEAN_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 PAYLOAD_MODES = {"worker.pyz": 0o644, "buzz-acp.toml": 0o644, "buzz": 0o755, "buzz-acp": 0o755, "goose": 0o755}
 
 
+def validate_sudo():
+    """Ask on the operator's controlling terminal, under the existing policy."""
+    from .terminal import explain_sudo
+    explain_sudo()
+    try:
+        auth = run(["/usr/bin/sudo", "--validate"], env=CLEAN_ENV.copy(),
+                   cwd="/", umask=0o077, input=None, stdin=subprocess.DEVNULL,
+                   capture_output=False, timeout=None)
+    except OSError:
+        raise Error("account_command_failed",
+                    "Could not run /usr/bin/sudo --validate. State is retained. Check sudo with the host administrator.") from None
+    if auth.returncode:
+        raise Error("account_command_failed",
+                    "Sudo validation failed. State is retained. Run /usr/bin/sudo --validate in this operator terminal.")
+
+
 class Commands:
     def __init__(self, bindings, binding, *, interactive=False):
         self.bindings = bindings
@@ -28,19 +44,7 @@ class Commands:
         if not self.interactive or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
             return
         self.bindings.revalidate(self.binding)
-        from .terminal import explain_sudo
-        explain_sudo()
-        try:
-            # sudo uses the operator's controlling TTY and existing policy.
-            auth = run(["/usr/bin/sudo", "--validate"], env=CLEAN_ENV.copy(),
-                       cwd="/", umask=0o077, input=None, stdin=subprocess.DEVNULL,
-                       capture_output=False, timeout=None)
-        except OSError:
-            raise Error("account_command_failed",
-                        "Could not run /usr/bin/sudo --validate. State is retained. Check sudo with the host administrator.") from None
-        if auth.returncode:
-            raise Error("account_command_failed",
-                        "Sudo validation failed. State is retained. Run /usr/bin/sudo --validate in this operator terminal.")
+        validate_sudo()
         self.bindings.revalidate(self.binding)
 
     def progress(self, message):

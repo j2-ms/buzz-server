@@ -187,12 +187,96 @@ class PreparationTests(unittest.TestCase):
     def test_does_not_download_replace_or_shadow_an_existing_node(self):
         node = tools.SYSTEM / "node"
         node.write_text("existing")
+        self.assertEqual(tools.inspect()["checks"]["node"], {"status": "ready", "path": str(node)})
         self.assertTrue(tools.prepare())
         self.assertEqual(node.read_text(), "existing")
         self.assertFalse((tools.BIN / "node").exists())
         self.assertEqual({c.args[0] for c in self.fetch.call_args_list}, {"registry.npmjs.org"})
         self.assertFalse(tools.root_for("node").exists())
         self.probe.assert_not_called()
+
+    def test_shadowed_node_is_neither_probed_nor_automatically_promoted(self):
+        local, system = tools.locations("node")
+        for path in (local, system):
+            path.touch()
+            path.chmod(0o755)
+        self.installed.side_effect = Error("prerequisite_missing", "PRIVATE")
+        with patch.object(runtime, "check_system_tool", return_value=local) as trust:
+            report = tools.inspect()
+            trust.assert_called_once_with(str(local))
+            self.installed.assert_called_once_with("node")
+            self.assertEqual(report["checks"]["node"],
+                             {"status": "incompatible", "path": str(local), "shadows": str(system)})
+            impact = {"pi_workers": ["scout"], "possible_node_workers": ["robin"], "complete": False}
+            with patch("buzz_server.fleet.pi_impact", return_value=impact), self.assertRaises(Error) as caught:
+                tools.prepare(state_dir=local.parent)
+        message = str(caught.exception)
+        for text in (str(local), str(system), "takes precedence", "22.19.0", "scout", "robin", "buzz-server fleet"):
+            self.assertIn(text, message)
+        self.assertNotIn("PRIVATE", message)
+        self.assertNotIn(tools.NODE, message)
+        self.confirm.assert_not_called()
+        self.network.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.assert_not_called()
+
+        self.installed.side_effect = self.installed_version
+        report = tools.inspect()
+        self.assertEqual(report["checks"]["node"],
+                         {"status": "ready", "path": str(local), "shadows": str(system)})
+        self.assertEqual(report["blocked"], [])
+        self.assertNotIn(str(system), tools.describe(report))
+        self.assertIn(f"{system} (not checked)", tools.describe(report, verbose=True))
+
+    def test_unsafe_inaccessible_and_would_hide_are_distinct_blockers(self):
+        node, _ = tools.locations("node")
+        node.touch()
+        node.chmod(0o755)
+        (tools.BIN / "pi").symlink_to(self.root / "gone")
+        adapter, other = tools.locations("pi_acp")
+        other.write_text("existing")
+        self.installed.side_effect = Error("prerequisite_missing", "PRIVATE")
+        with patch.object(runtime, "check_system_tool", side_effect=Error("prerequisite_missing", "PRIVATE")):
+            report = tools.inspect()
+            with self.assertRaises(Error) as caught:
+                tools.prepare()
+        self.assertEqual(report["checks"]["node"]["status"], "unsafe")
+        self.assertEqual(report["checks"]["pi"]["status"], "inaccessible")
+        self.assertEqual(report["checks"]["pi_acp"],
+                         {"status": "conflict", "path": str(adapter), "would_shadow": str(other)})
+        message = str(caught.exception)
+        for text in ("root ownership", "link target", "would hide", str(adapter), str(other)):
+            self.assertIn(text, message)
+        self.assertNotIn("PRIVATE", message)
+        self.confirm.assert_not_called()
+        self.network.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_package_mismatch_permissions_and_unsafe_metadata_are_reported_without_its_contents(self):
+        target = self.root / "dist/index.js"
+        target.parent.mkdir()
+        target.touch()
+        (tools.BIN / "pi-acp").symlink_to(target)
+        manifest = self.root / "package.json"
+        manifest.write_text(json.dumps({"name": "pi-acp", "version": "PRIVATE",
+                                        "bin": {"pi-acp": "dist/index.js"}}))
+        manifest.chmod(0o644)
+        self.installed.side_effect = lambda name: pi.manifest_version(target, *pi.PACKAGES[name], uid=os.getuid())
+        report = tools.inspect()
+        self.assertEqual(report["checks"]["pi_acp"]["status"], "incompatible")
+        self.assertIn("pi-acp@0.0.36", tools.describe(report))
+        self.assertNotIn("PRIVATE", json.dumps(report))
+        with patch.object(Path, "read_bytes", side_effect=PermissionError("PRIVATE")):
+            report = tools.inspect()
+        self.assertEqual(report["checks"]["pi_acp"]["status"], "inaccessible")
+        self.assertNotIn("PRIVATE", json.dumps(report))
+        manifest.chmod(0o666)
+        with patch.object(Path, "read_bytes") as read:
+            report = tools.inspect()
+        self.assertEqual(report["checks"]["pi_acp"]["status"], "unsafe")
+        read.assert_not_called()
+        self.network.assert_not_called()
+        self.run.assert_not_called()
 
     def test_noexec_stops_all_links_and_rechecks_reused_tree(self):
         blocked = tools.root_for("pi") / tools.ENTRIES["pi_acp"][1]
@@ -206,6 +290,29 @@ class PreparationTests(unittest.TestCase):
                 self.assertEqual(list(tools.BIN.iterdir()), [])
         self.assertTrue(tools.prepare())
         self.network.assert_called_once()
+
+    def test_unused_damaged_trees_do_not_invalidate_independent_tools_or_get_reused(self):
+        for kind in tools.SOURCE:
+            tools.root_for(kind).mkdir()
+        for name in tools.ENTRIES:
+            local, system = tools.locations(name)
+            path = system if name == "node" else local
+            path.touch()
+            path.chmod(0o755)
+        self.assertTrue(tools.inspect()["ready"])
+        self.assertTrue(tools.prepare())
+        (tools.BIN / "pi").unlink()
+        report = tools.inspect()
+        self.assertFalse(report["ready"])
+        self.assertEqual(report["checks"]["pi"]["status"], "missing")
+        self.assertIn(str(tools.root_for("pi")), tools.describe(report))
+        with self.assertRaises(Error):
+            tools.prepare()
+        (tools.BIN / "pi").symlink_to(tools.root_for("pi") / tools.ENTRIES["pi"][1])
+        self.assertEqual(tools.inspect()["checks"]["pi"]["status"], "unverified")
+        self.confirm.assert_not_called()
+        self.network.assert_not_called()
+        self.run.assert_not_called()
 
     def test_wrong_node_version_never_links_a_partial_set(self):
         self.probe.return_value = (24, 23, 0)
@@ -242,6 +349,7 @@ class PreparationTests(unittest.TestCase):
         self.assertFalse(report["ready"])
         self.assertEqual(report["found"], {})
         self.assertEqual(len(report["blocked"]), 3)
+        self.assertEqual({check["status"] for check in report["checks"].values()}, {"unverified"})
         self.assertIn("cannot verify", tools.describe(report))
         with self.assertRaises(Error):
             tools.prepare()
@@ -297,21 +405,31 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_decline_redirected_and_structured_inspection_do_not_touch_host(self):
+        impact = {"pi_workers": ["scout", "robin"], "possible_node_workers": [], "complete": True}
+        self.confirm.side_effect = lambda *_: self.assertIn("scout, robin", self.say.call_args_list[0].args[0]) or False
+        with patch("buzz_server.fleet.pi_impact", return_value=impact):
+            self.assertFalse(tools.prepare(state_dir=tools.BIN))
+        self.confirm.side_effect = None
         self.confirm.return_value = False
-        self.assertFalse(tools.prepare())
         self.confirm.reset_mock()
         for args in (["--json", "prepare"], ["prepare"]):
             self.interactive.return_value = "--json" in args
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                self.assertEqual(cli.main(args), 0, err.getvalue())
+                self.assertEqual(cli.main(["--state-dir", str(self.root / "fresh"), *args]), 0, err.getvalue())
             if "--json" in args:
                 result = json.loads(out.getvalue())
                 self.assertTrue(result["ok"])
                 self.assertFalse(result["data"]["ready"])
+                self.assertFalse(result["data"]["impact"]["complete"])
+                self.assertTrue(result["data"]["impact"]["state_missing"])
                 self.assertEqual(len(result["data"]["missing"]), 3)
+                self.assertEqual(result["data"]["checks"], {
+                    name: {"status": "missing", "path": str(tools.locations(name)[0])} for name in tools.ENTRIES
+                })
             self.assertEqual(err.getvalue(), "")
         self.confirm.assert_not_called()
+        self.assertFalse((self.root / "fresh").exists())
         self.network.assert_not_called()
         self.run.assert_not_called()
         self.assertEqual(list(tools.BIN.iterdir()), [])

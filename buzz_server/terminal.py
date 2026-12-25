@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import textwrap
 import time
@@ -165,9 +164,8 @@ def _missing_tools(fresh):
     return [name for name in tools if not os.access("/usr/bin/" + name, os.X_OK)]
 
 
-def _check_host(account, *, fresh, verbose):
+def _check_host(account, *, state_dir, fresh, verbose):
     from . import account_process, dependencies, pi_tools
-    from .account_commands import CLEAN_ENV
     progress("Checking the account, services and Pi…")
     problems = []
     try:
@@ -182,21 +180,15 @@ def _check_host(account, *, fresh, verbose):
     if missing := _missing_tools(fresh):
         problems.append("Ask the host administrator to provide these tools in /usr/bin for your login.\n  "
                         + ", ".join(missing))
-    try:
-        result = account_process.run(["/usr/bin/systemctl", "--system", "show", "--property=Version", "--value"],
-                                     env=CLEAN_ENV.copy(), cwd="/", umask=0o077)
-        running = not result.returncode and result.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        running = False
-    if not running:
+    if not account_process.system_manager_available():
         problems.append("Ask the host administrator to check systemd, the service manager on this host.")
-    tools = pi_tools.inspect()
+    tools = pi_tools.plan(state_dir)
     if tools["blocked"] or problems:
         if not tools["ready"]:
             problems.append(pi_tools.describe(tools, verbose=verbose))
         raise Error("prerequisite_missing", "\n".join(problems))
     if not tools["ready"]:
-        if not pi_tools.prepare(verbose=verbose):
+        if not pi_tools.prepare(verbose=verbose, state_dir=state_dir):
             raise Error("setup_paused", "Host installation declined. No agent was started.")
     elif verbose:
         say(pi_tools.describe(tools, verbose=True))
@@ -463,7 +455,7 @@ def setup(args):
             say("Use the separate login your host administrator set up for this agent.")
         account = args.account or ask("Existing Linux account", suggested).strip()
     args.account = account
-    user = _check_host(account, fresh=not exists or creating, verbose=args.verbose)
+    user = _check_host(account, state_dir=store.root, fresh=not exists or creating, verbose=args.verbose)
     binding = bindings.expected(ident, user)
     if exists and selected != binding:
         accounts.refused()

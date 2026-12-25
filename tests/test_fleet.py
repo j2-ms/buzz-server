@@ -52,6 +52,36 @@ class FleetTests(unittest.TestCase):
                           "revision": 1, "desired": "running", **fields})
         return path
 
+    def test_shared_runtime_impact_uses_only_local_records_and_keeps_stopped_workers(self):
+        self.dedicated("scout", harness="pi", desired="stopped")
+        self.local()
+        root = self.store.root
+        with patch.object(Path, "mkdir", side_effect=AssertionError("read-only inspection")):
+            self.assertEqual(fleet.pi_impact(root, node=True),
+                             {"pi_workers": ["scout"], "possible_node_workers": [], "complete": True})
+            missing = fleet.pi_impact(root / "new", node=True)
+            self.assertTrue(missing["state_missing"])
+            self.assertFalse(missing["complete"])
+            self.assertFalse(missing["pi_workers"])
+        self.assertFalse((root / "new").exists())
+        self.user.assert_not_called()
+        self.system.assert_not_called()
+        self.run.assert_not_called()
+        for ident, fields in [("other", {"harness": "codex"}),
+                              ("held", {"harness": "pi", "hold": "held", "desired": "stopped"}),
+                              ("gone", {"harness": "pi", "phase": "deleted", "desired": "stopped"})]:
+            write_json(manifest_path(self.bindings, ident),
+                       {"version": 1, "id": ident, "identity": "cd" * 32, "phase": "ready",
+                        "revision": 1, "desired": "running", **fields})
+        self.assertEqual(fleet.pi_impact(root, node=True),
+                         {"pi_workers": ["held", "scout"], "possible_node_workers": ["other"], "complete": True})
+        self.assertFalse(fleet.pi_impact(root, node=False)["possible_node_workers"])
+        atomic(manifest_path(self.bindings, "unknown"), b"SYNTHETIC-PRIVATE")
+        impact = fleet.pi_impact(root, node=True)
+        self.assertFalse(impact["complete"])
+        self.assertEqual(impact["pi_workers"], ["held", "scout"])
+        self.assertNotIn("SYNTHETIC", str(impact))
+
     def call(self, *args, structured=True, error=None, root=None):
         out, err = io.StringIO(), io.StringIO()
         argv = ["--state-dir", str(root or self.store.root), "--unit-dir", str(self.units), "fleet", *args]

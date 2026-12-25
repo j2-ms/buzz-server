@@ -151,11 +151,16 @@ def parser():
     sub.add_argument("--auto", choices=("on", "off"), help="Change the interactive offer preference without checking now")
     sub = commands.add_parser("uninstall", help="Stop and remove same-account units and uninstall the CLI, retaining private data")
     sub.add_argument("--prefix", help="Installed prefix; defaults to this installation")
-    doctor = commands.add_parser("doctor", help="Check local runtime prerequisites or preflight a dedicated account")
+    doctor = commands.add_parser("doctor", allow_abbrev=False, help="Check the host or an agent's Linux account",
+                                 description="Check local requirements without starting an agent. "
+                                 "Use --account NAME --harness pi to check the shared Pi installation. "
+                                 "Only --check-access uses sudo.")
     checks = doctor.add_mutually_exclusive_group()
     checks.add_argument("--config", help="Private agent JSON; check its configured absolute Goose path")
     checks.add_argument("--account", help="Check an existing dedicated account and system manager instead of the operator user manager")
     doctor.add_argument("--harness", choices=("pi",), help="Also verify host-installed Pi, pi-acp and Node with --account")
+    doctor.add_argument("--check-access", action="store_true",
+                        help="With --account NAME --harness pi, use sudo to check launcher permissions as that account")
     commands.add_parser("list", help="List managed agents and observed service state")
     agent_commands = {
         "create": "Create an agent with a new identity and leave it stopped",
@@ -365,10 +370,10 @@ def execute(args):
     if args.operation == "prepare":
         from . import pi_tools
         if args.json or not terminal.interactive():
-            return pi_tools.inspect()
-        if not pi_tools.prepare(verbose=args.verbose):
+            return pi_tools.plan(args.state_dir)
+        if not pi_tools.prepare(verbose=args.verbose, state_dir=args.state_dir):
             return {"declined": True}
-        return pi_tools.inspect()
+        return pi_tools.plan(args.state_dir)
     if args.operation in {"setup", "check"}:
         if args.json or not terminal.interactive():
             raise Error("interactive_required", f"Run buzz-server {args.operation} in a private terminal without "
@@ -392,6 +397,9 @@ def execute(args):
     if args.operation == "iron" and args.iron_operation == "install":
         from . import iron
         return iron.execute(args)
+    if args.operation == "doctor" and args.check_access and not (args.account and args.harness == "pi"):
+        raise Error("usage", "Use buzz-server doctor --account NAME --harness pi --check-access "
+                    "to check launcher permissions with sudo.")
     if args.operation == "doctor" and args.harness and not args.account:
         raise Error("usage", "Use buzz-server doctor --account NAME --harness pi to verify the dedicated Pi runtime.")
     if args.operation == "move":
@@ -453,7 +461,8 @@ def execute(args):
             raise Error("usage", "Use --expect-identity with a Buzz public key, --account and --config for a dedicated-agent restore.")
     doctor_progress = args.operation == "doctor" and not args.json and dependencies.interactive()
     if doctor_progress:
-        check = "dedicated account layout" if args.account else "systemd user manager"
+        check = ("account, systemd and Pi" if args.harness and not args.verbose else
+                 "dedicated account layout" if args.account else "systemd user manager")
         print(f"Checking the {check}...", file=sys.stderr, flush=True)
     inspect_only = args.operation in {"list", "status", "show", "logs", "doctor"}
     store = Store(args.state_dir, create=not inspect_only, allow_missing=True)
@@ -475,15 +484,18 @@ def execute(args):
             dedicated_guided = guided_create(args.id, Path(selected.data) / "state/agents" / args.id,
                                               Path(selected.data) / "state", selected, guided_harness(args, bindings))
     if args.operation == "doctor" and args.account:
+        from .account_process import system_manager_available
         entry = account(args.account, diagnose=True)
-        extra = {"pi": pi.preflight()} if args.harness == "pi" else {}
-        if doctor_progress:
+        if doctor_progress and (not args.harness or args.verbose):
             print("Checking the systemd system manager...", file=sys.stderr, flush=True)
-        from .account_process import run
-        result = run(["/usr/bin/systemctl", "--system", "show", "--property=Version", "--value"],
-                     env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, cwd="/", umask=0o077)
-        if result.returncode or not result.stdout.strip():
-            raise Error("supervisor_unavailable", "Cannot verify the system manager; inspect systemctl --system locally.")
+        if not system_manager_available():
+            raise Error("supervisor_unavailable", "Cannot reach the system service manager. "
+                        "Ask the host administrator to inspect systemctl --system locally.")
+        extra = {}
+        if args.harness == "pi":
+            from . import pi_tools
+            extra["pi"] = pi_tools.doctor(entry, store.root, access=args.check_access,
+                                          verbose=args.verbose, interactive=doctor_progress)
         # Recheck after the observation; no account readiness/live reply claim.
         if account(args.account, diagnose=True) != entry:
             raise Error("account_binding", "The selected account changed during the check.")
@@ -951,8 +963,15 @@ def render(operation, data, *, verbose=False):
         if "service_account" in data:
             name = data["service_account"]["name"]
             if "pi" in data:
-                return (f"Dedicated-account preflight passed for {name}.\n{pi.render(data['pi'])}\n"
-                        f"{DOCTOR_SCOPE}\nCreate or continue with\n  buzz-server setup --account {name}")
+                access = (f"{name} has permission to run all three launchers."
+                          if data["pi"]["account_access_checked"] else
+                          f"Tools checked as you. To check permissions as {name} with sudo, run\n"
+                          f"  buzz-server doctor --account {name} --harness pi --check-access")
+                adoption = "\nFor an existing standalone identity, see buzz-server adopt preview --help" if verbose else ""
+                return (f"Account layout and system manager verified for {name}.\n"
+                        f"{pi.render(data['pi'], verbose=verbose)}\n{access}\n"
+                        "Worker startup, live tools, provider access, relay access and replies were not checked.\n"
+                        f"For a new agent, run\n  buzz-server setup --account {name}{adoption}")
             return (f"Dedicated-account preflight passed for {name}. Account layout and system manager reachability verified.\n"
                     f"Runtime tools were not checked. {DOCTOR_SCOPE}\n"
                     f"For Pi, continue with buzz-server setup --account {name}\n"
@@ -1137,7 +1156,7 @@ def main(argv=None):
         else:
             message = render(operation, data, verbose=args.verbose)
             if message:
-                if operation in {"status", "show", "stop", "start", "restart", "setup", "check", "prepare", "inference"} and terminal.interactive():
+                if operation in {"status", "show", "stop", "start", "restart", "setup", "check", "prepare", "inference", "doctor"} and terminal.interactive():
                     message = terminal.wrap(message)
                 print(message)
             if operation in ("doctor", "status") and os.path.lexists(Path(args.unit_dir) / release.RETIRED_UNIT):
@@ -1168,8 +1187,11 @@ def main(argv=None):
         elif operation == "setup" and args.id and f"buzz-server setup {args.id}" not in message and code in {
                 "prerequisite_missing", "setup_paused", "provider_changed", "account_command_failed", "private_input",
                 "local_failure", "stage_failed", "setup_progress"}:
-            account = args.account if code in {"prerequisite_missing", "setup_paused"} else None
-            option = f" --account {account}" if account and re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", account) else ""
+            account = args.account if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", args.account or "") else None
+            if code == "account_command_failed" and account:
+                message += ("\nTo check Pi permissions with sudo, run\n"
+                            f"  buzz-server doctor --account {account} --harness pi --check-access")
+            option = f" --account {account}" if account and code in {"prerequisite_missing", "setup_paused"} else ""
             message += f"\nTo continue, run\n  buzz-server setup {args.id}{option}"
         elif code == "not_found":
             message = "I couldn't find that agent here. Check your login and run buzz-server fleet."

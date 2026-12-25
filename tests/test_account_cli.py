@@ -1179,8 +1179,11 @@ class DedicatedCliTests(unittest.TestCase):
         self.run.assert_not_called()
 
     def test_pi_preflight_is_explicit_and_keeps_credentials_private(self):
+        from buzz_server import pi_tools
         checks = ("doctor", "--account", "fixture", "--harness", "pi")
         with (patch("buzz_server.account_process.run", return_value=SimpleNamespace(returncode=0, stdout=b"systemd")),
+              patch.object(pi_tools, "present", side_effect=lambda path: path.parent == pi_tools.BIN),
+              patch.object(pi_tools, "unverified_link", return_value=False),
               patch.object(cli.pi, "package_version", side_effect=lambda *args: args[-1]),
               patch("buzz_server.runtime.node_version", return_value=(24, 10, 0)),
               patch("buzz_server.release.before_command") as offer):
@@ -1188,11 +1191,13 @@ class DedicatedCliTests(unittest.TestCase):
             self.assertEqual(data["pi"]["node"], "24.10.0")
             self.assertFalse(data["credentials_checked"])
             self.assertFalse(data["buzz_response_verified"])
+            self.assertFalse(data["pi"]["account_access_checked"])
             self.assertEqual(data["pi"]["tool_permissions"]["approval"], "unattended")
             self.assertIsNone(data["pi"]["tool_permissions"]["active_tools"])
             plain = self.call(*checks, structured=False)
             self.assertIn("Pi 1.10.0, pi-acp 0.0.36, Node.js 24.10.0", plain)
             self.assertIn("without asking", plain)
+            self.assertIn("buzz-server doctor --account fixture --harness pi --check-access", plain)
             self.assertIn("buzz-server setup --account fixture", plain)
             offer.assert_not_called()
         self.run.assert_not_called()

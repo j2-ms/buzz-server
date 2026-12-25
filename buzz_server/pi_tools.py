@@ -294,29 +294,94 @@ def locations(name):
     return BIN / launcher, SYSTEM / launcher
 
 
-def unverified_link(name, available):
+def unverified_link(name, launcher, available):
     """An older Buzz installation is not an independent admin-managed package."""
-    local, system = locations(name)
-    launcher = system if name == "node" and not present(local) else local
     if not launcher.is_symlink():
-        return None
+        return False
     # Allow relative npm-style links without following untrusted descendants.
     raw = os.path.normpath(launcher.parent / launcher.readlink())
     target = Path("/" + raw.lstrip("/"))
     if not target.is_relative_to(LIB):
-        return None
+        return False
     parts = target.relative_to(LIB).parts
     if parts and parts[0].lstrip(".").startswith(("buzz-server-pi-", "buzz-server-node-")):
         kind, entry = ENTRIES[name]
-        if kind not in available or target != root_for(kind) / entry:
-            return launcher
-    return None
+        return kind not in available or target != root_for(kind) / entry
+    return False
+
+
+def inspect_entry(name, available):
+    """Use the same version and trust checks as preflight. Never probe a hidden tool."""
+    from . import pi, runtime
+    local, system = locations(name)
+    try:
+        has_local = present(local)
+    except OSError:
+        return {"path": str(local), "status": "inaccessible"}, None
+    try:
+        has_system = present(system)
+    except OSError:
+        return {"path": str(system), "status": "inaccessible"}, None
+    launcher = system if name == "node" and has_system and not has_local else local
+    check = {"path": str(launcher)}
+    if has_local and has_system:
+        check["shadows"] = str(system)
+    if not has_local and not has_system:
+        return {**check, "status": "missing"}, None
+    if not has_local and name != "node":
+        return {**check, "status": "conflict", "would_shadow": str(system)}, None
+    try:
+        if unverified_link(name, launcher, available):
+            return {**check, "status": "unverified"}, None
+    except OSError:
+        return {**check, "status": "inaccessible"}, None
+    try:
+        return {**check, "status": "ready"}, pi.installed(name)
+    except pi.ManifestError as exc:
+        return {**check, "status": exc.reason}, None
+    except Error:
+        status = "unsafe"
+        if not os.access(launcher, os.X_OK):
+            status = "inaccessible"
+        elif name == "node":
+            # Distinguish a failed version probe from a failed trust check
+            # without running Node twice or interpreting subprocess output.
+            with contextlib.suppress(Error):
+                runtime.check_system_tool(str(launcher))
+                status = "incompatible"
+        return {**check, "status": status}, None
+
+
+def repair(name, check):
+    from . import pi
+    path = check["path"]
+    status = check["status"]
+    if status == "unverified":
+        message = (f"This release cannot verify the Buzz Server installation at {path}. "
+                   "Check the previous installation before replacing it.")
+    elif status == "conflict":
+        message = (f"Adding {path} would hide {check['would_shadow']}. "
+                   "Review who uses that installation before providing the required version.")
+    elif status == "inaccessible":
+        files = "file permissions" if name == "node" else "package.json access"
+        message = f"Cannot access or run {path}. Check the link target, {files} and execute permissions."
+    elif status == "unsafe":
+        message = (f"Unsafe installation at {path}. Check root ownership and look for group or "
+                   "public write access on files and parent directories.")
+    elif name == "node":
+        message = f"{path} failed the version check. Provide Node.js 22.19.0 or newer."
+    else:
+        _, package, _, version = pi.PACKAGES[name]
+        message = f"Incompatible package at {path}. Check the launcher and package.json for {package}@{version}."
+    if "shadows" in check:
+        message += f" This path takes precedence over {check['shadows']}, which was not checked."
+    return message
 
 
 def inspect():
     """Read-only inventory. No npm, package scripts, user PATH, network or sudo."""
     from . import dependencies, pi
-    found, missing, blocked, available = {}, [], [], []
+    found, missing, blocked, available, checks = {}, [], [], [], {}
     damaged = set()
     for kind in SOURCE:
         root = root_for(kind)
@@ -327,40 +392,24 @@ def inspect():
                 available.append(kind)
         except (OSError, Error):
             damaged.add(kind)
-            blocked.append(f"Check the files and permissions under {root}.")
     for name, (kind, _) in ENTRIES.items():
+        check, version = inspect_entry(name, available)
+        checks[name] = check
+        if version is not None:
+            found[name] = version
+            continue
         expected = NODE if name == "node" else pi.PACKAGES[name][3]
-        if kind in damaged:
-            missing.append(label(name, expected))
-            continue
-        try:
-            stale = unverified_link(name, available)
-        except OSError:
-            missing.append(label(name, expected))
-            blocked.append(f"Check access to {locations(name)[0]}.")
-            continue
-        if stale:
-            missing.append(label(name, expected))
-            blocked.append(f"This release cannot verify the Buzz Server installation at {stale}. "
-                           "Check the previous installation before replacing it.")
-            continue
-        try:
-            found[name] = pi.installed(name)
-            continue
-        except Error:
-            pass
+        if name == "node" and check["status"] != "missing":
+            expected = "22.19.0+"
         missing.append(label(name, expected))
-        try:
-            conflict = next((path for path in locations(name) if present(path)), None)
-        except OSError:
-            blocked.append(f"Check access to {locations(name)[0]}.")
-            continue
-        if conflict:
-            if name == "node":
-                blocked.append(f"Check {conflict}. It must run Node.js 22.19.0 or later.")
-            else:
-                blocked.append(f"Check {conflict}. Provide {label(name, expected)} at {locations(name)[0]} "
-                               "without hiding another installation.")
+        if check["status"] != "missing":
+            blocked.append(repair(name, check))
+        elif kind in damaged:
+            # An unused tree cannot invalidate an independent installation.
+            # It does block a missing launcher that would need to reuse it.
+            message = f"Check the files and permissions under {root_for(kind)}."
+            if message not in blocked:
+                blocked.append(message)
     if missing:
         try:
             dependencies.supported()
@@ -375,7 +424,83 @@ def inspect():
             if not os.access(SYSTEM / name, os.X_OK):
                 blocked.append(f"Provide {SYSTEM / name}.")
     return {"ready": not missing and not blocked, "found": found, "missing": missing,
-            "blocked": blocked, "available": available}
+            "blocked": blocked, "available": available, "checks": checks}
+
+
+def plan(state_dir):
+    report = inspect()
+    if state_dir is not None and not report["ready"]:
+        from .fleet import pi_impact
+        return {**report, "impact": pi_impact(state_dir, node="node" not in report["found"])}
+    return report
+
+
+# Only the unprivileged account runs this probe. It reads no account files
+# and never loads Node, Pi, the adapter, a user environment or a model.
+ACCESS_PROBE = """
+import os, sys
+uid, gid = map(int, sys.argv[1:3])
+if not (0 < uid == os.getuid() == os.geteuid() and 0 < gid == os.getgid() == os.getegid()):
+    sys.exit(1)
+node, pi, adapter = sys.argv[3:]
+script = os.R_OK | os.X_OK
+print(int(os.access(node, os.X_OK)), int(os.access(pi, script)), int(os.access(adapter, script)), sep="")
+"""
+
+
+def check_access(entry, report, *, interactive):
+    """One explicit UID transition, before an agent or binding need exist."""
+    from . import account_commands, accounts, terminal
+
+    def revalidate():
+        if accounts.account(entry.pw_name) != entry:
+            accounts.refused()
+
+    revalidate()
+    if interactive:
+        terminal.progress(f"Checking launcher permissions as {entry.pw_name} with sudo…")
+        account_commands.validate_sudo()
+        revalidate()
+    uid, gid = str(entry.pw_uid), str(entry.pw_gid)
+    paths = [report["checks"][name]["path"] for name in ("node", "pi", "pi_acp")]
+    command = ["/usr/bin/sudo", "--non-interactive", "--user=#" + uid, "--group=#" + gid,
+               "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+               "/usr/bin/python3", "-IBS", "-c", ACCESS_PROBE, uid, gid, *paths]
+    try:
+        result = account_commands.run(command, env=account_commands.CLEAN_ENV.copy(), cwd="/",
+                                      umask=0o077, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    revalidate()
+    if not result or result.returncode or not re.fullmatch(rb"[01]{3}\n", result.stdout):
+        raise Error("account_command_failed", f"Could not check permissions as {entry.pw_name}. "
+                    "Check sudo access with your administrator or run /usr/bin/sudo --validate in this terminal.")
+    failed = [path for path, bit in zip(paths, result.stdout) if bit == ord("0")]
+    if failed:
+        raise Error("prerequisite_missing", f"{entry.pw_name} cannot use " + ", ".join(failed)
+                    + ". Ask the administrator to check directory traversal, launcher permissions "
+                    "and read access to the scripts. No reinstall is required for a permission change.")
+    if inspect() != report:
+        raise Error("pi_tools_changed", "The shared tools changed during the check.")
+
+
+def doctor(entry, state_dir, *, access, verbose, interactive):
+    from . import pi
+    again = f"buzz-server doctor --account {entry.pw_name} --harness pi"
+    if access:
+        again += " --check-access"
+    try:
+        tools = plan(state_dir)
+        if not tools["ready"]:
+            message = describe(tools, verbose=verbose, retry=False)
+            if not tools["blocked"]:
+                message += "\nWith your administrator's approval, add the missing tools with\n  buzz-server prepare"
+            raise Error("prerequisite_missing", message)
+        if access:
+            check_access(entry, tools, interactive=interactive)
+        return {**pi.report(tools["found"]), "checks": tools["checks"], "account_access_checked": access}
+    except Error as exc:
+        raise Error(exc.code, f"{exc}\nCheck again with\n  {again}") from None
 
 
 def pending(report):
@@ -387,22 +512,38 @@ def needed(report):
             and any(ENTRIES[name][0] == kind for name in pending(report))]
 
 
-def describe(report, *, verbose=False):
+def describe(report, *, verbose=False, retry=True):
     lines = []
     if report["found"]:
         lines.append("Found " + ", ".join(label(*item) for item in report["found"].items()) + ".")
     if report["missing"]:
         lines.append("Need " + ", ".join(report["missing"]) + ".")
+    if impact := report.get("impact"):
+        if impact["pi_workers"]:
+            lines.append("Your Pi workers share these tools: " + ", ".join(impact["pi_workers"]) + ".")
+        if impact["possible_node_workers"]:
+            lines.append("Other workers may use Node.js: " + ", ".join(impact["possible_node_workers"]) + ".")
+        if impact.get("state_missing"):
+            lines.append("No saved worker inventory here. Check with others before changing this host.")
+        elif not impact["complete"]:
+            lines.append("I couldn't check every worker. Check buzz-server fleet before changing shared tools.")
+        else:
+            lines.append("Changes affect the whole host. Check with other operators too.")
     if report["blocked"]:
-        lines.append("Ask your host administrator for help with these checks.")
+        lines.append("Ask your host administrator to review these checks. Existing tools stay in place.")
         lines.extend("  " + message for message in report["blocked"])
-        lines.append("Then try again with buzz-server prepare.")
+        if retry:
+            lines.append("Then try again with buzz-server prepare.")
     if verbose:
         for name in report["found"]:
-            first, second = locations(name)
-            lines.append(f"  {first if first.exists() else second}")
-        for kind in needed(report):
-            lines.append(f"  {SOURCE[kind]} → {root_for(kind)}")
+            check = report.get("checks", {}).get(name, {})
+            line = f"  {check.get('path', locations(name)[0])}"
+            if "shadows" in check:
+                line += f" takes precedence over {check['shadows']} (not checked)"
+            lines.append(line)
+        if not report["blocked"]:
+            for kind in needed(report):
+                lines.append(f"  {SOURCE[kind]} → {root_for(kind)}")
         lines.append("This checks the host tools only. It sends nothing to a model or Buzz.")
     return "\n".join(lines)
 
@@ -463,7 +604,7 @@ def publish(kind, stream):
                 _sudo("/usr/bin/rm", "--recursive", "--one-file-system", "--", stage)
 
 
-def install(report, progress):
+def install(report, progress, *, state_dir=None):
     from . import dependencies, terminal
     terminal.require_terminal()
     dependencies.supported()
@@ -478,8 +619,8 @@ def install(report, progress):
         _sudo()
         # Approval covers only this set of changes. A concurrent installer or
         # an updated admin installation requires a fresh review.
-        if inspect() != report:
-            raise Error("pi_tools_changed", "The installed tools changed. Run buzz-server prepare to review them.")
+        if plan(state_dir) != report:
+            raise Error("pi_tools_changed", "The tools or affected workers changed. Run buzz-server prepare to review them.")
         progress("Installing and checking the shared tools…")
         for kind, stream in bundles.items():
             publish(kind, stream)
@@ -506,9 +647,9 @@ def install(report, progress):
     return final
 
 
-def prepare(*, verbose=False):
+def prepare(*, verbose=False, state_dir=None):
     from . import terminal
-    report = inspect()
+    report = plan(state_dir)
     if report["blocked"]:
         raise Error("prerequisite_missing", describe(report, verbose=verbose))
     if report["ready"]:
@@ -527,7 +668,7 @@ def prepare(*, verbose=False):
     if not terminal.confirm("Install for everyone on this host?"):
         return False
     try:
-        install(report, terminal.progress)
+        install(report, terminal.progress, state_dir=state_dir)
     except OSError:
         raise Error("pi_install_failed", "Check host permissions, memory and free space, then retry "
                     "buzz-server prepare. Verified tools can be reused.") from None

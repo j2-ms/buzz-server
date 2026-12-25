@@ -59,6 +59,14 @@ def main():
         if not path.is_symlink():
             path.symlink_to(stage / kind / entry)
         require(path.readlink() == stage / kind / entry)
+    # Exercise the same permission probe on all three real launchers. The
+    # isolated runner already has the test UID, so this needs no sudo.
+    probe = subprocess.run(["/usr/bin/python3", "-IBS", "-c", pi_tools.ACCESS_PROBE,
+                            str(os.getuid()), str(os.getgid()), launchers / "node",
+                            launchers / "pi", launchers / "pi-acp"], env=CLEAN_ENV.copy(),
+                           cwd="/", stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True)
+    require(probe.stdout == b"111\n")
+    print("PASS launcher permissions for the unprivileged test account", flush=True)
     args.node = stage / "node/bin/node"
     with tempfile.TemporaryDirectory(prefix="buzz-pi-tools-") as temp:
         root = Path(temp)

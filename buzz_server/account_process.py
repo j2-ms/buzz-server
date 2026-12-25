@@ -7,6 +7,16 @@ import tempfile
 import time
 
 
+def system_manager_available():
+    """Read the system manager's version without touching the operator's user bus."""
+    try:
+        result = run(["/usr/bin/systemctl", "--system", "show", "--property=Version", "--value"],
+                     env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, cwd="/", umask=0o077)
+        return not result.returncode and bool(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def run(argv, *, env, cwd, umask, input=None, stdin=None, capture_output=True, timeout: float | None = 30):
     child = None
     previous_term = signal.getsignal(signal.SIGTERM)

@@ -392,6 +392,14 @@ class SetupTests(HostFixture):
             self.assertIn("Coverage incomplete", self.run_cli())
             self.assertNotIn("buzz-server start", self.run_cli("status", ID))
 
+    def test_failed_account_command_offers_a_permission_check_and_resume(self):
+        with patch.object(accounts, "publish_setup", side_effect=cli.Error("account_command_failed", "Check sudo.")):
+            message = self.run_cli(*CREATE, answers=ANSWERS, success=False)
+        self.assertIn("buzz-server doctor --account fixture --harness pi --check-access", message)
+        self.assertIn("buzz-server setup scout", message)
+        self.assertEqual(read_json(self.path)["phase"], "creating")
+        self.connect.assert_not_called()
+
     def test_prerequisite_handoff_is_complete_before_questions_or_effects(self):
         self.host.lookup.side_effect = KeyError
         self.manager.return_value = SimpleNamespace(returncode=1, stdout=b"")

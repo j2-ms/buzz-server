@@ -201,6 +201,31 @@ def inventory(store, scope, warnings):
     return found
 
 
+def pi_impact(state_dir, *, node):
+    """Which of this operator's workers might use shared tools on the next start?"""
+    pi, others, warnings = [], [], set()
+    try:
+        store = Store(state_dir, create=False)
+        bindings = Bindings(store)
+        with store.lock():
+            for ident in sorted(inventory(store, "system", warnings)):
+                try:
+                    doc = account_lifecycle.load(bindings, ident)
+                    if doc["phase"] == "deleted" or "retired" in doc:
+                        continue
+                    if doc.get("harness") == "pi":
+                        pi.append(ident)
+                    elif node and doc.get("harness") in {"codex", "claude-code"}:
+                        others.append(ident)
+                except UNREADABLE:
+                    warnings.add("worker")
+    except FileNotFoundError:
+        return {"pi_workers": [], "possible_node_workers": [], "complete": False, "state_missing": True}
+    except UNREADABLE:
+        warnings.add("inventory")
+    return {"pi_workers": pi, "possible_node_workers": others, "complete": not warnings}
+
+
 def dedicated(row, store, observe):
     ident = row["id"]
     bindings = Bindings(store)
