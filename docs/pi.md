@@ -20,34 +20,79 @@ agent is stopped. Enforce network restrictions separately on the host.
 
 ## Host prerequisites
 
-You can leave this step to `setup`. To prepare a host ahead of time,
-run the following once as the operator.
+On a new host, [`buzz-server setup`](setup.md) can take care of this
+step. Node.js runs Pi. The pi-acp adapter connects Pi to Buzz. Everyone
+on this host shares the same programs. Each agent gets its own Linux
+account, identity and private settings.
+
+### Prepare once and check each account
+
+To prepare a host before creating or [adopting](adopt.md) an agent, use
+your usual operator login. Replace `buzz-scout` with the Linux account
+your administrator has already provided. You can do this without a Buzz
+key, model account or running agent.
+
+**1. See what's there.** This checks the account, the system service
+manager and the tools available to **you**. It needs no sudo.
+
+```sh
+buzz-server doctor --account buzz-scout --harness pi
+```
+
+**2. Fill in missing tools.** Skip this step if the tools are ready.
+On Ubuntu 24.04 or 26.04 amd64, run
 
 ```sh
 buzz-server prepare
 ```
 
-The command checks Node.js, Pi and pi-acp together. Node runs Pi.
-The pi-acp adapter connects Pi to Buzz. All agents can share these
-programs. Each agent still needs its own Linux account, model access
-and private settings.
+Read the proposed changes and [check the sources with your administrator](#for-the-host-administrator).
+For example, if the host has compatible Node but no Pi, the offer includes
+only Pi and pi-acp. Type `y` to approve the shared install with sudo.
+Press Enter to leave the host unchanged. If a check is blocked, use
+[the repair table](#if-a-tool-check-fails) first.
 
-- **Found everything?** Continue with `buzz-server setup`. There is no
-  second installation, download or sudo prompt for an already verified set.
-- **Something missing?** On Ubuntu 24.04 or 26.04 amd64 the CLI offers to
-  add only missing launchers. It shows the download size, sources and
-  destination before you decide. Continue only if the administrator approves
-  these sources. Press Enter to decline without changing the host.
-- **Need help from an administrator?** Share the reported checks and
-  [the installation details](#for-the-host-administrator). Resume with
-  `buzz-server setup` or `buzz-server setup scout` when they're ready.
-  No need to enter a provider key before this is resolved.
+**3. Verify the result.** Repeat the first command. To check launcher
+permissions as **the agent's account**, add `--check-access`. This step
+uses your existing sudo authorization.
 
-For exact paths, use `buzz-server --verbose prepare`. For a read-only
-inventory, use `buzz-server --json prepare` and check `data.ready`,
-`data.missing` and `data.blocked`. JSON and redirected runs never install
-anything. To check one particular account and the system manager without
-making changes, run `buzz-server doctor --account buzz-scout --harness pi`.
+```sh
+buzz-server doctor --account buzz-scout --harness pi --check-access
+```
+
+This checks execute permission for Node and read and execute permissions
+for the Pi and pi-acp scripts. It launches no session. Live tools, the
+provider, the relay and replies are still untested. For another account,
+change the name and run the same check. A prepared host needs no reinstall.
+
+Ready for a new identity? Run `buzz-server setup --account buzz-scout`.
+Keeping an existing standalone identity? Continue with
+[adoption](adopt.md#prepare-the-transfer) and leave the account vacant.
+
+### If a tool check fails
+
+| What the check found | What to do |
+| --- | --- |
+| A missing launcher | Use `buzz-server prepare`. It can reuse verified files from an earlier attempt. |
+| The wrong version or package | Compare the path and version with the table below. Ask the administrator to arrange a compatible installation. |
+| Two commands with the same name | Check which path takes precedence with `buzz-server prepare --verbose`. The hidden copy is never probed. A conflicting system Pi launcher blocks a new one. |
+| Unsafe files or directories | Ask the administrator to check ownership, write access, links and permissions along the entire path. |
+| Permission denied for the agent | Check access through the parent directories and to the link target. Keep the account unprivileged. |
+| A tree the CLI cannot verify | Have the administrator check the installed files and their source before replacing anything. |
+
+Then repeat the exact `doctor` command that failed. If sudo itself
+failed, ask the administrator to check your operator access first.
+
+### Only need a report?
+
+Run `buzz-server --json prepare`. Check `data.ready`, `data.missing` and
+`data.blocked`. For each tool, `data.checks` gives the path, status and
+any path it hides or would hide. If work is needed, `data.impact` lists
+this operator's Pi workers, other workers that may use Node and whether
+the local inventory was readable. Redirected or JSON `prepare` runs never
+install anything. In `--json doctor`, `data.pi.account_access_checked`
+distinguishes the optional permission check. It requires existing sudo
+authorization and never prompts in JSON mode.
 
 ### For the host administrator
 
@@ -58,6 +103,12 @@ accounts. A CLI or worker upgrade leaves the host tools in place.
 If the operator can't make these host changes with existing permissions,
 provide the tools independently. Avoid granting access to general-purpose
 system commands through new sudo rules.
+
+Review the affected workers before a host-wide change, including stopped
+workers that could use the tools on their next start. The CLI sees only
+this operator's records. Check other operators and standalone services
+separately. Keep existing launchers in place until you've agreed on a
+maintenance window and a way back. Buzz Server never replaces them.
 
 | Tool | Supported installation |
 | --- | --- |

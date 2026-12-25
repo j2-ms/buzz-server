@@ -50,8 +50,10 @@ Resolve any uncertainty about effective settings or other copies first.
 2. Have the administrator prepare an [unused unprivileged account](service-accounts.md#dedicated-account)
    with a private home and the [supported Pi tools](pi.md#host-prerequisites).
    Use the same CLI build, operator login and state directory throughout.
-   Check `buzz-server adopt --help` and run
-   `buzz-server doctor --account buzz-assistant --harness pi`.
+   Check `buzz-server adopt --help`. [Prepare and check Pi](pi.md#prepare-once-and-check-each-account)
+   before transferring private files. To verify launcher permissions
+   as the destination account with sudo, run
+   `buzz-server doctor --account buzz-assistant --harness pi --check-access`.
    Keep the destination vacant. Skip `create` and ordinary `start`.
    Allow for explicit operator sudo and the pinned worker downloads during staging.
 3. Confirm relay admission, synchronized clocks and an existing channel
@@ -67,6 +69,19 @@ public values, account, paths and channel. Freeze the source settings
 through the handover. Retrieve them privately from the effective standalone
 launch configuration, including overrides. Check them against your own
 trusted record of the relay, profile, owner and eligible senders.
+
+**Before moving a key**, have the custodian confirm the running worker's
+subscription, eligible senders, session scope and automatic memory
+separately. A systemd override can undo a setting in the base unit.
+If the current start disagrees with the configuration or you can't tell
+which launch you're looking at, pause the handover. Keep the evidence
+private. The destination preview checks the supplied records and key.
+It can't inspect the running source for you.
+
+The [destination operator](#destination-operator) can prepare the prompt
+and settings independently now. The CLI has no preparation-only import
+or preview for those files before key transfer. Avoid using `create` or
+`setup` to test them. Those commands can create a new identity.
 
 ### Original host and dedicated account
 

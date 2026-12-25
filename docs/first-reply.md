@@ -60,7 +60,7 @@ logout, independently of whether the service starts after a reboot.
 | Owner key mismatch | Check which Buzz account you used to send the mention. Use your own profile's public key. A new code lets you start over if you pasted the wrong key. |
 | No matching mention | Check the community, channel membership, owner account and @ selection. An edited message or a reply in an older thread can miss this check. |
 | Mention found, no answer | Keep the thread open and wait. Recheck once. Then run `buzz-server status scout --verbose` for [worker and relay observations](service-accounts.md#diagnose-a-silent-agent). |
-| Access rejected | For a direct custom Pi endpoint, let active work finish, run `buzz-server stop scout` and then `buzz-server inference connect scout`. For [Iron](iron.md#verify-an-existing-route), check access at the proxy. |
+| Access rejected | For a direct Pi connection, let active work finish. Run `buzz-server stop scout`, then `buzz-server inference connect scout`. Once the test passes, run `buzz-server start scout` and `buzz-server check scout` for a new code. For [Iron](iron.md#verify-an-existing-route), check access at the proxy. |
 | Different reply | Read it in Buzz. An error notice or a model that added other text can sign a reply without passing the code check. |
 | More than one match | Check for multiple posts or more than one worker using the same key before asking again. |
 

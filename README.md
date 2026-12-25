@@ -1,100 +1,89 @@
 # Buzz Server
 
-Run a [Buzz](https://github.com/block/buzz) agent on a Linux host and talk
-to it in a Buzz thread. Manage it from your terminal. The host needs access
-to your relay and a model provider. It can run without a desktop session.
+Buzz Server runs a [Buzz](https://github.com/block/buzz) agent on Linux
+so it can reply in a thread even after you close your terminal.
+[Install from GitHub](docs/releases.md#verify-the-download) as your usual user.
 
-[Set up your first agent](#run-an-agent-from-your-operator-login) ·
-[Manage existing agents](#manage-agents-on-the-host) ·
-[Troubleshoot a missing reply](docs/quickstart.md#if-no-reply-appears) ·
-[Contribute](CONTRIBUTING.md)
+```bash
+(buzz=$(curl -qfsSLm90 --proto '=https' https://github.com/j2-ms/buzz-server/releases/latest/download/install-buzz-server.py) && /usr/bin/python3 -Ic "$buzz")
+```
 
-> [!IMPORTANT]
-> **Upgrading an existing host?** If you used Remote agents,
-> [revoke the old management access](docs/desktop.md) before updating or
-> reinstalling. The current CLI cannot revoke those keys or stop the old
-> listener. [Check pending work and backups](docs/releases.md#before-upgrading)
-> before upgrading.
+Use Bash on Ubuntu 24.04 or 26.04 (amd64) with curl and Python 3.12+.
+At **Install missing tools?**, press **Enter** to get the tools your agent
+needs. If asked about changing access to a folder, [check who uses it first](docs/releases.md#custom-paths-and-automation).
+
+**Already installed?** Buzz Server is in v0. Expect breaking changes until
+v1. [Check before upgrading](docs/releases.md#before-upgrading).
 
 ## Run an agent from your operator login
 
-Use your usual Linux login, the **operator**, for the whole setup.
-The recommended route runs [Pi](docs/pi.md) as a separate Linux user.
-Pi can run commands and change that user's files without asking.
-
-### Install the latest stable CLI
-
-On Ubuntu 24.04 or 26.04 amd64, use Bash with curl and
-`/usr/bin/python3` 3.12 or later. This downloads the
-[published installer](https://github.com/j2-ms/buzz-server/releases/latest)
-to a private temporary file and runs it as you after the download finishes.
-Only continue if you trust the publisher.
-[Review the download](docs/releases.md#verify-the-download).
-
-```bash
-installer=$(mktemp) &&
-  curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 \
-    https://github.com/j2-ms/buzz-server/releases/latest/download/install-buzz-server.py \
-    -o "$installer" &&
-  /usr/bin/python3 -I "$installer" &&
-  rm -- "$installer"
-```
-
-Accept the private worker tools to reuse them across agents. If asked
-about changing access to `~/.local/bin`, review the proposed change first.
-[Can't find the command?](docs/releases.md#find-the-launcher)
-
-### Get your first reply
+Look at the last line of the installer. If it suggests `buzz-server doctor`
+or you don't see `setup` in `buzz-server --help`, follow the
+[manual setup guide for that release](https://github.com/j2-ms/buzz-server/blob/v0.14.0/docs/quickstart.md).
+Otherwise, start here.
 
 ```sh
 buzz-server setup
 ```
 
-**Check your release.** If `buzz-server --help` doesn't list `setup`, use
-[the v0.14.0 instructions](https://github.com/j2-ms/buzz-server/blob/v0.14.0/docs/quickstart.md).
-The published installer follows **Latest**. This checkout can be ahead of it.
+**Command not found?** Try `~/.local/bin/buzz-server setup` or
+[find the launcher](docs/releases.md#find-the-launcher).
 
-Have an existing [dedicated Linux account](docs/service-accounts.md#dedicated-account)
-for the agent, ordinary operator sudo, your community's relay address and
-your **public** Buzz key. Use a separate API key for each agent at a
-[compatible model endpoint](docs/pi-provider.md). Keep your Buzz private
-key on your device. If your site requires [Iron Proxy](docs/iron.md),
-follow that guide instead of connecting directly.
+[Follow the guide](docs/setup.md) from your first prompt to your first
+reply. Your usual login is the **operator**. The guide runs [Pi](docs/pi.md)
+under a separate Linux account, such as `buzz-scout`. Pi can run commands
+and change that account's files without asking.
 
-Setup checks the host, offers missing tools and lets you approve your
-instructions. It leaves the agent stopped while you test the model and
-arrange community admission. You decide when to start. Then switch to
-Buzz for [a fresh reply in a test thread](docs/first-reply.md).
+Have these ready when you start.
 
-**Lost your SSH connection?** Sign back in as the same operator and run
-`buzz-server`. It'll show where to pick up. If your ID is `scout`,
-`buzz-server setup scout` goes straight there and keeps the same key.
+- An [existing Linux account for the agent](docs/service-accounts.md#dedicated-account)
+  and permission to use `sudo` from your operator login.
+- Your community's relay address and your **public** Buzz key. Keep your
+  private key on your device.
+- A [model address, model ID and API key](docs/pi-provider.md) for this
+  agent. If your site requires [Iron Proxy](docs/iron.md), follow that
+  guide before entering a key.
 
-Want a different route? The [setup guide](docs/quickstart.md) also covers
+Choose an ID like `scout` and give your agent a job. You approve the
+setup, test the model and decide when to start. Then head to Buzz
+for [a first reply in a test thread](docs/first-reply.md).
+
+**Lost your connection?** Sign back in as the same operator and run
+`buzz-server`. It shows where to pick up. Use `buzz-server setup scout`
+to resume an approved setup with the same key.
+
+[Other setup options](docs/quickstart.md#choose-an-account) include
 [Goose](https://github.com/aaif-goose/goose), using your own account
 without sudo, native sign-in and configuration files.
 
 ## Manage agents on the host
 
-Run `buzz-server` when you come back. For a quick check before signing off,
-ask only for agents that need attention. Both checks stay local and need
-no sudo.
+Run `buzz-server` when you come back. Use your agent's ID in place of
+`scout`. Add `--verbose` when you want more detail.
 
-```sh
-buzz-server fleet --attention
-```
+| I want to… | Run |
+| --- | --- |
+| See whether Scout is running and which instructions are active | `buzz-server status scout` |
+| [Check a reply after signing out](docs/first-reply.md#return-to-the-terminal) | `buzz-server check scout` |
+| Stop Scout, including after a reboot | `buzz-server stop scout` |
+| Start Scout again | `buzz-server start scout` |
+| See who needs attention | `buzz-server fleet --attention` |
+| Add another agent with its own account and API key | `buzz-server setup` |
 
-Check **Coverage incomplete** before relying on the counts. Use
-`buzz-server fleet assistant` to inspect one agent or
+**Still waiting for a reply?** [Check the thread](docs/first-reply.md#if-the-thread-stays-quiet)
+or [diagnose startup](docs/service-accounts.md#diagnose-a-silent-agent).
+You can also ask in [Discussions](https://github.com/j2-ms/buzz-server/discussions).
+
+<details>
+<summary>More ways to manage agents, access and backups</summary>
+
+Use `buzz-server fleet scout` to inspect one agent or
 [`buzz-server --json fleet`](docs/fleet.md#read-the-report-from-a-script)
-for scripts. Replace `assistant` with your agent's ID.
+for scripts. If you see **Coverage incomplete**, [check the gaps](docs/fleet.md#decide-what-needs-attention)
+before relying on the counts.
 
 | I want to… | Where to start |
 | --- | --- |
-| Find the active instructions | `buzz-server status assistant` identifies the configured prompt or approved snapshot. Add `--verbose` for worker details. |
-| Check a new reply after logout | `buzz-server check assistant` walks through a new test thread. |
-| Add a second agent | `buzz-server setup` reuses verified tools. Choose a new ID, account and API key. |
-| Understand an alert or a silent agent | [Read the fleet report](docs/fleet.md#decide-what-needs-attention) · [Diagnose startup](docs/service-accounts.md#diagnose-a-silent-agent) · [Trace a missing reply](docs/quickstart.md#if-no-reply-appears) |
 | Take an agent offline | [Stop or hold it](docs/fleet.md#block-restarts-for-one-agent). Releasing a hold restores the service **stopped**. |
 | Catch failures after logout | [Preview monitoring](docs/monitor.md) and [test the handover](docs/monitor.md#cutover-drill) before retiring old alerts. |
 | Renew access | [Set a reminder](docs/fleet.md#plan-sign-ins-through-monday) · [Work through sign-ins privately](docs/renew.md) |
@@ -108,7 +97,8 @@ for scripts. Replace `assistant` with your agent's ID.
 
 For additional setups, see [custom endpoints](docs/quickstart.md#custom-openai-compatible-endpoint),
 [other harnesses](docs/harnesses.md) and [platform support](docs/qualification.md).
-Ask setup questions in [Discussions](https://github.com/j2-ms/buzz-server/discussions).
+
+</details>
 
 ## Contribute to Buzz Server
 

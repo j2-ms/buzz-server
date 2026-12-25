@@ -1,82 +1,15 @@
-# Set up an agent
+# Set up an agent with individual commands
 
-Use your ordinary Linux login on the [host where you installed Buzz Server](../README.md#install-the-latest-stable-cli).
-This example calls the agent `scout`. You can pick a different short ID.
-Keep using **that same ID** if you lose your connection.
+**Here for your first reply?** Use [the guided setup](setup.md) for a
+dedicated Pi agent with an OpenAI-compatible API key. It walks you
+through the account, the model and your first message in Buzz.
 
-```sh
-buzz-server setup
-```
+Use this page for Goose, same-account setups, native sign-in, JSON
+configuration or any step you want to run separately. If your site
+requires [Iron Proxy](iron.md), follow that guide for model access.
 
-## From your terminal to a thread
-
-1. **Pick the account.** Your host administrator supplies a
-   [separate, unprivileged Linux account](service-accounts.md#before-creating-the-agent),
-   for example `buzz-scout`. If the guide finds missing tools, read the
-   [installation offer](pi.md#host-prerequisites) before agreeing.
-   At a sudo prompt use your operator login password. Pi can run commands
-   and change files with the agent account's permissions without asking.
-2. **Meet your agent.** Give it a display name, copy **your public key**
-   from your Buzz profile and enter your community's relay address. A
-   relay is the server that carries the messages. Keep your private key
-   on your Buzz device. Initially, only you and verified agents with the
-   same owner can direct this agent.
-3. **Give it a job.** Type a private line or press Enter and choose a
-   private UTF-8 file you own, up to 64 KiB with Unix line endings.
-   For example, you might ask a garden helper
-   to plan a pollinator patch for a shady balcony. Give it a task you can
-   recognize in a reply. Keep a private copy for recovery. Review the
-   account, sender access and instructions before approving. Type
-   `back` to change one answer. Approval installs the worker that runs
-   the agent and a fixed copy of the instructions. The agent stays stopped.
-   When review shows a filename, that short name will also appear in
-   human-readable status. Choose a name you're comfortable seeing there.
-4. **Connect a model.** Enter the [API address and exact model ID](pi-provider.md),
-   then paste this agent's API key at the hidden prompt. The test asks
-   for approval before sending a small request. If it fails, correct the
-   key or model. Your instructions and Buzz messages stay out of the test.
-5. **Switch to Buzz.** For communities with admission, give the
-   administrator the new **agent** public key the CLI shows. Ask for
-   regular membership. You can leave the terminal while you wait.
-   Come back to `buzz-server setup scout`. Approve start when you're ready
-   for the public profile to appear and the agent to run after reboot.
-6. **Check the answer.** In a test channel select your agent from the
-   mention picker. Send the line the guide gives you, then open that
-   message's thread. [Check the code and the author's key](first-reply.md).
-   A running service alone doesn't tell you that a reply arrived.
-
-If your site requires [Iron Proxy](iron.md), follow its separate setup
-without entering a direct API key. For another harness, native sign-in
-or a configuration file use [the individual steps](#choose-an-account).
-
-## Come back tomorrow
-
-Run `buzz-server` to see where you left off. If you lost SSH, the guide
-can resume an approved setup using the saved identity. Choices made
-before approval are discarded. If the key has been generated, keep the
-ID even when the service installation is incomplete. A recent model
-test can be reused for 15 minutes while the same settings are selected.
-
-| Your goal | Run |
-| --- | --- |
-| [Test a reply while signed out](first-reply.md#return-to-the-terminal) | `buzz-server check scout` before logout and after login |
-| Find which instructions are active without printing them | `buzz-server status scout` |
-| Inspect worker versions and startup details | `buzz-server status scout --verbose` |
-| Find problems across agents | `buzz-server fleet --attention` |
-| Stop Scout and turn off automatic starts | `buzz-server stop scout` |
-| Add another agent with its own account and API key | `buzz-server setup` |
-
-Match the revision in `status` to the one printed when you approved the
-instructions. While that snapshot is selected, status shows whether you
-typed a line or supplied a file. It leaves out the private text and
-directory. The filename identifies the copy you approved at setup, even
-if the original file has since changed.
-
-The second setup can reuse verified host tools, worker binaries and, with
-your agreement, your public key and community. It gives the new agent its
-own identity and private connection. Editing the original instructions
-file won't change an approved snapshot. [Change the instructions](service-accounts.md#change-and-verify-an-agents-charter)
-when you want a new revision.
+[Choose an account](#choose-an-account) → [Create and configure](#create-and-configure) →
+[Admit the key and start](#admit-the-key-and-start) → [Check a reply](#first-reply)
 
 Already running? [Diagnose a missing reply](#if-no-reply-appears),
 [renew access](#renew-provider-access) or [manage the service](#operate-and-recover).
@@ -123,10 +56,11 @@ buzz-server create assistant
 
 **Dedicated account with Pi**
 
-Have the host administrator [install Pi, pi-acp and Node.js](pi.md#host-prerequisites)
-first. Run `buzz-server doctor --account buzz-assistant --harness pi` to
-check the account, system manager and host tools. Pi can run shell commands
-and change files with the account's permissions without asking.
+Run `buzz-server doctor --account buzz-assistant --harness pi` to check
+the account, system manager and host tools. [Prepare any missing tools
+and check the agent's permissions](pi.md#prepare-once-and-check-each-account)
+with your administrator. Pi can run commands and change files as the agent
+without asking.
 
 ```sh
 buzz-server create assistant --account buzz-assistant
@@ -443,6 +377,11 @@ settings are unconfirmed, `session_policy`, `memory_enabled` and `sender_policy`
 all report `null`. Retry the original `configure` command before starting.
 Sender access and the agent key are independent of these choices.
 
+Before rolling back to a worker that only supports the defaults, explicitly
+restore `"session_policy": "channel"` and `"memory_enabled": true` with
+`configure ID --config`. If that could mix unrelated threads or expose
+unwanted context, keep the agent stopped.
+
 ### Sender policy
 
 Guided creation uses and displays `owner-only`. Scripted creation can add this
@@ -613,8 +552,8 @@ Other management commands and updates may wait while the wizard runs
 and cleans up. **Do not forcibly kill the managing CLI.** Use Goose's normal
 cancellation controls and wait for the CLI to return. After a forced kill
 or host failure, resolve any remaining wizard process before managing the
-agent again. Existing v0.2
-dedicated units keep their original retry policy and report local
-readiness as unobserved. See [Goose setup checks](testing.md#goose-focused-offline-checks)
+agent again. Older dedicated units without a readiness signal keep their
+original retry policy and report local readiness as unobserved.
+See [Goose setup checks](testing.md#goose-focused-offline-checks)
 and [first-reply test coverage](testing.md#what-the-tests-prove) for the
 limits of offline verification.

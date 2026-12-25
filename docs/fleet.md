@@ -180,6 +180,10 @@ zero with one object on stdout, including when it found problems. Check
 error object to stderr. Timestamps are Unix seconds, except the inclusive
 UTC date `through`.
 
+Use `fleet` to check coverage on an unfamiliar host. If the state directory
+is missing, `buzz-server --json list` exits with status 1 and reports
+`state_missing` on stderr. It leaves the directory untouched.
+
 - `summary` counts `now`, `check`, `soon`, `running` and `stopped` before
   `--attention` filtering. Selecting an ID scopes the counts to that ID.
 - Each agent has an `id`, `scope` (`system` or `user`), `priority`, `reasons`

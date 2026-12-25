@@ -86,7 +86,9 @@ Keep these results separate from the participant notes.
   phases in the [verification workflow](../.github/workflows/verify.yml).
   Stage and verify pinned archives without executing downloads, then use
   the same trees and verified Buzz binaries in a loopback-only sandbox.
-  Pi receives the settings saved by the connection helper. The real bridge
+  Run the same launcher permission check as `doctor --check-access`
+  under the unprivileged test login. Pi receives the settings saved by
+  the connection helper. The real bridge
   handles a signed mention and posts a reply. The guide checks the original
   thread, then the trial changes the worker invocation to test staleness.
   The model and relay are fixtures. This trial uses an unprivileged staging

@@ -41,10 +41,16 @@ permissions. Review what the account can reach, including network services.
 Anyone able to execute as the dedicated UID can read its prompts, keys
 and credentials.
 
+**Sharing the host?** Separate logins don't limit memory, swap, CPU or
+the number of processes a worker can start. Buzz Server doesn't configure
+or verify per-worker budgets. A manual systemd override blocks management.
+If you need enforceable limits, settle that with the administrator before
+the first start, including for an adopted agent.
+
 ### Create and check the stopped service
 
 For Pi with a direct OpenAI-compatible endpoint, use
-[`buzz-server setup`](quickstart.md#from-your-terminal-to-a-thread).
+[`buzz-server setup`](setup.md#from-your-terminal-to-a-thread).
 It checks the account, offers to prepare shared tools and installs a
 versioned worker with a private, approved snapshot of your instructions.
 You can leave it stopped at the admission step and come back with
@@ -70,9 +76,18 @@ failure before creating the agent. Neither check requests sudo.
 | [Pi](pi.md#host-prerequisites), the default | `buzz-server doctor --account buzz-assistant --harness pi` | `buzz-server create assistant --account buzz-assistant` |
 | Bundled Goose | `buzz-server doctor --account buzz-assistant` | `buzz-server create assistant --account buzz-assistant --harness goose` |
 
-Both checks cover account layout and system manager reachability. Only
-`--harness pi` checks host tools. Neither proves provider access, relay
-admission or a reply. See [other harnesses](harnesses.md) or use the
+Both checks cover account layout and system manager reachability.
+`--harness pi` also checks host tools from your operator login.
+[Prepare missing tools](pi.md#prepare-once-and-check-each-account) once.
+To check launcher permissions as the dedicated account, use your
+existing operator sudo access.
+
+```sh
+buzz-server doctor --account buzz-assistant --harness pi --check-access
+```
+
+These checks leave live tools, provider access, relay admission and
+replies untested. See [other harnesses](harnesses.md) or use the
 [configuration-file method](quickstart.md#configuration-file-method)
 to select the harness and provider in JSON. The CLI reads the prompt
 as the operator and transfers it over private stdin. It selects target
@@ -313,9 +328,10 @@ passwords, run Buzz Server as root or relax grants to work around a refusal.
   existing passwordless authorization for the exact operations or a cached
   timestamp usable by the later sudo process and execution identity.
   Native provider setup always requires successful interactive validation.
-- **Read-only service checks** such as `doctor`, `account-plan`, `fleet`,
-  `status`, `show`, `list` and uninstall's system-manager removal proof
-  need no sudo validation.
+- **Read-only service checks** such as ordinary `doctor`, `account-plan`,
+  `fleet`, `status`, `show`, `list` and uninstall's system-manager removal
+  proof need no sudo validation. The optional `doctor --check-access`
+  uses sudo to check permissions as the selected account.
 
 Effects use `sudo --non-interactive`. Fixed system tools have a 30-second
 deadline and target operations 60 seconds. The operator authentication

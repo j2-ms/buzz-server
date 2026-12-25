@@ -299,6 +299,18 @@ The suite checks rollback refusal when the previous worker cannot enforce the
 selected sender policy, start refusal after interrupted policy configuration,
 and rejection of a different expected public key on restore retry.
 
+`test_pi_tools.py` covers missing, incompatible, inaccessible and unsafe
+tools, command precedence, partial installs and worker impact before
+consent. `test_pi_doctor.py` checks the optional `--check-access` route
+with simulated sudo, systemd and account lookups. The permission probe
+also runs under the real unprivileged test UID against disposable files.
+It must never run those files. On a supported disposable host, follow
+[the administrator steps](pi.md#prepare-once-and-check-each-account)
+with compatible Node and no Pi, then with an incompatible package and
+an inaccessible launcher. Repeat the check with a second existing
+account on a prepared host. Verify no second install, changes to shared
+files, credential entry or provider requests.
+
 `test_accounts.py` checks binding corruption/remapping and fixed UID/argv/env.
 It also rejects operator unit-source paths replaceable through untrusted ancestors.
 `test_account_supervisor.py` checks effective-unit mismatches, staged publication,
@@ -580,7 +592,10 @@ use local fixtures. Verify public downloads and live behavior separately.
 
 ## First-install bootstrap checks
 
-`tests/test_bootstrap.py` uses synthetic metadata, injected synthetic transport and an explicitly
+`tests/test_bootstrap.py` runs the README one-liner with a local curl
+fixture. It checks a real consent prompt and rejects HTTP errors,
+timeouts and a partial transfer containing valid Python. It also uses
+synthetic metadata, injected synthetic transport and an explicitly
 built local zipapp. It checks stable metadata parity with the updater, size/hash/
 version rejection before execution, bounded output, sanitized environments and
 errors, actual offline prefix installation, custom directory binding and safe retry.

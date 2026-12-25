@@ -15,7 +15,7 @@ Forgetting a connection on a client does **not** revoke access on a host.
 Management access and [signed owner grants](enrollment.md) are independent.
 Keep the grants, agent accounts, state directories and agent units intact.
 
-## v0.9.x restricted SSH keys
+## Restricted SSH keys
 
 1. For every client and host, use **Local key and removal** in the old plugin
    to identify the dedicated key filename and public key. For a manual setup,
