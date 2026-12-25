@@ -29,7 +29,7 @@ checks. Repeat the trial after fixing avoidable detours.
 (
   set -eu
   umask 077
-  version=0.14.0
+  version=0.15.0
   stage=$(mktemp -d)
   test "$(/usr/bin/python3 -B entry.py --version)" = "$version"
   cp scripts/bootstrap.py "$stage/install-buzz-server.py"
@@ -42,8 +42,8 @@ checks. Repeat the trial after fixing avoidable detours.
   cmp buzz-server.pyz rebuild.pyz
   sha256sum -c buzz-server.pyz.sha256
   test "$(/usr/bin/python3 -I buzz-server.pyz --version)" = "$version"
-  wc -c buzz-server.pyz install-buzz-server.py
-  sha256sum buzz-server.pyz install-buzz-server.py
+  wc -c buzz-server.pyz buzz-server.pyz.sha256 install-buzz-server.py
+  sha256sum buzz-server.pyz buzz-server.pyz.sha256 install-buzz-server.py
   printf 'Verified candidate in %s\n' "$stage"
 )
 ```

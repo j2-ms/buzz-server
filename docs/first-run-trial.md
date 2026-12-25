@@ -71,15 +71,19 @@ Do not count a service status or a successful model probe as a Buzz reply.
 Run [the bounded suite](../CONTRIBUTING.md#develop-and-verify) serially.
 Keep these results separate from the participant notes.
 
-- [Setup](../tests/test_setup.py) interrupts key creation, service
-  publication and start. It also checks existing agents, private
-  instructions, incomplete coverage, account separation and concurrent
-  changes. The Linux accounts, sudo and system manager are simulated.
+- [Setup](../tests/test_setup.py) interrupts downloads, key creation,
+  service publication and start. It checks that other commands can
+  take the lock during downloads and sudo prompts, that retries use
+  the approved worker and instructions, and that a competing change
+  stops publication. The Linux accounts, sudo and system manager are
+  simulated.
 - [Installed launcher](../tests/test_setup_pty.py) uses a 44-column
   pseudoterminal. A loopback endpoint rejects one key, then accepts
   its replacement. The guide pauses at admission, resumes in a new
   process, starts once and checks a signed fixture thread. A separate
-  redirected run checks refusal before setup. [Update and inspection
+  redirected run checks refusal before setup. The [connection tests](../tests/test_pi_provider_pty.py)
+  check hidden input and verify that `--json inference connect` leaves
+  stdout empty even on a terminal. [Update and inspection
   tests](../tests/test_update_pty.py) cover the unmodified launcher
   contract and absence of background requests on inspection.
 - [Host tools and reply](../scripts/acceptance_pi_tools.py) runs in two

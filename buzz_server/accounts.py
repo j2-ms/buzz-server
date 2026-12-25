@@ -195,6 +195,7 @@ def setup_record(store, ident):
     Keep the private instructions only through publication. A lost terminal
     before the first target acknowledgement must reuse the same creation ID.
     """
+    from .account_deployment import valid_worker
     path = setup_path(store, ident)
     if not os.path.lexists(path.parent):
         return None
@@ -215,6 +216,15 @@ def setup_record(store, ident):
             keys.update(("attempt", "name", "owner", "relay"))
             if not re.fullmatch("[0-9a-f]{32}", record["attempt"]):
                 refused()
+            # Older completed receipts still identify the approved name, owner
+            # and relay. A creating manifest always requires the original pin,
+            # even if setup reached "connect" before the final ready write.
+            if record["phase"] == "creating" or "worker" in record:
+                keys.update(("worker", "origin"))
+                worker = record["worker"]
+                if (not isinstance(worker, dict) or "slot" in worker or "maintenance" in worker
+                        or not valid_worker({"slot": 0, **worker})):
+                    refused()
             setup_config(record)
         if "origin" in record:
             keys.add("origin")
@@ -270,9 +280,24 @@ def instructions(record):
     return value
 
 
+def check_setup_worker(record):
+    """Return the exact worker bytes that match the approved build and tool pins."""
+    from . import worker_payload
+    from .account_deployment import worker_metadata
+    if "worker" not in record:
+        refused()
+    payload = worker_payload.build()
+    if record["worker"] != worker_metadata(payload):
+        raise Error("setup_build_changed",
+                    f"Use the same CLI build you began with (version {record['worker']['version']}) "
+                    f"to finish creating this agent. Then run\n  buzz-server setup {record['binding']['id']}")
+    return payload
+
+
 def approve_setup(bindings, binding, name, owner, relay, prompt, filename=None):
     """Under the state lock, immediately after the operator reviewed the plan."""
-    from . import adoption
+    from . import adoption, worker_payload
+    from .account_deployment import worker_metadata
     if (bindings.expected(binding.id, account(binding.account)) != binding
             or os.path.lexists(bindings.path(binding.id))
             or os.path.lexists(bindings.store.directory(binding.id))):
@@ -281,6 +306,7 @@ def approve_setup(bindings, binding, name, owner, relay, prompt, filename=None):
     adoption.unshared(bindings, binding, None)
     record = {"version": 1, "binding": binding.document(), "attempt": secrets.token_hex(16),
               "phase": "creating", "name": name, "owner": owner, "relay": relay,
+              "worker": worker_metadata(worker_payload.build()),
               "origin": {"file": filename is not None, "name": file_label(filename), "snapshot": None},
               "instructions": base64.b64encode(prompt.encode("utf-8")).decode("ascii"),
               "identity": None, "revision": 1, "tested": 0}
@@ -299,19 +325,21 @@ def guard_creation(store, ident):
         raise Error("already_exists", f"{ident} already has a dedicated setup. Check buzz-server fleet {ident}.")
 
 
-def publish_setup(bindings, binding, record):
-    """Reserve once and resume only this exact approved, fresh Pi creation."""
-    from . import account_lifecycle as lifecycle, adoption, pi, recovery_deployment
+def setup_creation(bindings, binding, record, *, reserve):
+    """Under the state lock, reserve once or recheck the existing creation."""
+    from . import account_lifecycle as lifecycle, adoption, pi
     ident = binding.id
     if (record["phase"] not in ("creating", "connect") or "attempt" not in record
             or record["binding"] != binding.document()
-            or setup_record(bindings.store, ident) != record):
+            or os.path.lexists(bindings.store.directory(ident))):
         refused()
+    if setup_record(bindings.store, ident) != record:
+        raise Error("setup_changed", f"{ident} changed during setup. Check buzz-server status {ident}.")
     pi.preflight()
     adoption.unshared(bindings, binding, record["identity"])
     manifest = lifecycle.manifest_path(bindings, ident)
     path = bindings.path(ident)
-    if record["phase"] == "connect" and (not os.path.lexists(path) or not os.path.lexists(manifest)):
+    if (not reserve or record["phase"] == "connect") and (not os.path.lexists(path) or not os.path.lexists(manifest)):
         refused()
     if not os.path.lexists(path):
         if os.path.lexists(manifest):
@@ -323,22 +351,32 @@ def publish_setup(bindings, binding, record):
                               "desired": "stopped", "phase": "creating", "creation_id": record["attempt"]},
                    create_only=True)
     doc = lifecycle.load(bindings, ident)
-    manager = lifecycle.Lifecycle(bindings.store, binding, doc=doc, interactive=True)
+    manager = lifecycle.Lifecycle(bindings.store, binding, doc=doc, interactive=reserve)
     if (doc["phase"] != "creating" or doc.get("creation_id") != record["attempt"]
             or doc.get("harness") != "pi" or doc["revision"] != 1 or doc["desired"] != "stopped"):
         refused()
+    return manager, doc
+
+
+def publish_setup(bindings, binding, record, expected, files):
+    """Recheck after downloads and sudo validation, then commit without prompts."""
+    from . import recovery_deployment
+    ident = binding.id
+    check_setup_worker(record)
+    manager, doc = setup_creation(bindings, binding, record, reserve=False)
+    if (doc, manager.deployment.record) != expected:
+        raise Error("setup_changed", f"{ident} changed during preparation. Check buzz-server status {ident}.")
     if record["phase"] == "creating":
-        recovery_deployment.create_pi(manager, doc, setup_config(record), instructions(record))
+        recovery_deployment.create_pi(manager, doc, setup_config(record), instructions(record), record["worker"], files)
         # Remove the private input before allowing any ordinary management.
         # Until the ready write, the manifest still proves the creation attempt.
         record.pop("instructions")
-        if "origin" in record:
-            record["origin"]["snapshot"] = manager.deployment.report(False)["prompt_revision"]
+        record["origin"]["snapshot"] = manager.deployment.report(False)["prompt_revision"]
         record.update(phase="connect", identity=doc["identity"])
         write_json(setup_path(bindings.store, ident), record)
     if record["identity"] != doc["identity"]:
         refused()
-    recovery_deployment.finish_pi(manager, doc)
+    recovery_deployment.finish_pi(manager, doc, record)
 
 
 def note_setup(store, doc, phase, *, token=None):

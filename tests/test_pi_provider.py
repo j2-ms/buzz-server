@@ -471,14 +471,19 @@ class ProtocolTests(unittest.TestCase):
         for structured in (True, False):
             args = ["--json"] if structured else []
             with (contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err,
-                  patch.object(sys, "stdin", io.StringIO()), patch("buzz_server.account_commands.run") as run):
+                  patch.object(sys, "stdin", io.StringIO()), patch("buzz_server.account_commands.run") as run,
+                  patch.object(cli, "Store") as store, patch.object(terminal, "ask") as ask):
                 self.assertEqual(cli.main([*args, "--state-dir", str(base), "inference", "connect", "trial"]), 1)
             self.assertEqual(out.getvalue(), "")
             self.assertFalse(base.exists())
+            store.assert_not_called()
+            ask.assert_not_called()
             run.assert_not_called()
             if structured:
                 data = json.loads(err.getvalue())
                 self.assertEqual((data["schema_version"], data["operation"], data["ok"], data["error"]["code"]),
                                  (1, "inference", False, "interactive_required"))
+                self.assertIn("buzz-server inference connect trial", data["error"]["message"])
+                self.assertIn("without --json", data["error"]["message"])
             else:
                 self.assertIn("terminal", err.getvalue().lower())

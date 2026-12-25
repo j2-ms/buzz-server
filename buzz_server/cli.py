@@ -441,7 +441,10 @@ def execute(args):
     if args.operation == "inference" and args.inference_operation == "remind":
         from . import fleet
         return fleet.remind(args)
-    if args.operation == "inference" and (args.json or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))):
+    if args.operation == "inference" and (args.json or not terminal.interactive()):
+        if args.inference_operation == "connect":
+            raise Error("interactive_required", f"Run buzz-server inference connect {args.id} in a private terminal "
+                        "without --json or redirection. Enter the API key only at the hidden prompt.")
         raise Error("interactive_required", "Provider setup requires an interactive terminal on stdin/stdout/stderr and cannot run with --json.")
     if args.operation == "create" and args.harness and (args.config or not args.account):
         raise Error("usage", "Use --harness with guided create --account NAME. For --config set harness and provider in the file.")
@@ -1186,7 +1189,7 @@ def main(argv=None):
             heading = "Could not change interactive update offers" if args.auto else "Buzz Server update failed"
         elif operation == "setup" and args.id and f"buzz-server setup {args.id}" not in message and code in {
                 "prerequisite_missing", "setup_paused", "provider_changed", "account_command_failed", "private_input",
-                "local_failure", "stage_failed", "setup_progress"}:
+                "local_failure", "stage_failed", "setup_progress", "dependency_refused"}:
             account = args.account if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", args.account or "") else None
             if code == "account_command_failed" and account:
                 message += ("\nTo check Pi permissions with sudo, run\n"
