@@ -98,6 +98,8 @@ class ReplyTest(unittest.TestCase):
         self.assertFalse(first_reply.pending(self.store, "luna"))
 
     def test_only_the_same_setup_approval_provides_the_name_owner_and_relay(self):
+        # Completed receipts from before worker pinning still carry these
+        # public details. They can never be used to finish creation.
         note = {"version": 1, "binding": self.binding.document(), "attempt": "ef" * 16,
                 "name": "Moonbeam", "phase": "done", "identity": self.doc["identity"], "revision": 7,
                 "owner": self.owner, "relay": "wss://relay.example.test/private", "tested": 0}

@@ -213,12 +213,18 @@ def setup_record(store, ident):
                 or record["binding"]["id"] != ident or not isinstance(record["binding"]["account"], str)):
             refused()
         if "attempt" in record:
-            keys.update(("attempt", "name", "owner", "relay", "worker", "origin"))
-            worker = record["worker"]
-            if (not re.fullmatch("[0-9a-f]{32}", record["attempt"])
-                    or not isinstance(worker, dict) or "slot" in worker or "maintenance" in worker
-                    or not valid_worker({"slot": 0, **worker})):
+            keys.update(("attempt", "name", "owner", "relay"))
+            if not re.fullmatch("[0-9a-f]{32}", record["attempt"]):
                 refused()
+            # Older completed receipts still identify the approved name, owner
+            # and relay. A creating manifest always requires the original pin,
+            # even if setup reached "connect" before the final ready write.
+            if record["phase"] == "creating" or "worker" in record:
+                keys.update(("worker", "origin"))
+                worker = record["worker"]
+                if (not isinstance(worker, dict) or "slot" in worker or "maintenance" in worker
+                        or not valid_worker({"slot": 0, **worker})):
+                    refused()
             setup_config(record)
         if "origin" in record:
             keys.add("origin")

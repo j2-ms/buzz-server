@@ -330,6 +330,21 @@ class SetupTests(HostFixture):
             self.run_cli("setup", ID, answers=["no"])
         self.assertEqual(self.stage.call_count, 1)
 
+    def test_missing_or_invalid_worker_pin_cannot_authorize_a_retry(self):
+        with patch.object(accounts.Bindings, "reserve", side_effect=KeyboardInterrupt):
+            self.run_cli(*CREATE, answers=ANSWERS, success=False)
+        receipt = read_json(self.path)
+        unpinned = {k: v for k, v in receipt.items() if k != "worker"}
+        for worker in (None, {"slot": 1}, {"sha256": "invalid"}):
+            with self.subTest(worker=worker), patch.object(terminal, "_check_host") as host:
+                write_json(self.path, unpinned if worker is None else
+                           {**receipt, "worker": {**receipt["worker"], **worker}})
+                self.run_cli("setup", ID, success=False)
+                host.assert_not_called()
+                self.assertFalse(self.host.bindings.path(ID).exists())
+        self.stage.assert_not_called()
+        self.connect.assert_not_called()
+
     def test_worker_downloads_and_every_sudo_prompt_leave_the_operator_lock_free(self):
         stage = self.stage.side_effect
         events = []
@@ -464,6 +479,13 @@ class SetupTests(HostFixture):
         self.assertFalse((self.host.bindings.root / (ID + ".setup-stage")).exists())
         path = self.host.bindings.root / (ID + ".deployment.json")
         original = read_json(path)
+        receipt = read_json(self.path)
+        self.assertEqual(receipt["phase"], "connect")
+        write_json(self.path, {k: v for k, v in receipt.items() if k != "worker"})
+        self.run_cli("setup", ID, success=False)
+        self.assertEqual(account_lifecycle.load(self.host.bindings, ID)["phase"], "creating")
+        self.connect.assert_not_called()
+        write_json(self.path, receipt)
         for field, key, length in (("worker", "sha256", 64), ("prompt", "revision", 32)):
             changed = read_json(path)
             changed["active"][field][key] = "a" * length
