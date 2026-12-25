@@ -267,14 +267,9 @@ class Deployment:
             for slot in SLOTS:
                 yield previous.deployment_directory(slot, prompt=False), 0, 0o755
 
-    def stage_worker(self, active, previous, *, structured, authorize=None, expected=None):
-        payload = worker_payload.build()
-        version = worker_metadata(payload)
-        if expected is not None and expected != version:
-            raise Error("maintenance_changed", "The CLI built a different worker. Review a new maintenance preview.")
-        if matches_worker(active, version):
-            return active
-        slot = slot_for(active, previous)
+    @contextmanager
+    def worker_files(self, payload, active, previous, *, structured):
+        """Prepare a verified bundle in a private directory without invoking sudo."""
         local = [(self.commands.deployment_directory(worker["slot"], prompt=False), 0, 0o755)
                  for worker in (active, previous) if worker and "slot" in worker]
         try:
@@ -288,10 +283,21 @@ class Deployment:
             (stage / "worker.pyz").write_bytes(payload)
             (stage / "buzz-acp.toml").touch()
             dependencies.stage_pins(stage, local=local, show_progress=not structured and dependencies.interactive())
+            yield {name: stage / name for name in PAYLOAD_MODES}
+
+    def stage_worker(self, active, previous, *, structured, authorize=None, expected=None):
+        payload = worker_payload.build()
+        version = worker_metadata(payload)
+        if expected is not None and expected != version:
+            raise Error("maintenance_changed", "The CLI built a different worker. Review a new maintenance preview.")
+        if matches_worker(active, version):
+            return active
+        slot = slot_for(active, previous)
+        with self.worker_files(payload, active, previous, structured=structured) as files:
             self.commands.authenticate()
             if authorize:
                 authorize()
-            self.commands.stage_deployment(slot, {name: stage / name for name in PAYLOAD_MODES})
+            self.commands.stage_deployment(slot, files)
         return {"slot": slot, **version}
 
     @contextmanager

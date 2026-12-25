@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from buzz_server import accounts, account_lifecycle, cli, dependencies, release, terminal
+from buzz_server import __version__, accounts, account_lifecycle, cli, dependencies, release, terminal
 from buzz_server.storage import read_json, write_json
 import test_account_cli
 
@@ -276,11 +276,14 @@ class SetupTests(HostFixture):
                                      success=False)
         self.assertIn("buzz-server setup scout", problem["message"])
         self.host.run.side_effect = original
-        with patch("buzz_server.recovery_deployment.worker_metadata", return_value={"version": "newer"}):
-            error = self.run_cli("setup", ID, answers=["yes"], success=False)
-            self.assertIn("same CLI build", error)
-            self.assertIn("buzz-server setup scout", error)
-            self.assertFalse(self.host.model.active)
+        marker = self.host.bindings.root / (ID + ".setup-stage")
+        staged = read_json(marker)
+        write_json(marker, {**staged, "worker": {**staged["worker"], "version": "99.0.0"}})
+        error = self.run_cli("setup", ID, answers=["yes"], success=False)
+        self.assertIn("staged worker differs", error)
+        self.assertIn("buzz-server setup scout", error)
+        self.assertFalse(self.host.model.active)
+        write_json(marker, staged)
         self.run_cli("setup", ID, answers=["yes", "no"])
         self.assertEqual([name for name, _ in self.host.requests], ["apply"])
         self.assertEqual(self.stage.call_count, 1)
@@ -303,6 +306,85 @@ class SetupTests(HostFixture):
         self.assertEqual(self.host.requests[0][1]["prompt"], PROMPT)
         self.assertEqual(self.host.model.effects.count("publish"), 1)
         self.assertFalse(self.host.model.active or self.host.model.enabled)
+
+    def test_approved_worker_is_pinned_before_the_first_host_effect(self):
+        with patch("buzz_server.adoption.check_autostart", side_effect=cli.Error("conflict", "Stale link.")):
+            self.assertIn("Stale link", self.run_cli(*CREATE, answers=ANSWERS, success=False))
+        original = read_json(self.path)
+        self.assertEqual(original["worker"]["version"], __version__)
+        self.assertFalse((self.host.bindings.root / (ID + ".setup-stage")).exists())
+        for changed in (patch("buzz_server.account_deployment.__version__", "99.0.0"),
+                        patch("buzz_server.worker_payload.build", return_value=b"different build")):
+            with changed, patch.object(terminal, "_check_host") as host:
+                message = self.run_cli("setup", ID, success=False)
+                self.assertIn("same CLI build", message)
+                self.assertIn(__version__, message)
+                self.assertIn("buzz-server setup scout", message)
+                host.assert_not_called()
+        self.assertEqual(read_json(self.path), original)
+        self.stage.assert_not_called()
+        self.assertFalse(self.host.deployment_files or self.host.requests)
+        self.run_cli("setup", ID, answers=["yes", "no"])
+        self.assertEqual(self.host.requests[0][1]["creation_id"], original["attempt"])
+        with patch("buzz_server.account_deployment.__version__", "99.0.0"):
+            self.run_cli("setup", ID, answers=["no"])
+        self.assertEqual(self.stage.call_count, 1)
+
+    def test_worker_downloads_and_every_sudo_prompt_leave_the_operator_lock_free(self):
+        stage = self.stage.side_effect
+        events = []
+
+        def download(directory, **kwargs):
+            self.assert_unlocked()
+            events.append("download")
+            return stage(directory, **kwargs)
+
+        def check(argv, **kwargs):
+            if argv == ["/usr/bin/sudo", "--validate"]:
+                self.assert_unlocked()
+                events.append("sudo")
+            return self.host.system_run(argv, **kwargs)
+
+        self.stage.side_effect = download
+        self.host.run.side_effect = check
+        self.run_cli(*CREATE, answers=[*ANSWERS, "no"])
+        self.assertEqual(events, ["download", "sudo"])
+        self.assertTrue(self.host.deployment_files)
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
+
+    def test_failed_worker_download_keeps_only_the_approved_account_reserved(self):
+        stage = self.stage.side_effect
+        self.stage.side_effect = cli.Error("dependency_refused", "Check the download.")
+        message = self.run_cli(*CREATE, answers=ANSWERS, success=False)
+        self.assertIn("buzz-server setup scout", message)
+        attempt = read_json(self.path)["attempt"]
+        self.assertFalse(self.host.deployment_files or self.host.requests)
+        self.assertFalse((self.host.bindings.root / (ID + ".setup-stage")).exists())
+        self.assertFalse(list(self.host.bindings.root.glob(".deployment-*")))
+        self.run_cli("setup", "twin", "--account", "fixture", success=False)
+        other = SimpleNamespace(pw_name="second", pw_uid=self.host.entry.pw_uid + 1,
+                                pw_gid=self.host.entry.pw_gid + 1, pw_dir="/home/second")
+        with patch.object(accounts, "account", return_value=other):
+            self.run_cli("setup", "orbit", "--account", "second", answers=["Orbit", OWNER, RELAY, PROMPT, "no"])
+        self.stage.side_effect = stage
+        self.run_cli("setup", ID, answers=["yes", "no"])
+        self.assertEqual(self.host.requests[0][1]["creation_id"], attempt)
+
+    def test_recheck_approval_after_sudo_before_publishing_any_files(self):
+        def change_approval(argv, **kwargs):
+            if argv == ["/usr/bin/sudo", "--validate"]:
+                self.assert_unlocked()
+                with self.store.lock():
+                    record = read_json(self.path)
+                    write_json(self.path, {**record, "name": "Someone else"})
+            return self.host.system_run(argv, **kwargs)
+
+        self.host.run.side_effect = change_approval
+        self.assertIn("buzz-server status scout", self.run_cli(*CREATE, answers=ANSWERS, success=False))
+        self.assertEqual(read_json(self.path)["name"], "Someone else")
+        self.assertFalse(self.host.deployment_files or self.host.requests or self.host.model.effects)
+        self.assertFalse(list(self.host.bindings.root.glob(".deployment-*")))
+        self.connect.assert_not_called()
 
     def test_dropped_acknowledgement_before_key_saved_reuses_creation_witness(self):
         original = self.host.system_run
@@ -379,6 +461,17 @@ class SetupTests(HostFixture):
             with patch.object(release, "before_command"):
                 result = self.host.call("create", ID, *account, "--config", str(self.host.config), success=False)
             self.assertEqual(result["code"], "account_incomplete")
+        self.assertFalse((self.host.bindings.root / (ID + ".setup-stage")).exists())
+        path = self.host.bindings.root / (ID + ".deployment.json")
+        original = read_json(path)
+        for field, key, length in (("worker", "sha256", 64), ("prompt", "revision", 32)):
+            changed = read_json(path)
+            changed["active"][field][key] = "a" * length
+            write_json(path, changed)
+            self.run_cli("setup", ID, answers=["yes"], success=False)
+            self.assertEqual(account_lifecycle.load(self.host.bindings, ID)["phase"], "creating")
+            self.connect.assert_not_called()
+            write_json(path, original)
         self.run_cli("setup", ID, answers=["yes", "no"])
         self.assertEqual(self.stage.call_count, 1)
         self.assertEqual([op for op, _ in self.host.requests], ["apply"])

@@ -42,7 +42,9 @@ def unshared(bindings, binding, identity):
         require(isinstance(other, dict) and type(other.get("uid")) is int
                 and binding.uid != other["uid"] and binding.account != other.get("account")
                 and binding.home != other.get("home"), conflict)
-        require(lifecycle.load(bindings, entry.stem)["identity"] != identity, conflict)
+        # Independent creations can both be awaiting their first public key.
+        other_key = lifecycle.load(bindings, entry.stem)["identity"]
+        require(identity is None or other_key != identity, conflict)
     for ident in bindings.store.ids():
         require(bindings.store.load(ident)["identity"] != identity, conflict)
 

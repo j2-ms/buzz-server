@@ -17,17 +17,14 @@ v1. [Check before upgrading](docs/releases.md#before-upgrading).
 
 ## Run an agent from your operator login
 
-Look at the last line of the installer. If it suggests `buzz-server doctor`
-or you don't see `setup` in `buzz-server --help`, follow the
-[manual setup guide for that release](https://github.com/j2-ms/buzz-server/blob/v0.14.0/docs/quickstart.md).
-Otherwise, start here.
-
 ```sh
 buzz-server setup
 ```
 
 **Command not found?** Try `~/.local/bin/buzz-server setup` or
 [find the launcher](docs/releases.md#find-the-launcher).
+If your installer suggests `buzz-server doctor` and `setup` is missing
+from `buzz-server --help`, [use the manual setup guide](docs/releases.md#first-install).
 
 [Follow the guide](docs/setup.md) from your first prompt to your first
 reply. Your usual login is the **operator**. The guide runs [Pi](docs/pi.md)

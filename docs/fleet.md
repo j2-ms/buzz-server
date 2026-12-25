@@ -180,9 +180,19 @@ zero with one object on stdout, including when it found problems. Check
 error object to stderr. Timestamps are Unix seconds, except the inclusive
 UTC date `through`.
 
-Use `fleet` to check coverage on an unfamiliar host. If the state directory
-is missing, `buzz-server --json list` exits with status 1 and reports
-`state_missing` on stderr. It leaves the directory untouched.
+Use `fleet` to check coverage on an unfamiliar host. Use `buzz-server --json list`
+when your script needs a complete list. If it can't provide one, it exits
+with status 1 and sends a single error to stderr. Treat empty stdout as a
+failed check when the exit status is nonzero.
+
+| Error | What to do |
+| --- | --- |
+| `state_missing` | Check your login and state directory. Inspection leaves the missing directory untouched. |
+| `inventory_incomplete` | Run `buzz-server fleet` to find the records that need attention. |
+| `account_incomplete` | Check `buzz-server fleet` and resume the interrupted operation for that agent. |
+| `state_busy` | A change is in progress. Retry the inspection after it finishes. |
+
+### Fields in a fleet report
 
 - `summary` counts `now`, `check`, `soon`, `running` and `stopped` before
   `--attention` filtering. Selecting an ID scopes the counts to that ID.

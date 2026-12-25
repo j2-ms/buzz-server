@@ -65,11 +65,15 @@ to check that Scout can work without your terminal.
 
 ## Come back tomorrow
 
-Run `buzz-server` to see where you left off. If you lost SSH, the guide
-can resume an approved setup using the saved identity. Choices made
-before approval are discarded. If the key has been generated, keep the
-ID even when the service installation is incomplete. A recent model
-test can be reused for 15 minutes while the same settings are selected.
+Run `buzz-server` to see where you left off. Before you approve creation,
+closing the terminal discards your choices. As soon as you approve, the
+guide remembers the worker build and your instructions. If SSH drops,
+use the same login, agent ID and CLI build until you see **saved and
+stopped**. Setup keeps the key if it was already created.
+
+Once the agent is saved, you can come back for the model test or
+admission. The guide can reuse a successful test for 15 minutes while
+the same settings are selected.
 
 | Your goal | Run |
 | --- | --- |

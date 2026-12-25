@@ -2,6 +2,10 @@
 import json
 import os
 from pathlib import Path
+import select
+import subprocess
+import tempfile
+import unittest
 from unittest.mock import patch
 
 from buzz_server import cli, release
@@ -10,6 +14,31 @@ from buzz_server.storage import write_json
 import test_account_cli
 import test_pi_provider as fixture
 import test_update_pty
+
+
+class JsonTerminalTests(unittest.TestCase):
+    def test_json_connect_refuses_even_when_all_streams_are_terminals(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        archive, state = root / "buzz-server.pyz", root / "absent"
+        release.build(Path(__file__).resolve().parents[1], archive, "1.0.0")
+        # Use a separate terminal for stderr so a prompt on stdout cannot pass.
+        output, console = os.openpty()
+        self.addCleanup(os.close, output)
+        self.addCleanup(os.close, console)
+        errors, diagnostic = os.openpty()
+        self.addCleanup(os.close, errors)
+        self.addCleanup(os.close, diagnostic)
+        command = ["/usr/bin/python3", "-IB", archive, "--json", "--state-dir", state,
+                   "inference", "connect", "trial"]
+        result = subprocess.run(command, stdin=console, stdout=console, stderr=diagnostic, timeout=8)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(state.exists())
+        self.assertEqual(select.select([output, errors], [], [], 1)[0], [errors])
+        line, = os.read(errors, 65536).splitlines()
+        data = json.loads(line)
+        self.assertEqual((data["schema_version"], data["operation"], data["ok"], data["error"]["code"]),
+                         (1, "inference", False, "interactive_required"))
+        self.assertIn("buzz-server inference connect trial", data["error"]["message"])
 
 
 def exercise(root):

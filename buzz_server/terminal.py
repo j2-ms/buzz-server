@@ -404,7 +404,7 @@ def _start(store, args, snapshot, record, manager):
 
 def setup(args):
     """Follow one binding from an approved plan to a fresh thread, never auto-start."""
-    from . import account_lifecycle, adoption, first_reply, pi_provider
+    from . import account_lifecycle, adoption, first_reply, pi_provider, recovery_deployment
     require_terminal()
     if args.instructions == "":
         raise Error("invalid_config", "Choose a private file for --instructions, or omit it to type a line.")
@@ -444,6 +444,7 @@ def setup(args):
         say(f"{ident} is already running. No settings changed.")
         return first_reply.guide(store, ident, verbose=args.verbose)
     if creating:
+        accounts.check_setup_worker(record)
         account = record["binding"]["account"]
         if args.account and args.account != account:
             accounts.refused()
@@ -476,9 +477,14 @@ def setup(args):
             _guard(store, args)
             if not creating:
                 record = accounts.approve_setup(bindings, binding, *choices)
-            accounts.publish_setup(bindings, binding, record)
-            manager, doc = _current(bindings, args)
-            snapshot = (manager.binding, doc, manager.deployment.record)
+            manager, doc = accounts.setup_creation(bindings, binding, record, reserve=True)
+            expected = doc, manager.deployment.record
+        with recovery_deployment.prepare_pi(manager, doc, record) as files:
+            with store.lock():
+                _guard(store, args)
+                accounts.publish_setup(bindings, binding, record, expected, files)
+                manager, doc = _current(bindings, args)
+                snapshot = (manager.binding, doc, manager.deployment.record)
         say(f"{ident} is saved and stopped. Its Buzz key is ready.")
         say(f"Approved instructions · {manager.deployment.report(False)['prompt_revision']}")
         say(f"Match this revision later with\n  buzz-server status {ident}")

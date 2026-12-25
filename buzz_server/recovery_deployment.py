@@ -1,4 +1,5 @@
 """Select the recovered Pi worker, prompt and required Iron route before publication."""
+from contextlib import contextmanager, nullcontext
 import os
 
 from . import config as definitions, iron, iron_route, recovery_data, worker_payload
@@ -67,15 +68,17 @@ def check_prompt(lifecycle, prompt, approved):
                 raise Error("prompt_mismatch", "The approved prompt bytes do not match. Check the original snapshot and sudo authorization.")
 
 
-def _stage(lifecycle, doc, prompt, approved, structured, *, fresh=False):
+def _stage_plan(lifecycle, doc, approved, *, pinned):
+    """Check for conflicts without claiming the destination or changing it."""
     deployment, supervisor = lifecycle.deployment, lifecycle.supervisor
     commands = lifecycle.commands
     deployment.guard(None)
     # Bind any partial, unpublished root files to this attempt. Never overwrite
     # an orphaned payload on a nominally clean host.
+    fresh = pinned is not None
     suffix = ".setup-stage" if fresh else ".recovery-stage"
     marker = lifecycle.bindings.root / (doc["id"] + suffix)
-    metadata = worker_metadata(worker_payload.build())
+    metadata = pinned if fresh else worker_metadata(worker_payload.build())
     attempt = doc["creation_id"] if fresh else doc.get("recovery") or doc["adoption_pending"]
     intent = {"attempt": attempt, "worker": metadata,
               "approved": approved, "iron": doc.get("iron")}
@@ -86,9 +89,9 @@ def _stage(lifecycle, doc, prompt, approved, structured, *, fresh=False):
     if has_marker and prior not in (intent, applying, applied):
         if (fresh and isinstance(prior, dict) and "worker" in prior
                 and {**prior, "worker": metadata} in (intent, applying, applied)):
-            raise Error("setup_build_changed", "The CLI has changed since this worker was prepared. "
-                        "Use the same CLI build you began with to finish creation.\n"
-                        f"  buzz-server setup {doc['id']}")
+            raise Error("setup_build_changed", "The staged worker differs from the one you approved. "
+                        "Keep this agent stopped. Ask your administrator to check the installation "
+                        f"before resuming with\n  buzz-server setup {doc['id']}")
         conflict()
     if deployment.record is None:
         if (prior in (applying, applied) or os.path.lexists(deployment.path) or os.path.lexists(supervisor.journal)
@@ -96,12 +99,48 @@ def _stage(lifecycle, doc, prompt, approved, structured, *, fresh=False):
                 or supervisor.root_file(commands.stage_path, exact=False, missing=True)
                 or supervisor.inspect(missing=True)["LoadState"] != "not-found"):
             conflict()
+        if prior is None and os.path.lexists(commands.deployment_root):
+            conflict()
+    elif prior is None:
+        conflict()
+    return marker, intent, applying, applied, prior
+
+
+@contextmanager
+def prepare_pi(lifecycle, doc, record):
+    """Outside the state lock, do all downloading and interactive authorization."""
+    from .accounts import check_setup_worker
+    from .adoption import check_autostart
+    if record["phase"] == "connect":
+        yield None  # Only the final stopped-state check and ready write remain.
+        return
+    check_autostart(lifecycle.commands)
+    _stage_plan(lifecycle, doc, True, pinned=record["worker"])
+    deployment = lifecycle.deployment
+    preparation = nullcontext(None)
+    if deployment.record is None:
+        lifecycle.commands.progress("Preparing the Pi worker and its tools…")
+        preparation = deployment.worker_files(check_setup_worker(record), {}, None, structured=False)
+    with preparation as files:
+        lifecycle.commands.authenticate()
+        yield files
+
+
+def _stage(lifecycle, doc, prompt, approved, structured, *, pinned=None, files=None):
+    deployment = lifecycle.deployment
+    marker, intent, applying, applied, prior = _stage_plan(lifecycle, doc, approved, pinned=pinned)
+    metadata = intent["worker"]
+    if deployment.record is None:
+        if pinned is not None and not files:
+            conflict()
         if prior is None:
-            if os.path.lexists(commands.deployment_root):
-                conflict()
             write_json(marker, intent)
-        commands.progress("Preparing the Pi worker and its tools…")
-        worker = deployment.stage_worker({}, None, structured=structured)
+        if pinned is not None:
+            worker = {"slot": 0, **pinned}
+            lifecycle.commands.stage_deployment(0, files)
+        else:
+            lifecycle.commands.progress("Preparing the Pi worker and its tools…")
+            worker = deployment.stage_worker({}, None, structured=structured)
         snapshot = None
         if approved:
             with deployment.prompt_source(prompt) as source:
@@ -110,8 +149,6 @@ def _stage(lifecycle, doc, prompt, approved, structured, *, fresh=False):
                   "previous": {"worker": None, "prompt": None}, "pending": None}
         write_json(deployment.path, record)
         deployment.record = record
-    elif prior is None:
-        conflict()
     record = deployment.load()
     if (record != deployment.record or record["previous"] != {"worker": None, "prompt": None}
             or record["active"]["worker"] != {"slot": 0, **metadata}
@@ -122,13 +159,14 @@ def _stage(lifecycle, doc, prompt, approved, structured, *, fresh=False):
     return marker, applying, applied, prior
 
 
-def create_pi(lifecycle, doc, candidate, prompt):
+def create_pi(lifecycle, doc, candidate, prompt, pinned, files):
     """Publish a fresh, already versioned worker and its approved instructions.
 
     A fresh creation uses the target-side creation witness, never the restore
     or adoption protocol. Apply records the public key *before* publication.
     """
     from .adoption import check_autostart
+    from .terminal import progress
     if (doc["phase"] != "creating" or doc["id"] != lifecycle.binding.id or doc["revision"] != 1
             or doc.get("harness") != "pi" or doc["desired"] != "stopped"
             or not digest(doc.get("creation_id"), 32)
@@ -137,7 +175,8 @@ def create_pi(lifecycle, doc, candidate, prompt):
         conflict()
     candidate, prompt = lifecycle.configuration(doc, None, (candidate, prompt))
     check_autostart(lifecycle.commands)
-    marker, applying, applied, prior = _stage(lifecycle, doc, _prompt_bytes(prompt), True, False, fresh=True)
+    marker, applying, applied, prior = _stage(lifecycle, doc, _prompt_bytes(prompt), True, False,
+                                             pinned=pinned, files=files)
     supervisor = lifecycle.supervisor
     if doc["identity"] is None:
         if (prior == applied or os.path.lexists(supervisor.journal)
@@ -151,12 +190,12 @@ def create_pi(lifecycle, doc, candidate, prompt):
         conflict()
     write_json(marker, applied)
     check_autostart(lifecycle.commands)
-    lifecycle.commands.progress("Installing and checking the stopped service…")
+    progress("Installing and checking the stopped service…")
     supervisor.install()
     supervisor.require_disabled(supervisor.inspect())
 
 
-def finish_pi(lifecycle, doc):
+def finish_pi(lifecycle, doc, record):
     """Release the creation witness only after the private setup input is gone."""
     marker = lifecycle.bindings.root / (doc["id"] + ".setup-stage")
     deployment = lifecycle.deployment
@@ -164,14 +203,13 @@ def finish_pi(lifecycle, doc):
     choice = deployment.report(False)
     if (not choice["selected_worker"] or not choice["prompt_revision"]
             or deployment.record["previous"] != {"worker": None, "prompt": None}
-            or deployment.record["active"]["worker"]["slot"] != 0
-            or deployment.record["active"]["prompt"]["slot"] != 0):
+            or deployment.record["active"]["worker"] != {"slot": 0, **record["worker"]}
+            or deployment.record["active"]["prompt"] != {"slot": 0, "revision": record["origin"]["snapshot"]}):
         conflict()
     deployment.validate(lifecycle.supervisor)
     lifecycle.supervisor.require_disabled(lifecycle.supervisor.inspect())
     if os.path.lexists(marker):
-        worker = {k: v for k, v in deployment.record["active"]["worker"].items() if k != "slot"}
-        if read_json(marker) != {"attempt": doc["creation_id"], "worker": worker,
+        if read_json(marker) != {"attempt": doc["creation_id"], "worker": record["worker"],
                                  "approved": True, "iron": None, "step": "configured"}:
             conflict()
         marker.unlink()
