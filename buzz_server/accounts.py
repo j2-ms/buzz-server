@@ -177,6 +177,18 @@ def setup_path(store, ident):
     return store.root / "setup" / (agent_id(ident) + ".json")
 
 
+def file_label(filename):
+    """A short basename for humans. No directory, control characters or shell syntax."""
+    if isinstance(filename, str) and re.fullmatch(r"[\w][\w .-]{0,47}", filename):
+        return filename
+
+
+def setup_origin(origin):
+    if origin["file"]:
+        return f"file '{origin['name']}'" if origin["name"] else "a private file"
+    return "a private line"
+
+
 def setup_record(store, ident):
     """The operator's approved choices, never an authority for a service action.
 
@@ -204,6 +216,15 @@ def setup_record(store, ident):
             if not re.fullmatch("[0-9a-f]{32}", record["attempt"]):
                 refused()
             setup_config(record)
+        if "origin" in record:
+            keys.add("origin")
+            origin = record["origin"]
+            if (not isinstance(origin, dict) or set(origin) != {"file", "name", "snapshot"}
+                    or type(origin["file"]) is not bool
+                    or origin["name"] is not None and (not origin["file"] or file_label(origin["name"]) is None)
+                    or (origin["snapshot"] is not None if record["phase"] == "creating"
+                        else not re.fullmatch("[0-9a-f]{32}", origin["snapshot"]))):
+                refused()
         if record["phase"] == "admit":
             keys.add("stamp")
             if not re.fullmatch("[0-9a-f]{64}", record["stamp"]):
@@ -249,7 +270,7 @@ def instructions(record):
     return value
 
 
-def approve_setup(bindings, binding, name, owner, relay, prompt):
+def approve_setup(bindings, binding, name, owner, relay, prompt, filename=None):
     """Under the state lock, immediately after the operator reviewed the plan."""
     from . import adoption
     if (bindings.expected(binding.id, account(binding.account)) != binding
@@ -260,6 +281,7 @@ def approve_setup(bindings, binding, name, owner, relay, prompt):
     adoption.unshared(bindings, binding, None)
     record = {"version": 1, "binding": binding.document(), "attempt": secrets.token_hex(16),
               "phase": "creating", "name": name, "owner": owner, "relay": relay,
+              "origin": {"file": filename is not None, "name": file_label(filename), "snapshot": None},
               "instructions": base64.b64encode(prompt.encode("utf-8")).decode("ascii"),
               "identity": None, "revision": 1, "tested": 0}
     setup_config(record)
@@ -310,6 +332,8 @@ def publish_setup(bindings, binding, record):
         # Remove the private input before allowing any ordinary management.
         # Until the ready write, the manifest still proves the creation attempt.
         record.pop("instructions")
+        if "origin" in record:
+            record["origin"]["snapshot"] = manager.deployment.report(False)["prompt_revision"]
         record.update(phase="connect", identity=doc["identity"])
         write_json(setup_path(bindings.store, ident), record)
     if record["identity"] != doc["identity"]:
@@ -328,8 +352,11 @@ def note_setup(store, doc, phase, *, token=None):
         if (record is None or record["identity"] != doc["identity"] or record["revision"] != doc["revision"]):
             if phase != "admit":
                 return
-            record = {"version": 1, "binding": Bindings(store).load(doc["id"]).document(),
-                      "identity": doc["identity"], "revision": doc["revision"]}
+            binding = Bindings(store).load(doc["id"]).document()
+            keep = (record and "origin" in record and record["identity"] == doc["identity"]
+                    and record["binding"] == binding)
+            record = {"version": 1, "binding": binding, "identity": doc["identity"], "revision": doc["revision"],
+                      **({"origin": record["origin"]} if keep else {})}
         if phase == "admit":
             if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token):
                 refused()

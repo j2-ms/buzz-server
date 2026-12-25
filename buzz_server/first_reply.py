@@ -343,6 +343,11 @@ def _ask_owner(agent):
 
 def _handoff(ident, name, check, stage, verbose):
     label = f'"{name}"' if isinstance(name, str) and name and name.isprintable() and len(name) <= 100 else "the agent"
+    if stage == "resumed" and not verbose:
+        terminal.say(f"Continue checking {ident} · {check['code']}")
+        terminal.say("If you already sent this code, press c to check. Type ? for the posting steps.")
+        terminal.say("Checking uses sudo to read the mention and reply as the agent.")
+        return
     terminal.say(f"Over to Buzz. Let's hear from {ident}.")
     if stage == "resumed":
         terminal.say("Picking up your last check. If you already sent this code, skip to the check below.")
@@ -372,11 +377,15 @@ def guide(store, ident, *, owner=None, name=None, verbose=False):
         action = terminal.ask(choices + ", Enter for later").strip().lower()
         if action in ("l", "later", ""):
             return {"id": ident, "outcome": "later", "buzz_response_verified": False}
-        if action in ("n", "new") and allow_new:
+        if action in ("?", "help"):
+            _handoff(ident, name or saved_name, check, "new", verbose)
+        elif action in ("n", "new") and allow_new:
             check, stage, saved_name = _prepare(store, ident, owner, fresh=True)
             _handoff(ident, name or saved_name, check, stage, verbose)
             allow_new = False
         elif action in ("s", "saw", "seen"):
+            if stage == "resumed" and not verbose:
+                terminal.say(check["identity"])
             if terminal.confirm(f"Did that exact key reply with only {check['code']} under your new message?"):
                 return _finish(store, ident, check, "operator_confirmed")
         elif action in ("c", "check"):

@@ -108,3 +108,23 @@ exposed nine repeated sudo notices across the two setup sessions and a
 wrapped line meant to be copied into Buzz. The tests now check one notice
 per session and an intact copyable line. These are observations from a
 scripted test, with no measurements of human speed or comprehension.
+
+### Two exploratory walkthroughs
+
+Two independent AI testers received an outcome, the public docs, and a
+44-column installed CLI with disposable accounts and test data. The
+service manager, login sessions, admission and device were simulated.
+The model endpoints ran on loopback. The device selected the channel and
+agent for an exact test message. These exercises can reveal friction.
+They cannot establish that a newcomer could complete a real installation.
+
+| Walkthrough | Observations | Change |
+| --- | --- | --- |
+| First | A deliberate bad key took one replacement. Both signed replies checked out. The tester looked back for the filename and opened the docs to learn to begin a fresh check before signing out. | Identify the file at review, print the approved revision and explain the logout check at first success. |
+| After those changes | The second tester checked both replies without looking up logout. One test request reached each of two separate model endpoints. The first service stayed off while the second answered. The tester consulted docs to identify the original file, used help to find stop and hesitated over two different worker reports. | Match the setup source to the selected snapshot in status. Show stop for a single running agent. Distinguish missing observations from worker versions and make posting steps optional on resume. |
+
+The first simulator needed a serial transport repair before the exercise.
+The second simulator didn't expose the prompt help submenu. Neither
+exercise measured the host administrator's work or real logout persistence.
+These observations leave the human comparison above to be run on the
+candidate and the released baseline.

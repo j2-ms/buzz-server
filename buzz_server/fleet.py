@@ -492,6 +492,8 @@ def welcome(data, *, verbose=False):
                                   f"  buzz-server status {rows[0]['id']}"))
                     if rows[0]["scope"] == "system" and rows[0]["runtime_started"]:
                         lines.extend(("Verify a new reply in Buzz", f"  buzz-server check {rows[0]['id']}"))
+                    if len(rows) == 1 and rows[0]["runtime_started"]:
+                        lines.extend(("Take this agent offline", f"  buzz-server stop {rows[0]['id']}"))
         summary = wrap("\n".join(lines))
     for ident, step in data["setups"].items():
         summary += f"\n\n{step} {ident}\n  buzz-server setup {ident}"

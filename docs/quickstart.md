@@ -22,12 +22,15 @@ buzz-server setup
    on your Buzz device. Initially, only you and verified agents with the
    same owner can direct this agent.
 3. **Give it a job.** Type a private line or press Enter and choose a
-   private UTF-8 file you own. For example, you might ask a garden helper
+   private UTF-8 file you own, up to 64 KiB with Unix line endings.
+   For example, you might ask a garden helper
    to plan a pollinator patch for a shady balcony. Give it a task you can
    recognize in a reply. Keep a private copy for recovery. Review the
    account, sender access and instructions before approving. Type
    `back` to change one answer. Approval installs the worker that runs
    the agent and a fixed copy of the instructions. The agent stays stopped.
+   When review shows a filename, that short name will also appear in
+   human-readable status. Choose a name you're comfortable seeing there.
 4. **Connect a model.** Enter the [API address and exact model ID](pi-provider.md),
    then paste this agent's API key at the hidden prompt. The test asks
    for approval before sending a small request. If it fails, correct the
@@ -56,12 +59,18 @@ test can be reused for 15 minutes while the same settings are selected.
 
 | Your goal | Run |
 | --- | --- |
-| Check a fresh thread after logging out and back in | `buzz-server check scout` |
+| [Test a reply while signed out](first-reply.md#return-to-the-terminal) | `buzz-server check scout` before logout and after login |
 | Find which instructions are active without printing them | `buzz-server status scout` |
 | Inspect worker versions and startup details | `buzz-server status scout --verbose` |
 | Find problems across agents | `buzz-server fleet --attention` |
 | Stop Scout and turn off automatic starts | `buzz-server stop scout` |
 | Add another agent with its own account and API key | `buzz-server setup` |
+
+Match the revision in `status` to the one printed when you approved the
+instructions. While that snapshot is selected, status shows whether you
+typed a line or supplied a file. It leaves out the private text and
+directory. The filename identifies the copy you approved at setup, even
+if the original file has since changed.
 
 The second setup can reuse verified host tools, worker binaries and, with
 your agreement, your public key and community. It gives the new agent its

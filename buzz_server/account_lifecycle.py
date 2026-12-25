@@ -67,7 +67,8 @@ def render_diagnostics(status):
         outcome = entry["outcome"].replace("_", " ")
         when = entry["observed_at"]
         if when is None:
-            lines.append(f"{stage.capitalize()}: {outcome}.")
+            lines.append(f"No {stage} observation available." if outcome == "unknown"
+                         else f"{stage.capitalize()}: {outcome}.")
         else:
             stamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(when))
             age = ", historical" if entry["stale"] else ""

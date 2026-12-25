@@ -120,6 +120,7 @@ class SetupTests(HostFixture):
         self.assertIsNotNone(data["deployment"]["selected_worker"])
         self.assertIsNotNone(data["deployment"]["prompt_revision"])
         self.assertIn(data["deployment"]["prompt_revision"], text)
+        self.assertIn("a private line from setup", self.run_cli("status", ID))
         self.assertEqual(data["configuration"]["sender_policy"]["mode"], "owner-only")
         self.assertNotIn("setup_pending", data)
         self.assertIn("buzz-server setup scout", self.run_cli("status", ID))
@@ -455,6 +456,30 @@ class SetupTests(HostFixture):
         self.run_cli("setup", ID, "--account", "other", success=False)
         self.assertEqual(self.host.requests[0][1]["prompt"], "SYNTHETIC-PRIVATE-PROMPT")
         self.assertEqual(self.host.model.effects.count("start"), 0)
+
+    def test_status_identifies_the_original_file_only_while_its_snapshot_is_selected(self):
+        self.run_cli(*CREATE, "--instructions", str(self.host.prompt),
+                     answers=["Scout", OWNER, RELAY, "yes", "no"])
+        self.host.call("stop", ID)
+        self.assertNotIn(str(self.host.prompt.parent), self.path.read_text())
+        self.assertNotIn("setup_origin", self.host.call("status", ID))
+        self.host.prompt.write_text("SYNTHETIC-PRIVATE-updated")
+        for flags in ([], ["--verbose"]):
+            self.assertIn("file 'prompt'", self.run_cli("status", ID, *flags))
+        self.host.call("prompt", "activate", ID, "--file", str(self.host.prompt))
+        self.assertNotIn("file 'prompt'", self.run_cli("status", ID))
+        self.host.call("prompt", "rollback", ID)
+        self.assertIn("file 'prompt'", self.run_cli("status", ID))
+
+    def test_setup_receipt_cannot_print_a_path_or_terminal_controls_as_a_filename(self):
+        self.run_cli(*CREATE, answers=[*ANSWERS, "no"])
+        record = read_json(self.path)
+        for bad in ("../private.txt", "hidden\x1b[2J", "x" * 200):
+            record["origin"].update(file=True, name=bad)
+            write_json(self.path, record)
+            message = self.run_cli("status", ID)
+            self.assertNotIn(bad, message)
+            self.assertIn("unreadable", message)
 
     def test_automation_never_creates_a_binding_or_requests_sudo(self):
         for args in (["setup"], CREATE, ["check", ID], ["inference", "connect", ID]):

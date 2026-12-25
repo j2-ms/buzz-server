@@ -155,7 +155,7 @@ def connect(store, ident, *, expected=None, verbose=False, admission=None):
             manager, doc = current(store, ident, expected)
             state, token = request(manager, doc)
         terminal.say(f"Connect {ident} directly to an OpenAI-compatible model. "
-                     "If you need Iron, press Ctrl+C now.")
+                     "If your administrator requires Iron Proxy, pause here with Ctrl+C.")
         connection = None
         if state == "empty":
             connection = choices()

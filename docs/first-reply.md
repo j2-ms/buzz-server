@@ -41,6 +41,8 @@ agent that shares your Linux login, use the [manual thread check](quickstart.md#
   The CLI records this as your observation, with signatures unchecked.
 - Press **Enter** to pause. Run `buzz-server check scout` to pick up the
   same check within 15 minutes. This also works after an SSH disconnect.
+  If you already posted, press **c**. Type **?** to see the posting
+  steps and the same copyable line again.
   A restart, a changed configuration or an expired code needs a fresh
   message. When **n** appears, use it for a new code if you posted twice
   or chose the wrong channel.

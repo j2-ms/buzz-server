@@ -43,6 +43,15 @@ class ParserTests(unittest.TestCase):
                        'JSON and redirected runs skip offers', 'update --auto on'):
             self.assertIn(detail, help_text)
 
+    def test_narrow_help_and_recovery_keep_runnable_commands_together(self):
+        with patch.dict(os.environ, COLUMNS="44"):
+            top = cli.parser().format_help()
+            self.assertTrue(all(len(line) <= 44 for line in top.splitlines()), top)
+            self.assertIn("  buzz-server status scout --verbose", top.splitlines())
+            self.assertIn("  buzz-server inference connect scout", top.splitlines())
+            message = cli.render("inference", {"id": "assistant", "adoption_active": True})
+            self.assertIn("  buzz-server adopt status assistant", cli.terminal.wrap(message).splitlines())
+
     def test_verbose_can_precede_or_follow_the_job(self):
         for argv in (['--verbose', 'status', 'scout'], ['status', 'scout', '--verbose'],
                      ['inference', '--verbose', 'connect', 'scout'], ['inference', 'connect', 'scout', '--verbose']):

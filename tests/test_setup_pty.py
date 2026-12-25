@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from buzz_server import accounts, first_reply, identity, profile, release
 from buzz_server.account_commands import Commands
-from buzz_server.storage import Store, read_json, write_json
+from buzz_server.storage import Store, atomic, read_json, write_json
 import test_account_supervisor
 import test_first_reply_query
 import test_pi_provider as provider
@@ -133,17 +133,21 @@ class SetupPtyTests(provider.Loopback):
         return "c"
 
     def test_setup_pause_resume_and_signed_reply(self):
+        atomic(self.root / "trial.txt", test_setup.PROMPT.encode())
         home = self.drive()
         self.assertIn("first agent", home)
         self.assertIn("buzz-server setup", home)
         paused = self.drive("setup", steps=[
             (b"Short ID", "trial"), (b"Existing Linux account", "fixture"), (b"Name people", "Trial"),
             (b"Your public key (", self.events.owner[1]), (b"Community relay URL", test_setup.RELAY),
-            (b"Instructions (hidden", test_setup.PROMPT), (b"Create this agent?", "yes"),
+            (b"Instructions (hidden", "SYNTHETIC-PRIVATE-discarded"), (b"Create this agent?", "back"),
+            (b"Change [n]ame", "i"), (b"Instructions (hidden", ""), (b"~/trial.txt", "~/trial.txt"),
+            (b"Create this agent?", "yes"),
             (b"API base URL", self.url), (b"Model ID", provider.MODEL),
             (b"API key (hidden", "SYNTHETIC-PRIVATE-rejected"), (b"[y/N/back]", "yes"),
             (b"API key (hidden", provider.KEY), (b"[y/N/back]", "yes"), (b"[y/N]", "")])
         self.assertIn("denied access", paused)
+        self.assertIn("file 'trial.txt'", paused)
         self.assertEqual(paused.count("Sudo may ask"), 1)
         self.assertEqual(paused.count("Model ID"), 1)
         self.assertIn("trial stays stopped", paused)
@@ -169,7 +173,12 @@ class SetupPtyTests(provider.Loopback):
         self.assertTrue(saved["active"] and saved["enabled"])
         self.assertEqual(saved["effects"].count("start"), 1)
         self.assertEqual(self.counts, {"requests": 2, "unauthorized": 1, "shell_calls": 0})
-        self.assertIn("signed reply verified", self.drive())
+        home = self.drive()
+        self.assertIn("signed reply verified", home)
+        self.assertIn("buzz-server stop trial", home)
+        report = self.drive("status", "trial")
+        self.assertIn("file 'trial.txt'", report)
+        self.assertNotIn("discarded", report)
 
     def test_redirected_setup_refuses_before_creation(self):
         for flags in ([], ["--json"]):

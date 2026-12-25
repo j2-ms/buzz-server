@@ -239,14 +239,14 @@ def _name(ident):
         say("Choose a name on one line, up to 100 characters.")
 
 
-def _instructions(source=None):
+def _instructions(ident, source=None):
     from .account_deployment import read_prompt
     while True:
         if not source:
             say("What should this agent do? Type one private line, or press Enter to use a file.")
             value = ask("Instructions (hidden)", hidden=True)
             if not value:
-                source = ask("Private file, for example ~/scout.txt").strip()
+                source = ask(f"Private file, for example ~/{ident}.txt").strip()
                 if not source:
                     source = None
                     continue
@@ -292,22 +292,23 @@ def _previous(store):
                 continue
     if len(choices) == 1:
         owner, relay = choices.pop()
-        if confirm(f"Use your Buzz key {owner[:8]}…{owner[-4:]} and {relay} again?"):
+        if confirm(f"Use your public owner key {owner[:8]}…{owner[-4:]} and {relay} again?"):
             return owner, relay
 
 
 def _collect(args, store, binding):
     name = _name(binding.id)
     owner, relay = _previous(store) or (_public_key(), _relay())
-    prompt, filename = _instructions(args.instructions)
+    prompt, filename = _instructions(binding.id, args.instructions)
     while True:
         say(f"\nReview {binding.id} · {name} in Buzz")
         say(f"  Pi can run commands and change files as {binding.account} without asking.")
         say(f"  On {urlsplit(relay).netloc}, only you ({owner[:6]}…{owner[-4:]}) and your verified agents can direct it.")
-        origin = "your typed instructions"
-        if filename:
-            origin = f"file {filename!r}" if filename.isprintable() and len(filename) <= 64 else "your private file"
-        say(f"  Save a private copy of {origin} ({len(prompt.encode()):,} bytes).")
+        label = accounts.file_label(filename)
+        origin = accounts.setup_origin({"file": filename is not None, "name": label})
+        say(f"  Save {origin} privately ({len(prompt.encode()):,} bytes).")
+        if label:
+            say("  Status will show this filename and the approved revision.")
         say(f"  Use sudo to install worker {__version__} and verified tools. Leave it stopped.")
         if args.verbose:
             say("Missing worker tools come from pinned Buzz and Goose releases on GitHub. "
@@ -315,7 +316,7 @@ def _collect(args, store, binding):
         say(f"If SSH drops, resume with\n  buzz-server setup {binding.id}")
         answer = ask("Create this agent? [y/N/back]").strip().lower()
         if answer in ("y", "yes"):
-            return name, owner, relay, prompt
+            return name, owner, relay, prompt, filename
         if answer in ("", "n", "no"):
             return None
         if answer in ("back", "b"):
@@ -327,7 +328,7 @@ def _collect(args, store, binding):
             elif field in ("relay", "r"):
                 relay = _relay()
             elif field in ("instructions", "i"):
-                prompt, filename = _instructions()
+                prompt, filename = _instructions(binding.id)
             else:
                 say("Use n for name, k for key, r for relay or i for instructions.")
         else:
@@ -458,6 +459,8 @@ def setup(args):
         account = selected.account
     else:
         suggested = "buzz-" + ident if len(ident) <= 27 else None
+        if not args.account:
+            say("Use the separate login your host administrator set up for this agent.")
         account = args.account or ask("Existing Linux account", suggested).strip()
     args.account = account
     user = _check_host(account, fresh=not exists or creating, verbose=args.verbose)
@@ -486,7 +489,7 @@ def setup(args):
             snapshot = (manager.binding, doc, manager.deployment.record)
         say(f"{ident} is saved and stopped. Its Buzz key is ready.")
         say(f"Approved instructions · {manager.deployment.report(False)['prompt_revision']}")
-        say(f"Match this revision later with buzz-server status {ident}.")
+        say(f"Match this revision later with\n  buzz-server status {ident}")
     else:
         revision = manager.deployment.report(False)["prompt_revision"]
         source = f"approved snapshot {revision}" if revision else "configured instructions"
