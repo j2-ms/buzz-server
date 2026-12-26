@@ -152,6 +152,9 @@ class SetupPtyTests(provider.Loopback):
         self.assertEqual(paused.count("Model ID"), 1)
         self.assertIn("trial stays stopped", paused)
         self.assertIn(self.events.agent[1], paused)
+        admission = "https://github.com/j2-ms/buzz-server/blob/main/docs/quickstart.md#admit-the-key-and-start"
+        self.assertLess(paused.index(self.events.agent[1]), paused.index(admission))
+        self.assertLess(paused.index(admission), paused.index("Ready to publish"))
         saved = read_json(self.root / "manager.json")
         self.assertFalse(saved["active"] or saved["enabled"] or {"start", "enable"} & set(saved["effects"]))
         self.assertEqual(saved["target"]["desired"], "stopped")

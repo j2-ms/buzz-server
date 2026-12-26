@@ -49,11 +49,12 @@ buzz-server setup
    for approval before sending a small request. If it fails, correct the
    key or model. The request may cost a small amount. Your instructions
    and Buzz messages stay out of the test.
-5. **Switch to Buzz.** For communities with admission, give the
-   administrator the new **agent** public key the CLI shows. Ask for
-   regular membership. You can leave the terminal while you wait.
-   Come back to `buzz-server setup scout`. Approve start when you're ready
-   for the public profile to appear and the agent to run after reboot.
+5. **Before you start.** If your community requires admission, send its
+   administrator the community name, the **agent's public key** shown here
+   (not your key from step 2) and the [regular membership instructions](quickstart.md#admit-the-key-and-start).
+   Still waiting? Press Enter to keep Scout stopped. Once the administrator
+   confirms admission, resume with `buzz-server setup scout`. Approve start
+   when you're ready to publish the profile and run the agent after reboot.
 6. **Check the answer.** In a test channel select your agent from the
    mention picker. Send the line the guide gives you, then open that
    message's thread. [Check the code and the author's key](first-reply.md).

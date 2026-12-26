@@ -383,7 +383,9 @@ def _start(store, args, snapshot, record, manager):
     say(f"\nNext, admit {args.id} in Buzz if your community requires it.")
     say("Give the community administrator this agent public key for regular membership.")
     say(doc["identity"])
-    say(f"Waiting for admission? Come back with\n  buzz-server setup {args.id}")
+    say("Instructions for the relay administrator:\n"
+        "  https://github.com/j2-ms/buzz-server/blob/main/docs/quickstart.md#admit-the-key-and-start")
+    say(f"Still waiting? Press Enter to stay stopped. After admission, run\n  buzz-server setup {args.id}")
     if not confirm(f"Ready to publish the profile, start {args.id} and enable it after reboot?"):
         return {"message": f"{args.id} stays stopped. Continue with\n  buzz-server setup {args.id}"}
     manager.commands.authenticate()
