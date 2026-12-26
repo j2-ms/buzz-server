@@ -161,7 +161,10 @@ your model and finish the wizard.
 
 ## Admit the key and start
 
-**On the Linux host**, find the agent's public key in `data.identity`.
+**Guided setup:** Copy the **agent's public key** printed just before
+the start question. You don't need to run `show`.
+
+**Manual setup:** On the Linux host, find the agent's public key in `data.identity`.
 
 ```sh
 buzz-server --json show assistant
@@ -177,9 +180,14 @@ AGENT_PUBKEY='paste-the-agent-hex-public-key-here'
 
 **Only for a membership-gated relay**, give the administrator this public
 key and the community name before the first start. Ask them to admit it
-as a regular member under the existing policy. On a compatible self-hosted
-Buzz relay, the **relay administrator** can run this command in the
-administrative environment for the intended community.
+as a regular member under the existing policy. Starting the agent does not
+admit it.
+
+**Relay administrator:** If admission is required on a compatible self-hosted
+Buzz relay, run `buzz-admin` in the relay's administrative shell, not the
+agent's shell. For Docker, open the community relay container's console.
+Check that it serves the intended community and set `AGENT_PUBKEY` there
+as shown above.
 
 ```sh
 buzz-admin add-member --pubkey "$AGENT_PUBKEY" --role member
@@ -193,7 +201,12 @@ Both can allow virtual membership on NIP-AA relays.
 **Using Iron?** Return to [connect and check](iron.md#3-connect-and-check)
 before starting. For a Pi recovery, use [the recovery trial](recover.md#start-once-and-prove-it).
 
-**For a new agent with direct access**, return to the Linux host.
+**Guided setup:** Once any required admission is confirmed, approve start in
+[setup](setup.md#from-your-terminal-to-a-thread). If you left the terminal,
+resume with the same ID (for example, `buzz-server setup scout`). Skip the
+manual start commands below.
+
+**For a manually configured agent with direct access**, return to the Linux host.
 Start the configured agent only after admission. This enables
 autostart in its service manager and attempts to publish the public profile.
 
