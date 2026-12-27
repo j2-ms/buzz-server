@@ -40,14 +40,14 @@ def tool(name, root=None):
     return executable(path)
 
 
-def help_check(path, flags, *, pass_fds=()):
+def help_check(path, flags, *, unavailable=None):
     try:
         result = subprocess.run([path, "--help"], capture_output=True, timeout=5,
-                                env={"PATH": "/usr/bin:/bin"}, pass_fds=pass_fds)
+                                env={"PATH": "/usr/bin:/bin"})
         if result.returncode or any(flag.encode() not in result.stdout for flag in flags):
             raise Error("unsupported_runtime", "Installed buzz-acp does not expose the supported headless interface. Check the documented required flags and install a compatible release.")
     except (OSError, subprocess.TimeoutExpired):
-        raise Error("unsupported_runtime", "Cannot verify runtime help. Check the installed buzz-acp and buzz executables locally.")
+        raise Error("unsupported_runtime", unavailable or "Cannot verify runtime help. Check the installed buzz-acp and buzz executables locally.")
 
 
 LOGIN = {"codex": ("/usr/local/bin/codex", "login", "--device-auth"),
@@ -216,8 +216,9 @@ def credential_prompt():
         raise Error("invalid_config", "The managed prompt credential is unavailable or invalid.") from None
 
 
-SELECTED_REQUIREMENT = ("Selected senders require the verified Buzz Desktop v0.5.30 buzz-acp binary "
-                        "and sealed Linux files. Check the installed tools or upgrade the dedicated worker.")
+SELECTED_REQUIREMENT = ("Selected senders require the verified Buzz Desktop v0.5.30 buzz-acp binary, "
+                        "sealed Linux files and same-user /proc access to the worker's open files. "
+                        "Check the installed tools or upgrade the dedicated worker.")
 # This path cannot resolve. A caller must bind the exact rules before launch.
 SELECTED_FLAGS = ["--subscribe", "config", "--config", "/proc/self/fd/selected-required"]
 
@@ -245,9 +246,9 @@ def selected_rules(settings):
 
 @contextmanager
 def bridge(command, settings):
-    """Keep a verified executable and immutable subscription open through exec."""
+    """Keep the verified executable and sealed rules in the worker until the bridge exits."""
     if sender_policy(settings)["mode"] != "selected":
-        yield command, ()
+        yield command
         return
     rules = selected_rules(settings)
     with ExitStack() as handles:
@@ -280,20 +281,25 @@ def bridge(command, settings):
             os.fchmod(fd, 0o400)
             fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW |
                         fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
-            argv = [f"/proc/self/fd/{binary}", *command[1:-1], f"/proc/self/fd/{fd}"]
-            if Path(argv[-1]).read_bytes() != rules:
+            # Resolve self in the worker's procfs before exec. Neither descriptor
+            # needs to survive exec into buzz-acp, the harness or its tools.
+            files = Path("/proc/self/fd").resolve(strict=True)
+            argv = [f"{files}/{binary}", *command[1:-1], f"{files}/{fd}"]
+            if (not os.path.samestat(os.stat(argv[0]), info)
+                    or not os.path.samestat(os.stat(argv[-1]), os.fstat(fd))
+                    or Path(argv[-1]).read_bytes() != rules):
                 raise ValueError()
         except (AttributeError, OSError, ValueError):
             raise Error("unsupported_runtime", SELECTED_REQUIREMENT) from None
-        yield argv, (binary, fd)
+        yield argv
 
 
 def check_selection(acp, settings, flags=()):
     options = [*dependencies.ACP_FLAGS, "--subscribe", *flags]
     if sender_policy(settings)["allowlist"]:
         options.append("--respond-to-allowlist")
-    with bridge([acp, *SELECTED_FLAGS], settings) as (argv, descriptors):
-        help_check(argv[0], options, pass_fds=descriptors[:1])
+    with bridge([acp, *SELECTED_FLAGS], settings) as argv:
+        help_check(argv[0], options, unavailable=SELECTED_REQUIREMENT)
 
 
 def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False, iron=None):
@@ -456,6 +462,7 @@ def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False, i
     signal.signal(signal.SIGINT, stop)
     phase = "local_setup"
     refusal = None
+    files = ExitStack()
     try:
         if dedicated:
             observations.update(0, phase)
@@ -508,10 +515,9 @@ def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False, i
             env["RUST_LOG"] = "buzz_acp=info,pool::prompt=error"
         if stopping:
             return 0
-        with bridge(command, config) as (argv, descriptors):
-            child = subprocess.Popen(argv, env=env, cwd=work, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.PIPE if dedicated else subprocess.DEVNULL,
-                                     pass_fds=descriptors)
+        argv = files.enter_context(bridge(command, config))
+        child = subprocess.Popen(argv, env=env, cwd=work, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE if dedicated else subprocess.DEVNULL)
         if dedicated:
             watcher = threading.Thread(target=observations.watch, args=(child.stderr,), daemon=True)
             watcher.start()
@@ -548,4 +554,5 @@ def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False, i
                 child.wait()
         return (0 if stopping else STARTUP_EXIT[refusal or phase]) if dedicated else 1
     finally:
+        files.close()
         (directory / "ready.json").unlink(missing_ok=True)

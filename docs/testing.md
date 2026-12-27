@@ -28,7 +28,8 @@ with synthetic account and service responses.
 
 Run [the sender trial](../scripts/acceptance_senders.py) with the verified
 Buzz pair on a disposable host under an unprivileged UID. Give the job
-only loopback, one CPU, 1 GiB and at most 128 tasks, as in Verify.
+only loopback, one CPU, 1 GiB and at most 128 tasks, with
+`NoNewPrivileges=yes` as in Verify.
 
 ```sh
 timeout 180s /usr/bin/python3 -IB scripts/acceptance_senders.py --disposable --tools "$tools"
@@ -44,6 +45,9 @@ the signed request must reach the final subscription rule.
 Each denial requires a pre-queue decision and an unchanged number of ACP
 `session/prompt` calls. An allowed request must reach the synthetic
 adapter with its fresh marker. The relay and adapter are local fixtures.
+For selected senders the trial also checks open files in the bridge
+before and after the turns and in the adapter at initialization. Neither
+may retain a descriptor for the pinned executable or sealed rules.
 For selected workers the same check covers an unlisted peer's edits,
 reminders and workflow approval requests. A loopback relay signs an
 owner-attributed workflow message and a separate ordinary message.
@@ -379,6 +383,9 @@ ordinary deletion preserves data, a same-named replacement still starts,
 and a running service, competing claim, wrong key, stale review, unsafe
 link or changed parent blocks removal. It also checks interruption, lost
 acknowledgements, optional work and session selection, and repeat requests.
+It models a changed hostname and device numbers between attempts. A
+fresh preview must permit the same remaining files but reject a different
+machine, a replacement or a change of mount during the operation.
 See [the operator guide](purge.md) for the boundary of the local check.
 
 ## Dedicated worker limits
@@ -387,6 +394,10 @@ The [offline tests](../tests/test_limits.py) use synthetic cgroup v2 files,
 systemd, accounts, workers and recovery receipts. They cover interrupted
 unit replacement, an unavailable controller, active and inherited limits,
 resource exits, adoption, worker upgrade and rollback, and Pi recovery.
+They also check that failed live verification disarms a newly launched
+worker, reports uncertain cleanup and leaves an existing worker alone.
+The [restart tests](../tests/test_restart.py) distinguish systemd's stop
+proof from a missing acknowledgement by the service account.
 
 On a disposable systemd host with cgroup v2 and existing operator sudo,
 as an unprivileged runner, run

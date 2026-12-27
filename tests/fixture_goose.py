@@ -10,6 +10,23 @@ import sys
 import uuid
 
 
+def file_id(path):
+    info = Path(path).stat()
+    return [info.st_dev, info.st_ino]
+
+
+def check_closed(pid, forbidden):
+    """Compare open files by identity, regardless of descriptor renumbering."""
+    for path in Path(f"/proc/{pid}/fd").iterdir():
+        try:
+            identity = file_id(path)
+        except FileNotFoundError:
+            # Includes our own, already closed directory listing descriptor.
+            continue
+        if identity in forbidden:
+            raise AssertionError("A worker file reached a child process")
+
+
 def serve(source, sink, on_prompt=None):
     for line in source:
         request = json.loads(line)
@@ -22,6 +39,9 @@ def serve(source, sink, on_prompt=None):
             # Marker contains no config or environment values.
             if os.environ.get("HOME"):
                 Path(os.environ["HOME"], "fixture-acp-initialized").touch(mode=0o600)
+                forbidden = Path(os.environ["HOME"], "observe-fds")
+                if forbidden.exists():
+                    check_closed("self", json.loads(forbidden.read_text()))
                 assert not any(key in os.environ for key in ("GOOSE_PROVIDER", "GOOSE_MODEL", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"))
                 assert os.environ.get("GOOSE_DISABLE_KEYRING") == "1"
                 Path(os.environ["HOME"], "fixture-managed-acp-initialized").touch(mode=0o600)

@@ -88,7 +88,7 @@ jobs:
         timeout-minutes: 4
         run: |
           sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
-            -p PrivateNetwork=yes -p MemoryMax=1G -p TasksMax=128 -p CPUQuota=100% -p RuntimeMaxSec=180 \
+            -p PrivateNetwork=yes -p NoNewPrivileges=yes -p MemoryMax=1G -p TasksMax=128 -p CPUQuota=100% -p RuntimeMaxSec=180 \
             /usr/bin/python3 -IB "$PWD/scripts/acceptance_senders.py" --disposable --tools "$BUZZ_FIXTURE_TOOLS"
       - name: Verify shared charters and offline rollback through signed loopback replies
         if: github.event_name == 'pull_request'

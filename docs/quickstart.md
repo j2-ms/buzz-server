@@ -481,10 +481,14 @@ eligible direct requests signed by that relay. Running a workflow never adds
 its caller to the worker's list.
 
 **Compatibility.** This mode requires the pinned Buzz Desktop v0.5.30
-`buzz-acp` binary and sealed Linux memory files. Each launch verifies the
-binary and binds the exact author filters to its
+`buzz-acp` binary, sealed Linux memory files and access to the worker's
+open files through `/proc` from a process running as the same user.
+Each launch verifies the binary and binds the exact author filters to its
 [subscription rules](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-acp/src/filter.rs#L343-L450).
-An incompatible bridge blocks activation. Check a same-account install with
+The worker holds the files open. The bridge, harness and tools do not
+inherit those file descriptors. An incompatible bridge or denied access
+blocks activation. Keep host access controls in place and check the
+installation with the host administrator. Check a same-account install with
 `buzz-server doctor --config "$config"`. For an older dedicated worker,
 run `buzz-server worker upgrade worker` before configuring this mode.
 See [worker upgrades and rollback](service-accounts.md#upgrade-one-worker) for checks that

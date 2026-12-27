@@ -72,15 +72,18 @@ class HarnessTests(unittest.TestCase):
                 self.assertEqual(env.get("BUZZ_ACP_RESPOND_TO_ALLOWLIST"), peer if peers else None)
                 self.assertIn("--subscribe", check.call_args.args[1])
                 self.assertFalse(Path(cmd[-1]).exists())
-                with runtime.bridge(cmd, self.c) as (argv, descriptors):
-                    binary, rules = descriptors
-                    self.assertEqual(argv[0], f"/proc/self/fd/{binary}")
-                    self.assertEqual(argv[-4:], ["--subscribe", "config", "--config", f"/proc/self/fd/{rules}"])
+                with runtime.bridge(cmd, self.c) as argv:
+                    binary, rules = (int(Path(path).name) for path in (argv[0], argv[-1]))
+                    files = f"/proc/{os.readlink('/proc/self')}/fd"
+                    self.assertEqual(argv[0], f"{files}/{binary}")
+                    self.assertEqual(argv[-4:], ["--subscribe", "config", "--config", f"{files}/{rules}"])
+                    self.assertFalse(os.get_inheritable(binary))
+                    self.assertFalse(os.get_inheritable(rules))
                     self.assertEqual(Path(argv[0]).read_bytes(), b"synthetic")
                     self.assertEqual(Path(argv[-1]).read_bytes(), runtime.selected_rules(self.c))
                     with self.assertRaises(PermissionError):
                         os.pwrite(rules, b"x", 0)
-                for fd in descriptors:
+                for fd in (binary, rules):
                     with self.assertRaises(OSError):
                         os.fstat(fd)
             with patch.object(runtime.fcntl, "fcntl", side_effect=OSError("no seals")), self.assertRaises(Error):
@@ -96,6 +99,46 @@ class HarnessTests(unittest.TestCase):
             with self.assertRaises(Error):
                 runtime.prepare(self.store, doc, tools=self.tools)
             check.assert_not_called()
+
+    def test_selected_worker_retains_files_without_passing_descriptors(self):
+        self.c["sender_policy"] = {"mode": "selected", "allowlist": []}
+        self.store.save({"version": 1, "id": "fixture", "config": self.c, "identity": "bc" * 32,
+                         "desired": "running", "revision": 1})
+        pin = (len(b"synthetic"), sha256(b"synthetic").hexdigest())
+        flags = " ".join([*runtime.dependencies.ACP_FLAGS, "--subscribe"]).encode()
+        with (patch.object(runtime.dependencies, "SELECTED_ACP", pin),
+              patch.object(runtime, "public", return_value="bc" * 32), patch.object(runtime, "check_harness"),
+              patch.object(runtime.signal, "signal"), patch.object(runtime.signal, "setitimer"),
+              patch.object(runtime.time, "sleep"), patch.object(runtime.subprocess, "run") as probe,
+              patch.object(runtime, "publish_profile", return_value={"accepted": True}) as publish,
+              patch.object(runtime.subprocess, "Popen") as launch):
+            # A child denied access to the worker's procfs must stop at preflight.
+            probe.side_effect = PermissionError()
+            self.assertEqual(runtime.worker(self.store, "fixture", tools=self.tools), 1)
+            probe.assert_called_once()
+            publish.assert_not_called()
+            launch.assert_not_called()
+
+            def finish():
+                # Reading the rules may happen after Popen has already returned.
+                argv = launch.call_args.args[0]
+                atomic(self.tools / "buzz-acp", b"replaced")
+                self.assertEqual(Path(argv[0]).read_bytes(), b"synthetic")
+                self.assertEqual(Path(argv[-1]).read_bytes(), runtime.selected_rules(self.c))
+                return 23
+
+            probe.side_effect = None
+            probe.return_value = SimpleNamespace(returncode=0, stdout=flags)
+            launch.return_value = Mock(pid=123)
+            launch.return_value.poll.return_value = None
+            launch.return_value.wait.side_effect = finish
+            self.assertEqual(runtime.worker(self.store, "fixture", tools=self.tools), 23)
+            for call in (probe.call_args, launch.call_args):
+                self.assertNotIn("pass_fds", call.kwargs)
+                self.assertTrue(call.kwargs.get("close_fds", True))
+            argv = launch.call_args.args[0]
+            for path in (argv[0], argv[-1]):
+                self.assertFalse(Path(path).exists())
 
     def test_bridge_options(self):
         doc = {"id": "fixture", "config": self.c, "identity": "ab" * 32}

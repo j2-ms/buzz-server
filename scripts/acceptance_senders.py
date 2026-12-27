@@ -15,6 +15,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from acceptance_reply import Messages, TrialRelay, Store, atomic, identity, profile, require, runtime, stage, verify
+from fixture_goose import check_closed, file_id
 
 
 class SenderMessages(Messages):
@@ -54,25 +55,31 @@ def running(store, doc, tools, relay):
     command, env, work = runtime.prepare(store, doc, tools=tools)
     env["RUST_LOG"] = "buzz_acp=debug"
     relay.ready.clear()
-    with runtime.bridge(command, doc["config"]) as (argv, inherited):
-        child = subprocess.Popen(argv, cwd=work, env=env, pass_fds=inherited, stdin=subprocess.DEVNULL,
+    home = Path(env["HOME"])
+    selected = doc["config"]["sender_policy"]["mode"] == "selected"
+    with runtime.bridge(command, doc["config"]) as argv:
+        forbidden = [file_id(argv[0]), file_id(argv[-1])] if selected else []
+        atomic(home / "observe-fds", json.dumps(forbidden).encode())
+        child = subprocess.Popen(argv, cwd=work, env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    decisions = queue.Queue()
-    monitor = threading.Thread(target=observe, args=(child.stderr, decisions), daemon=True)
-    monitor.start()
-    try:
-        require(relay.ready.wait(12) and child.poll() is None)
-        yield child, decisions, Path(env["HOME"])
-        require(child.poll() is None and decisions.empty())
-    finally:
-        child.terminate()
+        decisions = queue.Queue()
+        monitor = threading.Thread(target=observe, args=(child.stderr, decisions), daemon=True)
+        monitor.start()
         try:
-            child.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=5)
-            raise
-        monitor.join(timeout=3)
+            require(relay.ready.wait(12) and child.poll() is None)
+            check_closed(child.pid, forbidden)
+            yield child, decisions, home
+            require(child.poll() is None and decisions.empty())
+            check_closed(child.pid, forbidden)
+        finally:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+                raise
+            monitor.join(timeout=3)
 
 
 def count_turns(path):
