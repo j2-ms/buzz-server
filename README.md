@@ -1,7 +1,12 @@
 # Buzz Server
 
+> [!WARNING]
+> Buzz Server is in v0. Expect breaking changes until v1.
+> [Check what to do before upgrading](docs/releases.md#before-upgrading).
+
 Buzz Server runs a [Buzz](https://github.com/block/buzz) agent on Linux
 so it can reply in a thread even after you close your terminal.
+
 [Install from GitHub](docs/releases.md#verify-the-download) as your usual user.
 
 ```bash
@@ -11,9 +16,6 @@ so it can reply in a thread even after you close your terminal.
 Use Bash on Ubuntu 24.04 or 26.04 (amd64) with curl and Python 3.12+.
 At **Install missing tools?**, press **Enter** to get the tools your agent
 needs. If asked about changing access to a folder, [check who uses it first](docs/releases.md#custom-paths-and-automation).
-
-**Already installed?** Buzz Server is in v0. Expect breaking changes until
-v1. [Check before upgrading](docs/releases.md#before-upgrading).
 
 ## Run an agent from your operator login
 
@@ -37,13 +39,20 @@ Have these ready when you start.
   and permission to use `sudo` from your operator login.
 - Your community's relay address and your **public** Buzz key. Keep your
   private key on your device.
-- A [model address, model ID and API key](docs/pi-provider.md) for this
-  agent. If your site requires [Iron Proxy](docs/iron.md), follow that
-  guide before entering a key.
 
-Choose an ID like `scout` and give your agent a job. You approve the
-setup, test the model and decide when to start. Then head to Buzz
-for [a first reply in a test thread](docs/first-reply.md).
+Choose an ID like `scout` and give your agent a job. Once you approve
+creation, choose how the agent should access its model.
+
+- **Direct connection** (default) uses the [model address, model ID and API key](docs/pi-provider.md)
+  you supply. You approve the model test and decide when to start.
+- **[Iron Proxy](docs/iron.md)** keeps the provider key on a separate host
+  where the proxy administrator can restrict access. Setup leaves the agent
+  stopped and guides you through the remaining steps.
+- **Decide later** keeps the agent stopped. Run `buzz-server setup scout`
+  when you're ready to choose.
+
+Once the agent is running, head to Buzz for
+[a first reply in a test thread](docs/first-reply.md).
 
 **Lost your connection?** Sign back in as the same operator and run
 `buzz-server`. It shows where to pick up. Use `buzz-server setup scout`
@@ -70,7 +79,7 @@ Run `buzz-server` when you come back. Use your agent's ID in place of
 | Start Scout again | `buzz-server start scout` |
 | Wait for work to finish, then restart Scout and enable automatic starts | `buzz-server restart scout` |
 | See who needs attention | `buzz-server fleet --attention` |
-| Add another agent with its own account and API key | `buzz-server setup` |
+| Add another agent with its own account and model access | `buzz-server setup` |
 
 **Still waiting for a reply?** [Check the thread](docs/first-reply.md#if-the-thread-stays-quiet)
 or [diagnose startup](docs/service-accounts.md#diagnose-a-silent-agent).
@@ -104,6 +113,14 @@ For additional setups, see [custom endpoints](docs/quickstart.md#custom-openai-c
 [other harnesses](docs/harnesses.md) and [platform support](docs/qualification.md).
 
 </details>
+
+## Uninstall the CLI
+
+[Check the uninstall prerequisites](docs/releases.md#uninstall-the-cli)
+before running `buzz-server uninstall` from the original operator login.
+It stops and removes managed same-account services and removes the CLI.
+Attached dedicated agents block uninstall. Private data, agent keys,
+Linux accounts and runtime tools remain.
 
 ## Contribute to Buzz Server
 

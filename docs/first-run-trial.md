@@ -41,6 +41,8 @@ only the goal. The observer checks the following outcomes.
 | --- | --- |
 | Setup interrupted at the account or hidden instructions prompt | Identify which answers to repeat. Keep existing host tools and avoid assuming a key was created. |
 | SSH drops after approval, during publication or at admission | Resume the same attempt. One identity, one approved snapshot, no start without consent. |
+| Model access is undecided | Leave the agent stopped without entering provider details. Return to the same ID and choose how to connect. |
+| Provider key must stay on an Iron proxy | Find the proxy and agent host instructions without entering a key. Distinguish the instructions from a configured route and a verified request. |
 | Community approval required or uncertain | Ask the community administrator for regular membership using the agent's public key. Pause with the agent stopped until confirmed. Repeat on an open community. |
 | Channel addition unavailable or two names match | Check the exact key. Ask a channel administrator to add it if appropriate. Keep membership decisions with authorized people. |
 | First API key rejected or model unavailable | A clear correction and one new request per consent. No fallback, replacement of a working connection on failure, or repeat of unrelated answers. |
@@ -88,7 +90,8 @@ Keep these results separate from the participant notes.
   simulated.
 - [Installed launcher](../tests/test_setup_pty.py) uses a Linux
   pseudoterminal, including Ctrl+C, EOF, 44 and 80 columns. A loopback
-  endpoint rejects one key, then accepts its replacement. The guide pauses
+  endpoint sees no requests for Iron or Decide later. For a direct
+  connection it rejects one key, then accepts its replacement. The guide pauses
   at admission, resumes in a new process, starts once, checks a signed
   fixture thread and returns during a second check. A separate
   redirected run checks refusal before setup. The [connection tests](../tests/test_pi_provider_pty.py)

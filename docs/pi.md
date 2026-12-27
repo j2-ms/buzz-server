@@ -14,9 +14,9 @@ A separate working directory alone won't restrict access. Review
 [Pi's security guidance](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/security.md)
 before starting an agent.
 
-If your site requires [Iron Proxy](iron.md), keep provider credentials
-at the gateway. Skip direct setup and follow the proxy guide while the
-agent is stopped. Enforce network restrictions separately on the host.
+To keep provider credentials at the gateway, choose **2. Iron Proxy**
+during setup and follow the [proxy guide](iron.md) while the agent is
+stopped. Enforce network restrictions separately on the host.
 
 ## Host prerequisites
 

@@ -542,7 +542,9 @@ def _current(bindings, args, expected=None):
     iron.guard(args, doc)
     if "iron" in doc:
         raise Error("iron_required", "This agent requires Iron. Keep provider access on the proxy. "
-                    f"Check\n  buzz-server status {args.id}")
+                    f"Check\n  buzz-server status {args.id}\n"
+                    "Follow the Iron guide for startup and verification\n"
+                    "  https://github.com/j2-ms/buzz-server/blob/main/docs/iron.md#start-and-verify-traffic")
     manager = account_lifecycle.Lifecycle(bindings.store, binding, doc=doc, interactive=True)
     manager.deployment.guard(None)
     if expected is not None and (binding, doc, manager.deployment.record) != expected:
@@ -567,6 +569,58 @@ def _check_saved(manager, doc, record):
     return pi_provider.request(manager, doc) == ("saved", record["stamp"])
 
 
+def _model_access(ident):
+    say()
+    say(f"How should {ident} access its model?", kind="section")
+    for label, detail in (
+            ("1. Direct connection", "Store this agent's API key locally."),
+            ("2. Iron Proxy", "Keep the API key on a separate host."),
+            ("3. Decide later", "Leave the agent stopped for now.")):
+        say("  " + label, kind="heading")
+        say("     " + detail)
+    while True:
+        choice = ask("Your choice", "1").strip().lower()
+        if choice in ("1", "direct", "direct connection"):
+            return "direct"
+        if choice in ("2", "iron", "iron proxy"):
+            return "iron"
+        if choice in ("3", "later", "decide later"):
+            return "later"
+        say("Choose 1 for direct, 2 for Iron or 3 to decide later.", kind="warning")
+
+
+def _iron_steps(binding):
+    ident = binding.id
+    report = Report(f"{ident} is saved and stopped. Iron Proxy is not configured yet.")
+    report.line("Keep the agent stopped. Skip direct sign-in.", "warning")
+    report.line("  https://github.com/j2-ms/buzz-server/blob/main/docs/iron.md")
+    report.section("1. Prepare the proxy")
+    report.line("Ask the proxy administrator to set the provider key and access rules. "
+                "Get the proxy address, provider hostname, public CA and key placeholder.")
+    report.section(f"2. Prepare the agent account · {binding.account}")
+    report.line("Ask the host administrator to verify the public CA and test that direct provider access is blocked. "
+                "Review old credentials separately. Use only the placeholder in Pi.")
+    report.line("Find the agent's data directory with")
+    report.line(f"  buzz-server account-plan --account {binding.account} --id {ident}")
+    report.section("3. Connect and check")
+    report.line("Follow the guide to connect while stopped. Use --egress-restricted only after testing the block.")
+    report.line(f"  buzz-server iron connect {ident} --help")
+    report.line(f"  buzz-server status {ident}")
+    report.line("Start only after status shows Iron required and you have checked community admission. "
+                "Once running, match a fresh model request to the proxy audit before confirming traffic.")
+    report.line(f"  buzz-server iron verify {ident}")
+    return report
+
+
+def _confirm_stopped(store, args, snapshot, record):
+    """Recheck after a choice before reporting a safe pause."""
+    with store.lock():
+        manager, _ = _current(accounts.Bindings(store), args, snapshot)
+        manager.supervisor.require_disabled(manager.supervisor.inspect())
+        if accounts.setup_record(store, args.id) != record:
+            raise Error("setup_changed", f"Setup changed while you were away. Check\n  buzz-server status {args.id}")
+
+
 def _start(store, args, snapshot, record, manager):
     from . import first_reply
     binding, doc, _ = snapshot
@@ -588,11 +642,7 @@ def _start(store, args, snapshot, record, manager):
     say(f"Need the key later? Look for Buzz identity in\n  buzz-server show {args.id}")
     say(f"Still waiting? Press Enter to exit with {args.id} stopped. After admission, run\n  buzz-server setup {args.id}")
     if not confirm(f"Ready to publish the profile, start {args.id} and enable it after reboot?"):
-        with store.lock():
-            manager, _ = _current(accounts.Bindings(store), args, snapshot)
-            manager.supervisor.require_disabled(manager.supervisor.inspect())
-            if accounts.setup_record(store, binding.id) != record:
-                raise Error("setup_changed", f"Setup changed while you were away. Check\n  buzz-server status {args.id}")
+        _confirm_stopped(store, args, snapshot, record)
         return {"message": accounts.continuation(args.id, "admit")}
     manager.commands.authenticate()
     with store.lock():
@@ -733,6 +783,13 @@ def setup(args):
     elif _matches(record, binding, doc) and record["phase"] == "admit":
         say("I couldn't confirm a test in the last 15 minutes. Review the connection before another test.", kind="warning")
     if not reuse:
+        args.setup_step = "connect"
+        access = _model_access(ident)
+        if access != "direct":
+            _confirm_stopped(store, args, snapshot, record)
+            if access == "iron":
+                return {"message": _iron_steps(binding)}
+            return {"message": accounts.continuation(ident, "connect")}
         record = {}
         pi_provider.connect(store, ident, expected=snapshot, verbose=args.verbose, admission=record)
         say("The model answered. Connection saved privately.", kind="success")

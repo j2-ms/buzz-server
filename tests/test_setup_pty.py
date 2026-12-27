@@ -167,11 +167,13 @@ class SetupPtyTests(provider.Loopback):
             (b"Your public key (", self.events.owner[1]), (b"Community relay URL", test_setup.RELAY),
             (b"Instructions (hidden", "SYNTHETIC-PRIVATE-discarded"), (b"Create this agent?", "back"),
             (b"Change [n]ame", "i"), (b"Instructions (hidden", ""), (b"~/trial.txt", "~/trial.txt"),
-            (b"Create this agent?", "yes"),
+            (b"Create this agent?", "yes"), (b"Your choice [1]", ""),
             (b"API base URL", self.url), (b"Model ID", provider.MODEL),
             (b"API key (hidden", "SYNTHETIC-PRIVATE-rejected"), (b"[y/N/back]", "yes"),
             (b"API key (hidden", provider.KEY), (b"[y/N/back]", "yes"), (b"[y/N]", "")])
         self.assertIn("denied access", paused)
+        self.assertLess(paused.index("1. Direct connection"), paused.index("API base URL"))
+        self.assertNotIn("pause here with Ctrl+C", paused)
         self.assertIn("file 'trial.txt'", paused)
         self.assertEqual(paused.count("Sudo may ask"), 1)
         self.assertEqual(paused.count("Model ID"), 1)
@@ -196,6 +198,7 @@ class SetupPtyTests(provider.Loopback):
         self.assertIn("trial is saved and stopped", interrupted)
         self.assertIn("  buzz-server setup trial", interrupted.splitlines())
         self.assertIn("No new test needed", " ".join(interrupted.split()))
+        self.assertNotIn("Your choice", interrupted)
         self.assertEqual(self.counts["requests"], 2)
         self.assertFalse(read_json(self.root / "manager.json")["active"])
         resumed = self.drive("setup", "trial", steps=[(b"[y/N]", "yes"), (b"[c]heck", self.send_reply)])
@@ -240,12 +243,38 @@ class SetupPtyTests(provider.Loopback):
         self.assertIn("trial answered!", resumed_check)
         self.assertEqual(self.counts["requests"], 2)
 
+    def test_iron_and_later_leave_provider_files_and_requests_alone_across_logins(self):
+        self.enterContext(patch.dict(os.environ, TERM="xterm-256color"))
+        os.environ.pop("NO_COLOR", None)
+        iron = self.drive("setup", "trial", "--account", "fixture", steps=[
+            (b"Name people", "Trial"), (b"Your public key (", self.events.owner[1]),
+            (b"Community relay URL", test_setup.RELAY), (b"Instructions (hidden", test_setup.PROMPT),
+            (b"Create this agent?", "yes"), (b"Your choice [1]", "2")])
+        self.assertIn("  buzz-server iron connect trial --help", iron.splitlines())
+        self.assertIn("  buzz-server iron verify trial", iron.splitlines())
+        state = read_json(self.root / "manager.json")
+        self.assertFalse(state["active"] or state["enabled"])
+        self.assertEqual(state["target"]["desired"], "stopped")
+        os.environ["NO_COLOR"] = ""
+        later = self.drive("setup", "trial", steps=[(b"Your choice [1]", "3")])
+        self.assertNotIn("\x1b", later)
+        self.assertIn("  buzz-server setup trial", later.splitlines())
+        for text in (iron, later):
+            self.assertIn("2. Iron Proxy", text)
+            self.assertIn("3. Decide later", text)
+            for prompt in ("API base URL", "API key (hidden", "Ready to publish"):
+                self.assertNotIn(prompt, text)
+        self.assertEqual(self.counts["requests"], 0)
+        self.assertEqual(list(self.service.pi.iterdir()), [])
+        self.assertEqual(read_json(self.root / "manager.json"), state)
+
     def test_installed_sender_review_hides_keys_and_preserves_the_stopped_setup(self):
         self.enterContext(patch.dict(os.environ, TERM="xterm-256color"))
         self.drive("setup", "trial", "--account", "fixture", steps=[
             (b"Name people", "Trial"), (b"Your public key (", self.events.owner[1]),
             (b"Community relay URL", test_setup.RELAY), (b"Instructions (hidden", test_setup.PROMPT),
-            (b"Create this agent?", "yes"), (b"API base URL", self.url), (b"Model ID", provider.MODEL),
+            (b"Create this agent?", "yes"), (b"Your choice [1]", "1"),
+            (b"API base URL", self.url), (b"Model ID", provider.MODEL),
             (b"API key (hidden", provider.KEY), (b"[y/N/back]", "yes"), (b"[y/N]", "")])
         peer = identity.generate()[1]
         before = read_json(self.root / "manager.json")

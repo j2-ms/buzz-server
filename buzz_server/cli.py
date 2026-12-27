@@ -131,11 +131,11 @@ def parser():
     p.add_argument("--unit-dir", default=str(Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user"))
     commands = p.add_subparsers(dest="operation", prog="buzz-server", parser_class=Parser)
     setup = commands.add_parser("setup", help="Create or continue a dedicated Pi agent",
-                                description="Go from a Linux login to a reply in Buzz. Use an existing dedicated "
-                                "account and a direct OpenAI-compatible endpoint. Reuse the same ID to continue.",
+                                description="Use an existing dedicated account. Connect directly to an OpenAI-compatible "
+                                "model, get instructions for Iron Proxy or decide later. Reuse the same ID to continue.",
                                 epilog="Example: buzz-server setup scout --account buzz-scout. "
                                 "You approve the service, model test and start separately. "
-                                "For a required Iron Proxy, use buzz-server iron --help.")
+                                "For proxy commands, use buzz-server iron --help.")
     setup.add_argument("id", nargs="?", type=agent_id, help="Short agent ID, like scout")
     setup.add_argument("--account", help="Existing dedicated Linux login for the agent")
     setup.add_argument("--instructions", metavar="FILE", help="Private UTF-8 instructions for a new agent")
@@ -1084,8 +1084,7 @@ def service_details(operation, data, *, verbose):
             report.line(data["limits_review"] + "\n  buzz-server limits set --help")
         report.line(f"To link an owner publicly before starting (optional), run\n  buzz-server owner request {ident}")
         if kind == "pi":
-            report.line("Using Iron Proxy? Skip direct sign-in and follow docs/iron.md before starting.")
-            report.line(f"For a direct OpenAI-compatible model, run\n  buzz-server setup {ident}")
+            report.line(f"For a direct connection or Iron Proxy instructions, run\n  buzz-server setup {ident}")
         report.line(f"For native sign-in, run\n  buzz-server inference configure {ident}")
         return report
 
