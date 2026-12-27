@@ -336,7 +336,7 @@ class InputTests(unittest.TestCase):
         result = self.call(*self.local, "--senders", "selected", "--allowlist", keys)
         self.assertEqual(result["sender_policy"], {"mode": "selected", "allowlist_count": 1})
         self.assertNotIn("sender_policy", result["defaults"])
-        self.assertIn("owner plus 1 selected", self.call("verify", self.output, structured=False))
+        self.assertIn("selected · the configured owner plus 1 explicit key", self.call("verify", self.output, structured=False))
         self.assertEqual(inputs.verify(self.output)["config"]["sender_policy"]["allowlist"], [PEER])
 
     def test_prepared_create_preserves_reviewed_prompt_before_binding(self):

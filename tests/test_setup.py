@@ -244,6 +244,10 @@ class SetupTests(HostFixture):
                 self.assertNotIn("buzz-server configure", status)
                 self.assertNotIn("buzz-server start", status)
                 self.assertNotIn("buzz-server prompt", status)
+            for message in (self.run_cli(), self.run_cli("list", "--verbose"), self.run_cli("fleet", ID)):
+                self.assertIn("buzz-server senders scout", message)
+                self.assertNotIn(peer, message)
+            self.assertNotIn("senders_pending", str(self.host.call("fleet", ID)))
             self.host.model.effects.clear()
             for command in (["start", ID], ["restart", ID], ["configure", ID, "--config", str(self.host.config)],
                             ["worker", "upgrade", ID], ["owner", "clear", ID]):

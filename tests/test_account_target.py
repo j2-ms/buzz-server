@@ -126,6 +126,7 @@ class TargetFileTests(unittest.TestCase):
                    "previous": {"mode": "owner-only", "allowlist": []}, "sender_policy": policy, "options": options}
         selected = {**request, "sender_policy": {"mode": "selected", "allowlist": [peer]}}
         self.assertEqual(self.invoke("senders-check", selected), {"unsupported_selection": True})
+        self.invoke("senders-check", {**selected, "owner": None}, success=False)
         for bad in ({"owner": peer}, {"identity": peer}, {"revision": 5}, {"harness": "pi"},
                     {"options": {**options, "memory_enabled": True}}, {"previous": policy}):
             self.invoke("senders-check", {**request, **bad}, success=False)

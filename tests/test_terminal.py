@@ -120,6 +120,53 @@ class TerminalTests(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertNotIn("\x1b", cli.render("status", data, verbose=True))
 
+    def test_failed_unit_after_a_stop_does_not_suggest_starting_during_a_sender_edit(self):
+        unknown = {"observed_at": None, "stale": True, "outcome": "unknown"}
+        data = {"id": "hollis", "identity": "ab" * 32, "desired": "stopped", "service_state": "failed",
+                "service_account": {"name": "buzz-hollis"}, "runtime_started": False, "senders_pending": True,
+                "diagnostics": dict.fromkeys(("worker", "relay", "harness", "reply"), unknown),
+                "buzz_response_verified": False, "startup": {"profile": "unconfirmed", "retry": "ended",
+                                                            "failure_stage": "profile_refused"},
+                "configuration": {"harness": "pi", "sender_policy": None,
+                                  "memory_enabled": False, "session_policy": "thread"}}
+        for command in ("status", "show"):
+            text = cli.render(command, data, verbose=True)
+            self.assertIn("Previous startup failure [profile_refused]", text)
+            self.assertNotIn("! Startup", text)
+            self.assertEqual([s for s in text.splitlines() if s.startswith("  buzz-server ")],
+                             ["  buzz-server senders hollis"])
+            unconfirmed = cli.render(command, {**data, "stop_unverified": True}, verbose=True)
+            self.assertEqual([s for s in unconfirmed.splitlines() if s.startswith("  buzz-server ")],
+                             ["  buzz-server stop hollis"])
+
+    def test_private_reviews_keep_keys_checksums_paths_and_commands_on_their_own_lines(self):
+        inputs = {"action": "verify", "id": "hollis", "purpose": "create",
+                  "config_path": "/tmp/example with spaces/private/input set/config.json",
+                  "profile": {"name": "Hollis", "about": "", "avatar": ""},
+                  "owner": "ab" * 32, "relay_host": "relay.example.test",
+                  "sender_policy": {"mode": "selected", "allowlist_count": 1},
+                  "session_policy": "thread", "memory_enabled": False, "defaults": [],
+                  "origin": {"kind": "local", "additions": 0}, "prompt_bytes": 10,
+                  "prompt_sha256": "01" * 32, "check": "02" * 32,
+                  "next": "buzz-server create hollis --account ACCOUNT --config 'path with spaces'"}
+        removal = {"step": "preview", "changed": False, "host": "fixture", "account": "buzz-hollis", "uid": 1001,
+                   "id": "hollis", "identity": "cd" * 32, "selected": {"key": 1}, "remaining": {"key": 1},
+                   "retained": ["Work files"], "outside_verification": ["Community messages"],
+                   "next": "buzz-server purge remove hollis --confirm-key " + "cd" * 32}
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                review = cli.render("inputs", inputs)
+                self.assertIn("\x1b[1;36mPrivate instructions\x1b[0m", review)
+                for field in ("owner", "prompt_sha256", "check"):
+                    self.assertIn(inputs[field], review.splitlines())
+                for field in ("config_path", "next"):
+                    self.assertIn("  " + inputs[field], review.splitlines())
+                preview = cli.render("purge", removal)
+                self.assertIn(removal["identity"], preview.splitlines())
+                self.assertIn("  " + removal["next"], preview.splitlines())
+                warning = preview.split("\x1b[1;33m! ")[-1].split("\x1b[0m")[0]
+                self.assertIn("Compare the full public key with a trusted record.", " ".join(warning.split()))
+
     def test_terminal_does_not_style_literal_examples_or_profile_data(self):
         for command, data in (("charter", {"action": "example", "manifest": {"text": "a long line " * 10}}),
                               ("profile", {"profile": {"name": "untrusted\ntext"}}),

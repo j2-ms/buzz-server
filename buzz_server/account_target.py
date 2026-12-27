@@ -235,7 +235,7 @@ def senders(store, doc):
     current = settings.get("sender_policy", {"mode": "owner-only", "allowlist": []})
     saved = doc["revision"] == revision
     require("hold" not in doc and settings["harness"]["kind"] == REQUEST["harness"]
-            and REQUEST["owner"] in (None, owner)
+            and (REQUEST["owner"] == owner or REQUEST["owner"] is None and policy["mode"] != "selected")
             and all(settings.get(k, default) == REQUEST["options"][k]
                     for k, default in (("session_policy", "channel"), ("memory_enabled", True))))
     require((doc["revision"] == revision - 1 and current == previous)

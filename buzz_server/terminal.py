@@ -127,8 +127,8 @@ class Report:
         self.lines = []
         self.line(title, kind)
 
-    def line(self, text, kind=None):
-        if self.terminal:
+    def line(self, text, kind=None, *, literal=False):
+        if self.terminal and not literal:
             text = cue(text, kind) if kind else wrap(text)
         self.lines.append(text)
 

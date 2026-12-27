@@ -43,6 +43,11 @@ EXIT_STAGE[str(STARTUP_EXIT["local_setup_refused"])] = "local_setup"
 
 def render_startup(data):
     report = data["startup"]
+    # A failed unit can remain in that state after a verified stop. Its
+    # previous failure is not a request to retry or to bypass a pending edit.
+    if data["desired"] == "stopped" and data["service_state"] == "failed" and report["failure_stage"]:
+        yield f"Previous startup failure [{report['failure_stage']}] (historical).", None
+        return
     profile = {
         "confirmed": "Profile publication confirmed.",
         "unconfirmed": "Profile publication unconfirmed.",

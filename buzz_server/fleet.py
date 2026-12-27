@@ -295,6 +295,8 @@ def dedicated(row, store, observe, *, guidance=False):
         # operator hints out of machine reports and unattended monitoring.
         from . import first_reply
         row.update(setup_hints(store, bound, doc))
+        if isinstance(doc.get("sender_policy_pending"), dict):
+            row["senders_pending"] = True
         if state["ActiveState"] == "active" and first_reply.pending(store, ident):
             row["check_pending"] = True
     return state
@@ -499,7 +501,7 @@ def welcome(data, *, verbose=False):
             lines.extend(("", cue(continuation(ident, stage), "heading")))
         if not data["complete"]:
             lines.extend(("", cue(coverage(data), "warning")))
-            lines.extend(wrap(WARNINGS[w]) for w in data["warnings"])
+            lines.extend(cue(WARNINGS[w], "warning") for w in data["warnings"])
         elif not rows:
             lines.extend(("", wrap("Ready for your first agent? I'll guide you to a reply in Buzz."),
                           "  buzz-server setup"))
@@ -581,6 +583,8 @@ def next_step(row):
         return "Check private state, permissions and the service manager locally."
     if "stop_mismatch" in reasons or "stop_unverified" in reasons:
         return f"Retry the stop\n  buzz-server stop {ident}"
+    if row.get("senders_pending"):
+        return f"Finish the approved sender change with\n  buzz-server senders {ident}"
     if "resource_limits" in reasons:
         return f"Check this worker's limits with\n  buzz-server limits show {ident}"
     if "authorization_failed" in reasons or "login_due" in reasons or "login_past" in reasons:
@@ -650,7 +654,7 @@ def render(data, *, verbose=False):
         lines.append(totals(counts, width))
     if not data["complete"]:
         lines.append(cue(coverage(data), "warning", width=width))
-    lines.extend(wrap(WARNINGS[warning], width=width) for warning in data["warnings"])
+    lines.extend(cue(WARNINGS[warning], "warning", width=width) for warning in data["warnings"])
     if not data["agents"] and data["complete"]:
         lines.append("No current alerts or login reminders in this window." if total else
                      "Create your first agent with\n  buzz-server setup")
@@ -668,8 +672,11 @@ def render(data, *, verbose=False):
         lines.append(cue(descriptor, "heading", width=width))
         setup = data.get("setups", {}).get(row["id"]) if row["scope"] == "system" else None
         pending = row["scope"] == "system" and row["id"] in data.get("checks", ())
-        notes = [REASONS[r] for r in row["reasons"]
-                 if r != "setup_incomplete" and not (setup and r == "account_incomplete")]
+        tone = {"now": "error", "soon": "progress"}.get(group, "warning")
+        for reason in row["reasons"]:
+            if reason != "setup_incomplete" and not (setup and reason == "account_incomplete"):
+                lines.append(textwrap.indent(cue(REASONS[reason], tone, width=width - 4), "    "))
+        notes = []
         if setup:
             notes.append(continuation(row["id"], setup))
         elif row.get("setup_pending") == "unknown" and "setup_incomplete" not in row["reasons"]:

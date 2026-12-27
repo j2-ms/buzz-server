@@ -1002,20 +1002,23 @@ def service_details(operation, data, *, verbose):
     title = f"{ident}: created and left stopped." if operation == "create" else service_heading(data)[1]
     tone = result_kind(operation, data)
     report = terminal.Report(title, "heading" if tone in {"progress", "warning"} else tone)
-    if data.get("stop_unverified"):
+    stop_unverified = data.get("stop_unverified")
+    if stop_unverified:
         report.line(f"Complete stop unconfirmed. Retry\n  buzz-server stop {ident}", "warning")
     if data.get("autostart_unverified"):
         report.line("Automatic start after reboot unconfirmed.", "warning")
     action = unfinished_edit(data)
-    if action:
-        report.line(action, "warning")
-    elif data.get("check_pending"):
-        report.line(continue_check(ident), "progress")
-    elif data.get("setup_pending") == "unknown":
-        report.line("Setup details unreadable. Check your private state before starting.", "warning")
-    elif data.get("setup_pending") and not data.get("stop_unverified"):
-        from .accounts import continuation
-        report.line(continuation(ident, data["setup_pending"]))
+    blocked = stop_unverified or action
+    if not stop_unverified:
+        if action:
+            report.line(action, "warning")
+        elif data.get("check_pending"):
+            report.line(continue_check(ident), "progress")
+        elif data.get("setup_pending") == "unknown":
+            report.line("Setup details unreadable. Check your private state before starting.", "warning")
+        elif data.get("setup_pending"):
+            from .accounts import continuation
+            report.line(continuation(ident, data["setup_pending"]))
 
     report.section("Service")
     report.field("Systemd", f"{data['service_state']} · requested {data['desired']}")
@@ -1048,7 +1051,8 @@ def service_details(operation, data, *, verbose):
             report.section("Buzz reply")
             verified = data["buzz_response_verified"] and not pending and not reply["stale"]
             report.line(last_check(reply, previous=pending), "success" if verified else None)
-            if (verbose and data["runtime_started"] and not pending and not action and not recent_failure(data)
+            if (verbose and data["runtime_started"] and data["desired"] == "running"
+                    and not pending and not blocked and not recent_failure(data)
                     and data.get("setup_pending") != "unknown"):
                 report.line(f"Optional thread check\n  buzz-server check {ident}")
 
@@ -1058,7 +1062,7 @@ def service_details(operation, data, *, verbose):
         report.line(enrollment.describe(grant))
     if policy := settings["sender_policy"]:
         report.field("Sender policy", terminal.sender_access(policy))
-        if operation in {"status", "show"} and not action:
+        if operation in {"status", "show"} and not blocked:
             report.line(f"To change who can wake {ident}, run\n  buzz-server senders {ident}")
     if kind == "pi":
         report.line(pi.WARNING, "warning")
@@ -1083,7 +1087,7 @@ def service_details(operation, data, *, verbose):
             if running := deployment["running_worker"]:
                 report.field("Running worker", running["version"])
             report.field("Tools", pins)
-        elif action:
+        elif blocked:
             report.line("Worker version unrecorded.")
         else:
             report.line(f"Worker version unrecorded. To install a verified payload, run\n  buzz-server worker upgrade {ident}")
@@ -1093,7 +1097,7 @@ def service_details(operation, data, *, verbose):
         if settings["session_policy"] is not None:
             report.field("Session scope", settings["session_policy"])
             report.field("Core memory", "on" if settings["memory_enabled"] else "off")
-        if action:
+        if blocked:
             return report
         if deployment and deployment["prompt_revision"]:
             if plan := deployment.get("charter_plan"):
@@ -1198,6 +1202,10 @@ def _render(operation, data, *, verbose):
         for agent in data["agents"]:
             report = terminal.Report(service_heading(agent)[1], result_kind("list", agent))
             report.field("Service", f"observed {agent['service_state']} · requested {agent['desired']}")
+            if agent.get("stop_unverified"):
+                report.line(f"Retry the stop\n  buzz-server stop {agent['id']}", "warning")
+            elif agent.get("senders_pending"):
+                report.line(unfinished_edit(agent), "warning")
             report.field("Buzz identity", agent["identity"])
             reports.append(str(report))
         return "\n\n".join(reports)
@@ -1314,10 +1322,6 @@ def result_kind(operation, data):
     """Keep a local service result distinct from proof of a reply."""
     if operation == "senders":
         return "warning" if data.get("unconfirmed") else "success" if data["changed"] else "heading"
-    if operation == "purge":
-        return "success" if data["step"] == "complete" else "warning"
-    if operation == "inputs":
-        return "heading" if data.get("declined") else "success"
     if operation in {"setup", "check"}:
         return "success" if data.get("buzz_response_verified") else "heading"
     if operation == "install":

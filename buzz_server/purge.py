@@ -7,7 +7,7 @@ import re
 import shlex
 import subprocess
 
-from . import purge_target as files, release, worker_payload
+from . import purge_target as files, release, terminal, worker_payload
 from .errors import Error
 from .purge_checks import UNSAFE, absent, authorized, private_file, require
 from .storage import agent_id, private_dir, read_json, write_json
@@ -289,21 +289,30 @@ def render(data):
     status = {"preview": "Irreversible local removal · preview only",
               "incomplete": "Removal interrupted · review before retrying",
               "complete": "Local removal verified" if data["changed"] else "Local absence verified again"}
-    lines = [status[data["step"]], f"Host     {data['host']}", f"Account  {data['account']} (UID {data['uid']})",
-             f"Agent    {data['id']}", "Full Buzz public key", data["identity"],
-             "Managed service absent. Automatic starts are off.", "", "Selected files"]
+    summary = terminal.Report(status[data["step"]], "success" if data["step"] == "complete" else "warning")
+    summary.field("Host", data["host"])
+    summary.field("Account", f"{data['account']} (UID {data['uid']})")
+    summary.field("Agent", data["id"])
+    summary.line("Full Buzz public key", "heading")
+    summary.line(data["identity"], literal=True)
+    summary.line("Managed service absent. Automatic starts are off.")
+    summary.section("Selected files")
     for kind, total in data["selected"].items():
         if total or kind in ("work", "sessions"):
             detail = (f"{total} selected" if data["step"] == "preview" else
                       f"{data['verified_absent'][kind]} absent, {data['remaining'][kind]} remaining")
-            lines.append(f"  {LABELS[kind]} · {detail}")
-    lines.extend(["", "Left alone if present", *("  " + line for line in data["retained"]),
-                  "", "Outside this local check", *("  " + line for line in data["outside_verification"])])
+            summary.line(f"  {LABELS[kind]} · {detail}")
+    for heading, key in (("Left alone if present", "retained"), ("Outside this local check", "outside_verification")):
+        summary.section(heading)
+        for line in data[key]:
+            summary.line("  " + line)
+    summary.line("")
     if "next" in data:
         if data["remaining"].get("work"):
-            lines.extend(["", "Work files may include your own notes or secrets. Check them privately first."])
-        lines.extend(["", "Removing the selected files cannot be undone. Compare the full public key with a trusted record.",
-                      "Only if it matches, confirm this selection with", "  " + data["next"]])
+            summary.line("Work files may include your own notes or secrets. Check them privately first.", "warning")
+        summary.line("Removing the selected files cannot be undone. Compare the full public key with a trusted record.", "warning")
+        summary.line("Only if it matches, confirm this selection with")
+        summary.line("  " + data["next"], literal=True)
     else:
-        lines.extend(["", "This removes local files only. Revoke any external access separately."])
-    return "\n".join(lines)
+        summary.line("This removes local files only. Revoke any external access separately.")
+    return summary
