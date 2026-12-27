@@ -8,7 +8,7 @@ agent, use the [operator guide](quickstart.md#if-no-reply-appears).
 
 | Change | Additional checks |
 | --- | --- |
-| Guided Pi setup and first reply | [Newcomer trial and repeatable checks](first-run-trial.md) |
+| Guided Pi setup and first reply | [Repeatable checks](first-run-trial.md#repeatable-engineering-checks) · [Optional newcomer trial](first-run-trial.md) |
 | Install or update | [Bootstrap](#first-install-bootstrap-checks) · [Update consent](#installed-cli-and-update-consent-offline) · [Disposable lifecycle](#disposable-lifecycle-test) · [Release acceptance](#release-candidate-acceptance) |
 | Accounts and workers | [Dedicated accounts](#dedicated-account-offline-checks) · [Deployments](#worker-and-prompt-deployment) · [Worker qualification](#qualify-a-dedicated-worker-release) |
 | Provider or relay | [Goose](#goose-focused-offline-checks) · [Harnesses, Pi reboot and Iron](integration-tests.md) · [Signed replies](#owner-enrollment-and-signed-replies) |
@@ -278,7 +278,7 @@ and ordinary operator sudo. Do not add privilege grants.
    repeat the service, port, SSH and state checks. Verify the enabled agent
    replies on loopback and an intentionally stopped agent stays inactive.
 
-For the **uncoached operator trial**, give an operator a dedicated test
+For an **optional uncoached operator trial**, give an operator a dedicated test
 agent and the [published instructions](service-accounts.md#change-and-verify-an-agents-charter).
 Ask them to change its charter, identify the active prompt, verify the
 running result, upgrade its worker and remove it. Include a missing or

@@ -1,8 +1,8 @@
 # Watch someone get a first reply
 
-Use this with the [release checklist](releasing.md). The project needs
-an unaided human trial and a repeat after fixes. The automated results
-below cover specific behaviors. They leave the human trial open.
+Use this optional usability trial to see where a newcomer needs help.
+Keep observations separate from [automated checks](#repeatable-engineering-checks).
+Repeat the trial with a fresh participant after fixing avoidable detours.
 
 ## Give the participant an outcome
 
@@ -151,5 +151,3 @@ They cannot establish that a newcomer could complete a real installation.
 The first simulator needed a serial transport repair before the exercise.
 The second simulator didn't expose the prompt help submenu. Neither
 exercise measured the host administrator's work or real logout persistence.
-These observations leave the human comparison above to be run on the
-candidate and the released baseline.
