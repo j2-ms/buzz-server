@@ -35,8 +35,9 @@ preview. Signed ownership grants convey authority. Do not discard a grant
 or change harnesses to pass a check.
 
 - **Operator backup** is one private `operator.json`. It includes the reviewed
-  configuration and prompts, public identity, counts, data digest and whether
-  Iron is required. It excludes the agent key, proxy settings and sign-ins.
+  configuration and prompts, public identity, counts, data digest, requested
+  [resource limits](limits.md) and whether Iron is required. It excludes the
+  agent key, proxy settings and sign-ins.
 - **Agent backup** is a private directory under the dedicated account's home.
   It contains `identity.key`, `work/`, `sessions/` and `manifest.json`.
   The CLI rewrites the Pi session directory and header working directory
@@ -98,8 +99,12 @@ credential. The separate fallback prompt must also match.
 buzz-server recover preview assistant --config review/config.json
 ```
 
-Check the key, session count, coverage and Iron requirement. Finish any
-open turns. Use the complete backup command printed by preview. For example,
+Check the key, session count, coverage, requested limits and Iron requirement.
+Rehearsal checks for required cgroup controllers on the receiving host.
+The restored service inherits the approved limits. After trial startup,
+check the live ceilings there with `buzz-server limits show assistant`.
+
+Finish any open turns. Use the complete backup command printed by preview. For example,
 with the printed value in `$approval` and no approved snapshot, run
 
 ```sh

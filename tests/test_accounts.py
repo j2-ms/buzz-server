@@ -14,7 +14,7 @@ from buzz_server.accounts import Bindings
 from buzz_server.account_commands import CLEAN_ENV, Commands
 from buzz_server.account_supervisor import AccountSystemd
 from buzz_server.errors import Error
-from buzz_server.storage import Store, atomic
+from buzz_server.storage import Store, atomic, write_json
 
 
 class DeploymentCommandsTests(unittest.TestCase):
@@ -47,7 +47,8 @@ class DeploymentCommandsTests(unittest.TestCase):
                 return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0, st_gid=0)
             if path == self.base or self.base in path.parents:
                 uid, gid = self.owners.get(path, (0, 0))
-                return SimpleNamespace(st_mode=info.st_mode, st_uid=uid, st_gid=gid, st_nlink=info.st_nlink)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=uid, st_gid=gid, st_nlink=info.st_nlink,
+                                       st_dev=info.st_dev, st_ino=info.st_ino)
             return info
 
         self.enterContext(patch.object(Path, "lstat", lstat))
@@ -134,6 +135,31 @@ class DeploymentCommandsTests(unittest.TestCase):
         other = self.unit.with_name("foreign.service")
         self.unit.rename(other)
         self.unit.symlink_to(other)
+        with self.assertRaises(Error):
+            supervisor.replacement_installed()
+        self.run.assert_not_called()
+
+    def test_only_initial_publication_may_share_the_exact_stage_inode(self):
+        supervisor = AccountSystemd(self.commands, limits={"tasks": 64})
+        stage = self.commands.stage_path
+        stage.write_bytes(supervisor.content())
+        stage.chmod(0o644)
+        self.unit.hardlink_to(stage)
+        with self.assertRaises(Error):
+            supervisor.root_file(stage)
+        write_json(supervisor.journal, {"version": 1, "operation": "install"})
+        self.assertEqual(supervisor.root_file(stage), "notify")
+        self.assertEqual(supervisor.root_file(self.unit), "notify")
+        other = self.unit.with_name("foreign.service")
+        other.hardlink_to(stage)
+        with self.assertRaises(Error):
+            supervisor.root_file(self.unit)
+        self.unit.unlink()
+        self.unit.write_bytes(supervisor.content())
+        self.unit.chmod(0o644)
+        with self.assertRaises(Error):
+            supervisor.root_file(stage)
+        self.unit.chmod(0o600)
         with self.assertRaises(Error):
             supervisor.replacement_installed()
         self.run.assert_not_called()

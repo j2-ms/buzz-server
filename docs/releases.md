@@ -117,8 +117,11 @@ For a standard installation, your home, `~/.local` and `~/.local/bin` must be
 real directories owned by you and free of group and other write bits. During
 an interactive install, Buzz Server can remove just those two write bits from
 an otherwise valid `~/.local/bin` after you approve the exact path and mode
-change. Declining preserves the directory and prints the scoped command for
-manual correction.
+change. Press **Enter** to stop installation and keep the existing
+permissions. If others use this folder or you're unsure, check with the
+host administrator. Use `--verbose` to see the current and proposed modes
+and the equivalent manual command before deciding. Noninteractive runs
+refuse an unsafe path without changing permissions.
 
 The interactive consent prompt has no bootstrap time limit; downloads and probes
 have their own limits. The noninteractive bootstrap gives the verified installer
@@ -156,7 +159,8 @@ sudo. The host administrator approves the sources and maintains that installatio
 
 Default installation downloads only verified Buzz Server. If tools are missing
 and the installer has a terminal, installation lists missing tools and
-asks `Install missing tools? [Y/n]`. Add `--verbose` to see roles,
+asks `Install missing tools? [Y/n]`. This installs command-line tools
+for your login. Buzz Desktop stays uninstalled. Add `--verbose` to see roles,
 pinned sources, versions and private destinations. Declining leaves the CLI
 installed. When bootstrap input is piped, it reopens the controlling terminal for consent if output is terminal-bound. Noninteractive and `--json` invocations never prompt.
 
@@ -270,6 +274,25 @@ After the update, check `buzz-server --version` and
 their identities, grants, private state and external tools in place.
 [Check worker compatibility](quickstart.md#channel-sessions-and-core-memory)
 before changing session or memory settings.
+
+An older worker may lack support for [selected senders](quickstart.md#sender-policy).
+Upgrade the worker while it is stopped before applying that policy. A
+worker rollback must preserve the configured restriction. Keep the
+current CLI to manage [resource limits](limits.md), adoption and
+[permanent local removal](purge.md) records. Downgrading the CLI cannot
+restore files removed with `purge`.
+
+New dedicated Goose identities retain matching creation evidence in both
+accounts. Older local Goose identities without that operator record are
+ineligible for permanent removal. Upgrading cannot recreate the original
+proof. An imported Desktop identity requires the original
+[move release](move.md#return-to-desktop-after-failure).
+
+[Prepared Pi inputs](inputs.md) reserve the file name `buzz-inputs.json`
+and prompt names of the form `prompt-<64 lowercase hex digits>.txt`.
+Keep manual configurations separate. If a manual prompt already has
+that form, use a new private filename and update `prompt_file` before
+creating or adopting a dedicated agent. No existing worker needs a rename.
 
 ## Upgrade and remove
 

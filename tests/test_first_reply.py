@@ -57,6 +57,86 @@ class ReplyTest(unittest.TestCase):
     def view(self):
         return account_lifecycle.Lifecycle(self.store, self.binding).view(read_json(self.manifest))
 
+    def report(self, *args):
+        with (self.tty(), patch.object(Path, "mkdir", side_effect=AssertionError("inspection wrote state")),
+              patch.object(Commands, "authenticate", side_effect=AssertionError("inspection requested sudo"))):
+            code = cli.main(["--state-dir", str(self.store.root), *args])
+            self.assertEqual((code, self.err.getvalue()), (0, ""))
+        text = self.out.getvalue()
+        self.assertNotIn(self.owner, text)
+        self.assertNotIn("honey-", text)
+        return text
+
+    def test_previous_result_never_claims_the_current_check_passed(self):
+        self.guide("c", owner=self.owner)
+        self.assertIn("Signed Buzz reply verified", self.report("status", "luna"))
+        self.guide("later", owner=self.owner)
+        saved = self.path.read_bytes()
+        for width in ("44", "80"):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=width, TERM="dumb"):
+                for args in ([], ["status", "luna"], ["show", "luna"], ["fleet"], ["fleet", "luna"]):
+                    text = self.report(*args)
+                    self.assertIn("Current check unfinished", text)
+                    self.assertIn("buzz-server check luna", [line.strip() for line in text.splitlines()])
+                    self.assertIn("Press c without resending", " ".join(text.split()))
+                    self.assertNotIn("signed buzz reply", text.lower())
+                    self.assertNotIn("signed reply", text.lower())
+                    self.assertNotIn("\x1b", text)
+                    verbose = " ".join(self.report(*args, "--verbose").split())
+                    self.assertLess(verbose.index("Current check unfinished"), verbose.index("Previous check"))
+                    self.assertLess(verbose.index("Previous check"), verbose.index("Signed reply verified"))
+                    self.assertIn("15 minutes", verbose)
+        for command in (["status", "luna"], ["fleet"]):
+            raw = self.report("--json", *command)
+            self.assertNotIn("check_pending", raw)
+            self.assertNotIn('"checks"', raw)
+            if command[0] == "status":
+                self.assertTrue(json.loads(raw)["data"]["buzz_response_verified"])
+        self.assertEqual(self.path.read_bytes(), saved)
+        self.assertEqual(self.guide("s", "yes")["outcome"], "operator_confirmed")
+        self.guide("later")
+        self.assertNotIn("confirmed a reply", self.report())
+        manual = " ".join(self.report("status", "luna", "--verbose").split())
+        self.assertIn("Previous check", manual)
+        self.assertIn("Signatures unchecked", manual)
+        self.assertNotIn("Signed reply verified", manual)
+
+    def test_legacy_worker_can_resume_even_when_it_cannot_signal_readiness(self):
+        with patch.dict(self.state, Type="exec"):
+            self.guide("c", owner=self.owner)
+            self.guide("later", owner=self.owner)
+            for args in ([], ["status", "luna"], ["fleet"]):
+                report = self.report(*args)
+                self.assertIn("Current check unfinished", report)
+                self.assertNotIn("signed reply", report.lower())
+                self.assertIn("buzz-server check luna", report)
+            self.assertFalse(self.view()["runtime_started"])
+
+    def test_historical_results_need_no_action_but_first_checks_and_failures_do(self):
+        self.assertIn("buzz-server check luna", self.report("status", "luna"))
+        self.guide("c", owner=self.owner)
+        self.guide("later", owner=self.owner)
+        for change in ("expiry", "restart", "configuration"):
+            with self.subTest(change=change), contextlib.ExitStack() as stack:
+                if change == "expiry":
+                    stack.enter_context(patch("time.time", return_value=self.now + 901))
+                elif change == "restart":
+                    stack.enter_context(patch.dict(self.state, InvocationID="ef" * 16))
+                else:
+                    write_json(self.manifest, {**self.doc, "revision": 8})
+                for args in ([], ["status", "luna"], ["show", "luna"], ["fleet"]):
+                    text = self.report(*args)
+                    for hint in ("buzz-server check luna", "historical", "signed reply", "check unfinished"):
+                        self.assertNotIn(hint, text.lower())
+                verbose = " ".join(self.report("status", "luna", "--verbose").split())
+                for hint in ("Last check", "UTC", "historical", "Signed reply verified", "15 minutes",
+                             "Ordinary conversations don't refresh", "buzz-server check luna"):
+                    self.assertIn(hint, verbose)
+                self.assertFalse(json.loads(self.report("--json", "status", "luna"))["data"]["buzz_response_verified"])
+        self.status.return_value = f"buzz-server:observations-v1|-|refused:{self.now}|-".encode()
+        self.assertIn("relay problem", self.report("status", "luna"))
+        self.assertIn("Relay connection", self.report())
+
     def test_pausing_and_disconnect_keep_the_same_code_and_do_not_probe(self):
         with self.assertRaises(KeyboardInterrupt):
             self.guide(owner=self.owner, name="Luna", verbose=True)
@@ -76,12 +156,38 @@ class ReplyTest(unittest.TestCase):
         self.assertIn("Channel members", self.out.getvalue())
         self.assertIn(first_reply.request(saved["code"]), self.out.getvalue())
         self.assertEqual(read_json(self.path)["pending"], saved)
-        self.assertNotIn("15 minutes", self.out.getvalue())
+        self.assertIn("15 minutes", self.out.getvalue())
         self.assertIn("buzz-server check luna", first_reply.render(result))
         self.assertFalse(result["buzz_response_verified"])
         self.authenticate.assert_not_called()
         self.verify.assert_not_called()
         self.assertEqual(read_json(self.manifest), self.doc)
+
+    def test_posting_help_separates_channel_access_and_logout_from_checking(self):
+        with patch.dict(os.environ, COLUMNS="44"):
+            self.guide("", name="Luna", owner=self.owner)
+            saved = read_json(self.path)["pending"]
+            first = self.out.getvalue()
+            self.guide("?", "", owner=self.owner)
+            repeated = self.out.getvalue()
+            self.guide("", owner=self.owner, verbose=True)
+            self.assertIn("#add-the-agent-once", self.out.getvalue())
+        for output in (first, repeated):
+            self.assertIn(first_reply.request(saved["code"]), output.splitlines())
+            self.assertIn(self.doc["identity"], output.splitlines())
+            text = " ".join(output.split())
+            for phrase in ("Community and channel access are separate", "Channel members", "already there with this key",
+                           "Add people and agents", "Match this public key before choosing Add",
+                           "channel administrator", "configured Buzz owner", "ask them to post", "model credits", "sudo",
+                           "Sign out of SSH, then send the @mention", "15 minutes of getting the code"):
+                self.assertIn(phrase, text)
+            self.assertLess(text.index("Reply with just"), text.index("Press Enter to pause"))
+            self.assertLess(text.index("Press Enter to pause"), text.index("Sign out of SSH"))
+            self.assertLess(text.index("Sign out of SSH"), text.index("Sign back in"))
+            self.assertIn("  buzz-server check luna", output.splitlines())
+        self.assertEqual(saved, read_json(self.path)["pending"])
+        self.verify.assert_not_called()
+        self.authenticate.assert_not_called()
 
     def test_home_hint_only_for_an_active_unexpired_check_without_any_writes(self):
         self.assertFalse(first_reply.pending(self.store, "luna"))
@@ -154,6 +260,32 @@ class ReplyTest(unittest.TestCase):
         self.assertTrue(self.guide("c")["buzz_response_verified"])
         self.key_input.assert_not_called()
         self.assertEqual(self.verify.call_args.args[1]["owner"], self.owner)
+
+    def test_selected_owner_is_pinned_and_never_replaced_by_the_operator_or_a_peer(self):
+        peer = "ef" * 32
+        selected = {**self.doc, "selected_owner": self.owner,
+                    "sender_policy": {"mode": "selected", "allowlist": [peer]}}
+        write_json(self.manifest, selected)
+        for width in ("44", "80"):
+            with patch.dict(os.environ, COLUMNS=width, TERM="dumb"):
+                for flags in ([], ["--verbose"]):
+                    text = " ".join(self.report("status", "luna", *flags).split())
+                    self.assertIn("configured owner plus 1 explicit key", text)
+                    self.assertNotIn(peer, text)
+        self.guide("later")
+        saved = read_json(self.path)["pending"]
+        self.assertEqual(saved["owner"], self.owner)
+        with self.assertRaises(Error) as wrong_sender:
+            self.guide("c", owner=peer)
+        self.assertEqual(wrong_sender.exception.code, "owner_mismatch")
+        write_json(self.manifest, {**selected, "selected_owner": "de" * 32})
+        self.assertFalse(first_reply.pending(self.store, "luna"))
+        self.verify.assert_not_called()
+        self.authenticate.assert_not_called()
+        write_json(self.manifest, selected)
+        self.assertTrue(self.guide("c")["buzz_response_verified"])
+        self.assertEqual(self.verify.call_args.args[1], saved)
+        self.key_input.assert_not_called()
 
     def test_operator_can_skip_a_key_or_confirm_manually_if_input_cannot_be_hidden(self):
         self.key_input.side_effect = [self.doc["identity"], "", Error("private_input", "PRIVATE")]
@@ -364,6 +496,9 @@ class ReplyTest(unittest.TestCase):
                 self.assertEqual((response["operation"], response["schema_version"], response["ok"]),
                                  ("check", 1, False))
                 self.assertEqual(response["error"]["code"], "interactive_required")
+            message = response["error"]["message"] if structured else err.getvalue()
+            self.assertIn("  buzz-server check luna", message.splitlines())
+            self.assertIn("  buzz-server --json fleet", message.splitlines())
         self.assertFalse(self.path.parent.exists())
         self.verify.assert_not_called()
 

@@ -16,11 +16,14 @@ from .storage import agent_id, private_dir, read_json, write_json
 
 INVALID = "Cannot verify the adoption record. Keep both workers offline and inspect the private operator state."
 CHANGED = "The preview no longer matches. Check the source and Pi settings, then run adopt preview again."
-FINAL = {"complete", "returned"}
+FINAL = {"complete", "returned", "abandoned"}
+PRE_TRIAL = {"reserving", "importing", "installing"}
 STEPS = {
     "reserving": "Preview approved, reserving the destination",
     "importing": "Destination reserved, importing the identity",
     "installing": "Identity staged, installing the stopped service",
+    "abandoning": "Abandonment requested, destination exclusion unconfirmed",
+    "abandoned": "Staging abandoned before trial, destination service absent",
     "staged": "Pi staged and stopped, autostart off",
     "starting": "Trial requested, startup unconfirmed",
     "trial": "Pi trial ready, autostart off",
@@ -52,6 +55,8 @@ def _config(candidate, identity):
     config.validate_relay_transport(candidate["relay_url"])
     require(candidate["harness"]["kind"] == "pi" and "sender_policy" in candidate,
             "Use a Pi configuration with an explicit sender_policy, including for owner-only.")
+    require(candidate["sender_policy"]["mode"] != "selected",
+            "A standalone bridge has no equivalent selected sender policy. Preserve its exact supported policy.")
     require(candidate["owner"] != identity, "Use the original owner's public key, distinct from the agent's.")
     return candidate
 
@@ -74,6 +79,7 @@ def prompt(plan):
 
 
 def selected(args, binding):
+    from .inputs import load_pi
     identity = operator_public_key(args.expect_identity)
     require(identity, "Supply the expected Buzz public key in lowercase hex or npub form.")
     try:
@@ -81,18 +87,24 @@ def selected(args, binding):
                 "Use the lowercase UUID of the test channel.")
     except ValueError:
         raise Error("usage", "Use the lowercase UUID of the test channel.") from None
-    try:
-        candidate = move.load(move.private(args.config.absolute()).decode("utf-8"))
-    except (Error, ValueError, OSError):
-        raise Error("invalid_config", "Check the private Pi configuration. Use one JSON object without duplicate fields.") from None
+    candidate, instructions = load_pi(args.config, ident=args.id, purpose="adopt", check=getattr(args, "inputs_check", None))
     _config(candidate, identity)
     return {"id": binding.id, "host": move.destination_id(binding), "account": binding.account,
             "uid": binding.uid, "home": binding.home,
-            "identity": identity, "config": candidate, "prompt_sha256": _prompt(candidate)[1], "channel": args.channel}
+            "identity": identity, "config": candidate,
+            "prompt_sha256": sha256(instructions.encode("utf-8")).hexdigest(), "channel": args.channel}
+
+
+def released(store, ident):
+    """The only reusable receipt predates any authorized key import."""
+    if move.absent(path(store, ident)):
+        return True
+    receipt = Receipt.load(store, ident)
+    return receipt.step == "abandoned" and not receipt.reserved
 
 
 def pending(store, ident):
-    return not move.absent(path(store, ident)) and Receipt.load(store, ident).step not in FINAL
+    return not move.absent(path(store, ident)) and Receipt.load(store, ident).reserved
 
 
 def require_available(bindings, binding, identity):
@@ -110,22 +122,24 @@ def require_available(bindings, binding, identity):
         for entry in private_dir(folder, create=False).iterdir():
             if entry.suffix == ".json" and entry.stem != binding.id:
                 receipt = Receipt.load(bindings.store, entry.stem)
-                if receipt.step not in FINAL:
+                if receipt.reserved:
                     check(entry.stem, receipt.plan, receipt.plan["identity"])
 
     # A missing receipt cannot release the independent operator-side marker.
-    for entry in bindings.root.iterdir():
+    if not bindings.store.create_dirs and move.absent(bindings.root):
+        return  # Read-only destination checks may precede the first binding.
+    for entry in private_dir(bindings.root, create=False).iterdir():
         if not entry.name.endswith(".agent.json"):
             continue
         ident = agent_id(entry.name.removesuffix(".agent.json"))
         if ident != binding.id:
             doc = read_json(entry)
-            if isinstance(doc, dict) and "adoption_pending" in doc:
+            if isinstance(doc, dict) and ("adoption_pending" in doc or "adoption_abandoned" in doc):
                 check(ident, read_json(bindings.path(ident)), doc["identity"])
 
 
 def validate(record, ident):
-    require(isinstance(record, dict) and set(record) == {
+    require(isinstance(record, dict) and set(record) - {"abandonment"} == {
         "version", "attempt", "plan", "approval", "updated_at", "step", "trial", "reply", "return_check", "return_reply"})
     step = record["step"]
     require(type(record["version"]) is int and record["version"] == 1 and digest(record["attempt"], 32)
@@ -155,7 +169,15 @@ def validate(record, ident):
     require(record["reply"] is None or trial and digest(record["reply"], 64))
     require(record["return_reply"] is None or returning and digest(record["return_reply"], 64)
             and record["return_reply"] != record["reply"])
-    if step in {"reserving", "importing", "installing", "staged", "starting"}:
+    require(("abandonment" in record) == (step in {"abandoning", "abandoned"}))
+    if "abandonment" in record:
+        note = record["abandonment"]
+        require(isinstance(note, dict) and set(note) == {"origin", "reserved", "bound", "published", "staged"}
+                and note["origin"] in PRE_TRIAL
+                and all(type(note[k]) is bool for k in ("reserved", "bound", "published", "staged"))
+                and (note["origin"] == "reserving" or note["bound"] and note["reserved"])
+                and (note["origin"] == "installing" or not note["published"] and not note["staged"]))
+    if step in PRE_TRIAL | {"abandoning", "abandoned", "staged", "starting"}:
         require(trial is None)
     if step in {"trial", "enabling", "complete"}:
         require(trial is not None and (record["reply"] is None) == (step == "trial"))
@@ -174,10 +196,23 @@ class Receipt:
     def step(self):
         return self.record["step"]
 
+    @property
+    def reserved(self):
+        if self.step == "abandoned":
+            return self.record["abandonment"]["reserved"]
+        return self.step not in FINAL
+
     @classmethod
     def new(cls, store, plan):
         location = path(store, plan["id"])
-        require(move.absent(location), busy(plan["id"]))
+        require(released(store, plan["id"]), busy(plan["id"]))
+        if not move.absent(location):
+            previous = cls.load(store, plan["id"])
+            archive = location.parent / "history" / (previous.attempt + ".json")
+            if move.absent(archive):
+                write_json(archive, previous.record, create_only=True)
+            else:
+                require(read_json(archive) == previous.record)
         receipt = cls(location, {"version": 1, "attempt": secrets.token_hex(16), "plan": plan,
                                  "approval": code(plan), "trial": None, "reply": None,
                                  "return_check": None, "return_reply": None})

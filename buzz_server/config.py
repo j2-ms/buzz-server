@@ -20,7 +20,7 @@ def require_goose(c):
         raise Error("dedicated_required", "Use a dedicated account for this harness. Run doctor --account NAME before create.")
 
 
-SENDER_MODES = ("owner-only", "allowlist", "anyone")
+SENDER_MODES = ("owner-only", "allowlist", "anyone", "selected")
 CONFIG_FIELDS = {"relay_url", "owner", "profile", "prompt_file", "provider", "harness"}
 BRIDGE_DEFAULTS = {"session_policy": "channel", "memory_enabled": True}
 
@@ -39,14 +39,19 @@ def record_options(doc, candidate):
         doc.pop(key, None)
         if key in candidate:
             doc[key] = candidate[key]
+    # Keep the exact principal with the operator's selection for the check
+    # against the dedicated account's definition on every explicit start.
+    doc.pop("selected_owner", None)
+    if sender_policy(candidate)["mode"] == "selected":
+        doc["selected_owner"] = candidate["owner"]
 
 
-def valid_sender_policy(policy):
+def valid_sender_policy(policy, *, owner=None):
     if not isinstance(policy, dict) or set(policy) != {"mode", "allowlist"}:
         return False
     mode, keys = policy["mode"], policy["allowlist"]
     return (mode in SENDER_MODES and isinstance(keys, list) and len(keys) <= 128
-            and bool(keys) == (mode == "allowlist")
+            and (owner not in keys if mode == "selected" else bool(keys) == (mode == "allowlist"))
             and all(isinstance(key, str) and re.fullmatch("[0-9a-f]{64}", key) for key in keys)
             and len(set(keys)) == len(keys))
 
@@ -60,6 +65,19 @@ def sender_summary(c):
     return {"mode": policy["mode"], "allowlist_count": len(policy["allowlist"])}
 
 
+def matches_senders(doc, candidate):
+    policy = sender_policy(candidate)
+    return (sender_policy(doc) == policy and
+            (policy["mode"] != "selected" or doc.get("selected_owner") == candidate["owner"]))
+
+
+def require_sender_policy(c):
+    if not valid_sender_policy(sender_policy(c), owner=c.get("owner")):
+        raise Error("invalid_config", "Use an empty list with owner-only or anyone. For allowlist, supply "
+                    "1–128 distinct 64-character lowercase hex public keys. For selected, supply 0–128 "
+                    "distinct keys in the same format, leaving out the owner.")
+
+
 def preserve_options(candidate, previous):
     # An older automation client can still replace the rest of the definition.
     for key, default in BRIDGE_DEFAULTS.items():
@@ -70,6 +88,8 @@ def preserve_options(candidate, previous):
             candidate[key] = value
     if "sender_policy" not in candidate and "sender_policy" in previous:
         candidate["sender_policy"] = previous["sender_policy"]
+    # A replacement owner must not duplicate a retained selection.
+    require_sender_policy(candidate)
     if sender_policy(candidate)["mode"] == "owner-only":
         # The default representation can be read by older workers on rollback.
         candidate.pop("sender_policy", None)
@@ -133,8 +153,7 @@ def validate(c):
         invalid()
     if not valid_bridge_options(c):
         raise Error("invalid_config", "Use channel or thread for session_policy and a JSON boolean for memory_enabled.")
-    if not valid_sender_policy(sender_policy(c)):
-        raise Error("invalid_config", "Invalid sender policy. Use owner-only, allowlist with distinct 64-character lowercase hex public keys, or anyone with an empty allowlist.")
+    require_sender_policy(c)
     if not url(c["relay_url"], ("ws", "wss")) or not isinstance(c["owner"], str) or not re.fullmatch("[0-9a-f]{64}", c["owner"]):
         invalid()
     validate_profile(c["profile"])
@@ -179,14 +198,15 @@ def require_current(c):
 
 def load(path):
     # Configuration contains references, never inline credentials.
-    from .storage import read_private
+    from .storage import _unique_keys, read_private
     try:
         raw = read_private(path)
     except Error:
         raise Error("invalid_config", "Cannot read --config. Use a regular file owned by the service user with mode 0600, and check the supplied path.") from None
     try:
-        config = validate(json.loads(raw))
-    except (ValueError, UnicodeError):
+        document = json.loads(raw, object_pairs_hook=_unique_keys)
+    except (Error, ValueError, RecursionError):
         invalid()
+    config = validate(document)
     validate_relay_transport(config["relay_url"])
     return config

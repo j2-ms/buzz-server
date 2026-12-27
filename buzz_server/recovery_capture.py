@@ -80,7 +80,7 @@ def _read(commands, doc):
     config.validate_relay_transport(candidate["relay_url"])
     files.require(candidate["prompt_file"] == "/user-prompt.txt" and candidate["harness"]["kind"] == "pi"
                   and config.bridge_options(candidate) == config.bridge_options(doc)
-                  and config.sender_policy(candidate) == config.sender_policy(doc))
+                  and config.matches_senders(doc, candidate))
     return candidate, prompt
 
 

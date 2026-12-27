@@ -23,6 +23,10 @@ the respective account and the authorized backup administrator. Use your
 existing account-specific backup and transfer channel. Keep the agent key out
 of the operator's backup, terminal output and command arguments.
 
+Record the requested [resource limits](limits.md) in the operator backup
+with `buzz-server limits show ID`. This manual recovery path leaves those
+limits for the destination operator to reapply before starting.
+
 `buzz-server account-plan --account ACCOUNT --id ID` shows the target data
 path and expected system unit for the CLI's state directory. Use the same
 CLI state directory you use for the agent. Stop the agent before saving a
@@ -111,7 +115,8 @@ procedure does not restore relay data.
    interrupted creation predates that check, independently verify its
    public key and use the explicit restore command above.
    Compare the reported identity, sender policy and configured profile with
-   the operator backup. If restoring an approved prompt, explicitly upgrade
+   the operator backup. Reapply the recorded limits with `buzz-server limits set ID`
+   and the original options. If restoring an approved prompt, explicitly upgrade
    the worker and activate the exact saved snapshot before first start.
    Activation assigns a new local prompt revision ID.
 4. Run `buzz-server inference configure ID` and complete Goose authorization.

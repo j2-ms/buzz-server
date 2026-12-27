@@ -37,13 +37,15 @@ def valid_worker(value):
         if (not isinstance(receipt, dict) or set(receipt) != {"plan", "configuration"}
                 or not digest(receipt["plan"], 20) or not digest(receipt["configuration"], 64)):
             return False
-    if (set(value) - {"bridge_options_supported", "sender_policy_supported", "enrollment_supported", "owner_lifetime_supported",
+    if (set(value) - {"bridge_options_supported", "sender_policy_supported", "selected_senders_supported",
+                      "enrollment_supported", "owner_lifetime_supported",
                       "full_ownership_supported", "iron_supported", "maintenance"} != {"slot", "version", "sha256", "tools"}
             or value.get("bridge_options_supported", True) is not True
             or value.get("iron_supported", True) is not True
             or value.get("enrollment_supported", True) is not True
             or value.get("full_ownership_supported", True) is not True
             or value.get("owner_lifetime_supported", True) is not True
+            or value.get("selected_senders_supported", True) is not True
             or value.get("sender_policy_supported", True) is not True or not valid_slot(value["slot"])
             or not isinstance(value["version"], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value["version"])
             or not digest(value["sha256"], 64) or not isinstance(value["tools"], dict)
@@ -76,7 +78,7 @@ def same_slot(left, right):
 
 def worker_metadata(payload):
     return {"version": __version__, "sha256": hashlib.sha256(payload).hexdigest(), "sender_policy_supported": True,
-            "bridge_options_supported": True,
+            "bridge_options_supported": True, "selected_senders_supported": True,
             "enrollment_supported": True, "owner_lifetime_supported": True, "full_ownership_supported": True, "iron_supported": True,
             "tools": {p["name"]: {"version": p["version"], "sha256": p["sha256"]} for p in dependencies.PACKAGES}}
 
@@ -155,7 +157,8 @@ class Deployment:
     def supervisor(self, selected):
         return AccountSystemd(self.commands, worker_slot=selected["worker"].get("slot"),
                               prompt_slot=selected["prompt"]["slot"] if selected["prompt"] else None,
-                              legacy_type=selected["worker"].get("legacy"), iron=self.lifecycle.supervisor.iron)
+                              legacy_type=selected["worker"].get("legacy"), iron=self.lifecycle.supervisor.iron,
+                              limits=self.lifecycle.supervisor.limits)
 
     def select(self):
         if self.record:
@@ -172,12 +175,15 @@ class Deployment:
             return doc.get("initial_bridge_options_supported", False)
         return worker.get("bridge_options_supported", False)
 
-    def supports_sender_policy(self, doc, worker=None):
+    def supports_sender_policy(self, doc, worker=None, *, policy=None):
+        selected = (policy or config.sender_policy(doc))["mode"] == "selected"
         if worker is None and self.record:
             worker = self.record["active"]["worker"]
         if worker is None or "legacy" in worker:
-            return doc.get("initial_sender_policy_supported", False)
-        return worker.get("sender_policy_supported", False)
+            return doc.get("initial_sender_policy_supported", False) and (
+                not selected or doc.get("initial_selected_senders_supported", False))
+        return worker.get("sender_policy_supported", False) and (
+            not selected or worker.get("selected_senders_supported", False))
 
     def supports_enrollment(self, doc, worker=None):
         if worker is None and self.record:
@@ -211,7 +217,23 @@ class Deployment:
         if supervisor.credential is not None:
             self.commands.deployment_file(supervisor.credential, 0o600)
 
-    def report(self, started):
+    def worker_rollback_error(self, doc, candidate):
+        """Use the same saved compatibility checks for status and rollback."""
+        if "sender_policy" in doc and not self.supports_sender_policy(doc, candidate):
+            return Error("sender_policy_active", "This previous worker cannot enforce the current sender policy. Keep the current worker or upgrade.")
+        if "iron" in doc and not candidate.get("iron_supported"):
+            return Error("iron_required", "This previous worker cannot preserve the required Iron route.")
+        if "limits" in doc and candidate.get("legacy") == "exec":
+            return Error("limits_required", "This older worker lacks bounded startup retries. Keep the current worker and its limits.")
+        if "legacy" in candidate and self.record["active"]["prompt"] is not None:
+            return Error("prompt_active", f"Run buzz-server prompt clear {doc['id']} before rolling back to the original worker.")
+        if "enrolled_owner" in doc and (not self.supports_owner_lifetime(doc, candidate)
+                                        or doc.get("owner_full") and not self.supports_full_ownership(doc, candidate)):
+            return Error("owner_enrolled", "This previous worker cannot preserve the installed owner grant.")
+        if config.BRIDGE_DEFAULTS.keys() & doc.keys() and not self.supports_bridge_options(doc, candidate):
+            return Error("bridge_options_active", "Reset session_policy to channel and memory_enabled to true before rolling back to this worker.")
+
+    def report(self, started, *, doc=None):
         if self.record is None:
             return {"selected_worker": None, "running_worker": None, "previous_worker": None,
                     "worker_rollback_available": False, "prompt_revision": None, "previous_prompt_revision": None}
@@ -227,9 +249,12 @@ class Deployment:
 
         selected = worker(active["worker"])
         charter = active["prompt"] and "configuration" in active["prompt"]
+        rollback = previous["worker"] is not None
+        if rollback and doc is not None:
+            rollback = self.worker_rollback_error(doc, previous["worker"]) is None
         return {"selected_worker": selected, "running_worker": selected if started else None,
                 **({"charter_plan": active["prompt"]["revision"][:20]} if charter else {}),
-                "previous_worker": worker(previous["worker"]), "worker_rollback_available": previous["worker"] is not None,
+                "previous_worker": worker(previous["worker"]), "worker_rollback_available": rollback,
                 "prompt_revision": prompt(active["prompt"]), "previous_prompt_revision": prompt(previous["prompt"])}
 
     def guard(self, action):
@@ -351,35 +376,39 @@ class Deployment:
             candidate = previous[field]
             if candidate is None:
                 raise Error("rollback_unavailable", f"No previous {field} revision is available.")
-            if field == "worker" and "iron" in doc and not candidate.get("iron_supported"):
-                raise Error("iron_required", "This previous worker cannot preserve the required Iron route.")
-            if field == "worker" and "legacy" in candidate and active["prompt"] is not None:
-                raise Error("prompt_active", f"Run buzz-server prompt clear {doc['id']} before rolling back to the original worker.")
-            if field == "worker" and "enrolled_owner" in doc and (
-                    not self.supports_owner_lifetime(doc, candidate)
-                    or doc.get("owner_full") and not self.supports_full_ownership(doc, candidate)):
-                raise Error("owner_enrolled", "This previous worker cannot preserve the installed owner grant.")
-            if (field == "worker" and config.BRIDGE_DEFAULTS.keys() & doc.keys()
-                    and not self.supports_bridge_options(doc, candidate)):
-                raise Error("bridge_options_active", "Reset session_policy to channel and memory_enabled to true before rolling back to this worker.")
-            if (field == "worker" and "sender_policy" in doc
-                    and not self.supports_sender_policy(doc, candidate)):
-                raise Error("sender_policy_active", "Select owner-only with configure before rolling back to a worker that cannot enforce a custom sender policy.")
+            if field == "worker" and (blocked := self.worker_rollback_error(doc, candidate)):
+                raise blocked
 
         if candidate == active[field]:
             self.validate(lifecycle.supervisor)
+            if action == "worker upgrade" and config.sender_policy(doc)["mode"] == "selected":
+                self.commands.authenticate()
+                lifecycle.check_selection(doc)
             return lifecycle.view(doc, state)
         if action not in ("worker upgrade", "prompt activate"):
             self.commands.authenticate()
-        self.record["pending"] = {"action": action, "desired": doc["desired"], "next": {**active, field: candidate}}
+        selection = {**active, field: candidate}
+        selected = self.checked_selection(doc, selection)
+        self.record["pending"] = {"action": action, "desired": doc["desired"], "next": selection}
         write_json(self.path, self.record)
-        return self.finish(doc)
+        return self.finish(doc, selected=selected)
 
-    def finish(self, doc, *, stopped=False):
+    def checked_selection(self, doc, selection):
+        """Check the candidate before stopping the current worker, including on resume."""
+        if "sender_policy" in doc and not self.supports_sender_policy(doc, selection["worker"]):
+            raise Error("sender_policy_active", "The staged worker cannot enforce the current sender policy. "
+                        f"Run buzz-server stop {doc['id']} and check the selected worker before upgrading.")
+        selected = self.supervisor(selection)
+        self.validate(selected)
+        self.lifecycle.check_selection(doc, selection=selected)
+        return selected
+
+    def finish(self, doc, *, stopped=False, selected=None):
         lifecycle = self.lifecycle
         active, pending = self.record["active"], self.record["pending"]
-        previous, selected = self.supervisor(active), self.supervisor(pending["next"])
-        self.validate(selected)
+        previous = self.supervisor(active)
+        if selected is None:
+            selected = self.checked_selection(doc, pending["next"])
         if not selected.replacement_installed() and not stopped:
             lifecycle.supervisor = previous
             lifecycle.stop(doc)
@@ -402,6 +431,10 @@ class Deployment:
                 plan = pending["charter"]["revision"][:20]
                 raise Error(error.code, f"{error} The prompt selection changed. Check buzz-server charter status {plan} "
                             "before resuming or rolling back.") from None
+            if (field == "worker" and "sender_policy" in doc
+                    and not self.supports_sender_policy(doc, self.record["previous"][field])):
+                raise Error(error.code, f"{error} The previous worker cannot enforce this sender policy. "
+                            f"Keep the agent stopped and inspect buzz-server status {doc['id']}.") from None
             rollback = "rollback" if self.record["previous"][field] is not None else "clear"
             raise Error(error.code, f"{error} The new selection is installed. Restore the previous selection with buzz-server {field} {rollback} {doc['id']}.") from None
         self.commit(pending)
@@ -419,17 +452,14 @@ class Deployment:
         pending["desired"] = "stopped"
         write_json(self.path, self.record)
         previous, selected = self.supervisor(active), self.supervisor(pending["next"])
-        installed = selected.replacement_installed()
-        if installed:
-            selected.replace(previous)
-        lifecycle.supervisor = selected if installed else previous
+        lifecycle.supervisor = selected.selection_for_stop(previous)
         lifecycle.stop(doc)
-        if installed:
+        if lifecycle.supervisor is selected:
             field = pending["action"].split()[0]
             self.record["previous"][field] = active[field]
             self.commit(pending)
         else:
-            if previous.root_file(self.commands.stage_path, exact=False, missing=True):
+            if selected.root_file(self.commands.stage_path, missing=True):
                 self.commands.unlink_unit(stage=True)
             self.record["pending"] = None
             write_json(self.path, self.record)

@@ -70,6 +70,9 @@ def channel_for(parent, doc, key):
     if author == c["owner"]:
         return channel
     policy = config.sender_policy(c)
+    if policy["mode"] == "selected":
+        # An unlisted sibling cannot become a reply target via owner proof.
+        check(author in policy["allowlist"])
     if policy["mode"] == "anyone" or author in policy["allowlist"]:
         if shared_channel(query, channel):
             return channel

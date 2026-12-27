@@ -95,8 +95,8 @@ class ThreadReplyTests(unittest.TestCase):
     def test_direct_or_unresolved_channels_never_expand_sender_access(self):
         other = identity.generate()
         message = self.message(other)
-        for mode in ("anyone", "allowlist"):
-            self.config["sender_policy"] = {"mode": mode, "allowlist": [other[1]] if mode == "allowlist" else []}
+        for mode in ("anyone", "allowlist", "selected"):
+            self.config["sender_policy"] = {"mode": mode, "allowlist": [] if mode == "anyone" else [other[1]]}
             self.store.save(self.doc)
             for extra in (None, [["hidden"]], [["t", "dm"], ["t", "stream"]], [["t", "unknown"]]):
                 tags = [["d", self.channel], *(extra or [])]
@@ -105,6 +105,30 @@ class ThreadReplyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.send(parent=message["id"])
         self.run_cli.assert_not_called()
+
+    def test_selected_reply_parent_excludes_unlisted_verified_peer(self):
+        peer = identity.generate()
+        event = self.message(peer)
+        signature = identity.schnorr_sign(self.owner[0], profile.owner_digest(peer[1], "")).hex()
+        tag = ["auth", self.owner[1], "", signature]
+        metadata = profile.signed_event(*peer, 0, '{"is_agent":true}', [tag], 1742000001)
+        for channel_type in ("stream", "dm"):
+            tags = [["d", self.channel], ["t", channel_type]]
+            channel = profile.signed_event(*self.owner, 39000, "", tags, 1742000000)
+            for keys in ([], ["ef" * 32], [peer[1]]):
+                self.config["sender_policy"] = {"mode": "selected", "allowlist": keys}
+                self.store.save(self.doc)
+                self.post.side_effect = [[event], [channel], [metadata]]
+                self.post.reset_mock()
+                if peer[1] in keys:
+                    self.send(parent=event["id"])
+                    self.run_cli.assert_called_once()
+                    self.run_cli.reset_mock()
+                else:
+                    with self.assertRaises(ValueError):
+                        self.send(parent=event["id"])
+                    self.post.assert_called_once()
+                    self.run_cli.assert_not_called()
 
     def test_full_grant_peer_requires_the_configured_owner(self):
         from buzz_server.errors import Error

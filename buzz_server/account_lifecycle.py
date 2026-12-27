@@ -12,18 +12,22 @@ import tempfile
 import time
 
 from . import config, dependencies, enrollment, hold, iron, iron_route, observations, pi, worker_payload
+from . import limits, resource_limits
 from .accounts import Bindings, note_setup
 from .account_commands import Commands
 from .account_deployment import Deployment, SUFFIX as DEPLOYMENT_SUFFIX
 from .account_supervisor import AccountSystemd
 from .supervisor import service_warnings
 from .errors import Error
-from .runtime import STARTUP_EXIT, check_harness
-from .storage import read_json, read_private, write_json
+from .runtime import SELECTED_REQUIREMENT, STARTUP_EXIT, check_harness
+from .storage import _unique_keys, read_json, read_private, write_json
 
 
 RECORD_SUFFIXES = (".agent.json", ".unit-operation.json", DEPLOYMENT_SUFFIX)
 STARTUP_ACTIONS = {
+    "out_of_memory": "Systemd reported an out-of-memory kill. Check the worker's limits and host pressure.",
+    "resources": "Systemd reported a resource failure. Check the host and the worker's limits.",
+    "limits_preflight": "The worker's resource check failed before launch. Check cgroup v2 support with the host administrator.",
     "iron_unavailable": "Check Iron availability, the trusted CA, blocked destinations and allowed HTTPS route. Keep direct egress blocked.",
     "local_setup": "Check the dedicated worker prerequisites and agent configuration.",
     "profile_unconfirmed": "Check the relay URL, connectivity and admission for the printed Buzz identity.",
@@ -50,6 +54,8 @@ def render_startup(data):
     if report["failure_stage"]:
         stage = report["failure_stage"]
         lines.append(f"Startup stage [{stage}]. {STARTUP_ACTIONS[stage]}")
+        if stage in {"local_setup", "local_runtime"} and (data.get("configuration", {}).get("sender_policy") or {}).get("mode") == "selected":
+            lines.append(SELECTED_REQUIREMENT)
     if report["retry"] == "pending":
         lines.append(f"Systemd is retrying within its startup limit. Run buzz-server stop {data['id']} to cancel.")
     elif report["retry"] == "ended":
@@ -110,6 +116,8 @@ def adoption_active(store, doc):
 
 def guard_edits(doc, op):
     """Recheck holds and incomplete edits on each attended operation."""
+    if op != "limits":
+        limits.guard(doc)
     hold.guard(doc, op)
     if doc.get("profile_change_pending") and op not in {"profile", "configure", "stop", "delete", "show", "status"}:
         raise Error("configuration_incomplete", "Retry profile set from the operator terminal with the same profile or supply a complete configuration.")
@@ -122,14 +130,15 @@ def guard_edits(doc, op):
 
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
-    optional = {*config.BRIDGE_DEFAULTS, "initial_bridge_options_supported", "creation_id",
+    optional = {*config.BRIDGE_DEFAULTS, "initial_bridge_options_supported", "creation_id", "goose_creation",
                 "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
+                "initial_selected_senders_supported", "selected_owner",
                 "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
                 "enrolled_owner", "owner_expires", "profile_change_pending", "owner_full",
                 "initial_full_ownership_supported", "hold", "iron", "iron_pending", "iron_observation", "recovery", "retired",
-                "adoption_pending"}
+                "adoption_pending", "adoption_abandoned", "limits", "limits_pending"}
     if (not isinstance(value, dict) or set(value) - optional != {"version", "id", "phase", "identity", "revision", "desired"}
-            or not iron_route.valid_manifest(value)
+            or not iron_route.valid_manifest(value) or not resource_limits.valid_manifest(value)
             or "retired" in value and (not isinstance(value["retired"], str)
                     or not re.fullmatch("[0-9a-f]{32}", value["retired"]) or value.get("hold") != "held"
                     or "recovery" in value or value.get("harness") != "pi")
@@ -140,17 +149,29 @@ def load(bindings, ident):
                     or not re.fullmatch("[0-9a-f]{32}", value["adoption_pending"]) or value.get("harness") != "pi"
                     or value["phase"] not in ("creating", "ready") or value["identity"] is None
                     or {"recovery", "retired", "creation_id"}.intersection(value))
+            or "adoption_abandoned" in value and (not isinstance(value["adoption_abandoned"], str)
+                    or not re.fullmatch("[0-9a-f]{32}", value["adoption_abandoned"]) or value.get("harness") != "pi"
+                    or value["phase"] != "deleted" or value["desired"] != "stopped" or value["revision"] != 1
+                    or value["identity"] is None or {"recovery", "retired", "creation_id", "adoption_pending",
+                                                    "limits", "limits_pending"}.intersection(value))
             or "hold" in value and (value["hold"] not in ("holding", "held", "releasing")
                                     or value["phase"] != "ready" or value["desired"] != "stopped")
             or "creation_id" in value and (value.get("phase") != "creating"
                                            or not isinstance(value["creation_id"], str)
                                            or not re.fullmatch("[0-9a-f]{32}", value["creation_id"]))
+            or "goose_creation" in value and (value["phase"] == "creating" or value.get("harness", "goose") != "goose"
+                                              or not isinstance(value["goose_creation"], str)
+                                              or not re.fullmatch("[0-9a-f]{64}", value["goose_creation"]))
             or not isinstance(value.get("harness", "goose"), str)
             or value.get("harness", "goose") not in config.HARNESS_NAMES
             or not config.valid_bridge_options(value)
             or value.get("initial_bridge_options_supported", True) is not True
-            or not config.valid_sender_policy(config.sender_policy(value))
+            or not config.valid_sender_policy(config.sender_policy(value), owner=value.get("selected_owner"))
+            or ("selected_owner" in value) != (config.sender_policy(value)["mode"] == "selected")
+            or "selected_owner" in value and (not isinstance(value["selected_owner"], str)
+                                               or not re.fullmatch("[0-9a-f]{64}", value["selected_owner"]))
             or value.get("initial_sender_policy_supported", True) is not True
+            or value.get("initial_selected_senders_supported", True) is not True
             or value.get("initial_enrollment_supported", True) is not True
             or value.get("initial_owner_lifetime_supported", True) is not True
             or value.get("initial_full_ownership_supported", True) is not True
@@ -211,23 +232,26 @@ class Lifecycle:
         self.bindings = Bindings(store)
         self.binding = binding
         self.commands = Commands(self.bindings, binding, interactive=interactive)
-        self.supervisor = AccountSystemd(self.commands, iron=(doc or {}).get("iron"))
+        self.supervisor = AccountSystemd(self.commands, iron=(doc or {}).get("iron"), limits=(doc or {}).get("limits"))
         self.deployment = Deployment(self)
         self.deployment.select()
 
     def save(self, doc):
         write_json(manifest_path(self.bindings, self.binding.id), doc)
 
-    def target(self, operation, request=None, *, stdin=None, terminal=False):
+    def target(self, operation, request=None, *, stdin=None, terminal=False, selection=None):
         if operation not in {"install", "apply", "desired", "status", "inference", "delete", "principal", "enroll",
-                             "profile-show", "profile-set", "charter-check"}:
+                             "profile-show", "profile-set", "charter-check", "selection-check"}:
             raise ValueError("unknown target operation")
         # Private prompts/configuration travel on stdin, never process argv.
         request_source = repr(request or {}) if terminal or operation == "install" else "json.loads(sys.stdin.buffer.read(524289))"
         program = (worker_payload.source("account_target") + "\nBINDING = " + repr(self.binding.document()) +
                    "\nOPERATION = " + repr(operation) + "\nREQUEST = " + request_source)
-        if self.supervisor.payload is not None:
-            program += "\nPAYLOAD = Path(" + repr(str(self.supervisor.payload)) + ")"
+        if selection is not None and operation != "selection-check":
+            raise ValueError("Only the preflight can inspect a different payload")
+        payload = (selection or self.supervisor).payload
+        if payload is not None:
+            program += "\nPAYLOAD = Path(" + repr(str(payload)) + ")"
         program += "\nmain()\n"
         raw_request = None if terminal or operation == "install" else json.dumps(request or {}, ensure_ascii=False).encode()
         result = self.commands.target(program, input=raw_request, stdin=stdin, terminal=terminal)
@@ -236,10 +260,14 @@ class Lifecycle:
         try:
             if len(result) > 65536:
                 raise ValueError()
-            data = json.loads(result)
+            data = json.loads(result, object_pairs_hook=_unique_keys)
             if not isinstance(data, dict):
                 raise ValueError()
-            if operation in {"install", "desired", "delete", "enroll", "profile-set"}:
+            if (operation in {"apply", "selection-check"} and request and
+                    config.sender_policy(request.get("config", request))["mode"] == "selected"
+                    and set(data) == {"unsupported_selection"} and data["unsupported_selection"] is True):
+                raise Error("unsupported_runtime", SELECTED_REQUIREMENT)
+            if operation in {"install", "desired", "delete", "enroll", "profile-set", "selection-check"}:
                 field = "installed" if operation == "install" else "applied"
                 if set(data) != {field} or data[field] is not True:
                     raise ValueError()
@@ -248,7 +276,9 @@ class Lifecycle:
                     raise ValueError()
                 config.validate_profile(data["profile"])
             return data
-        except (Error, ValueError, RecursionError):
+        except (Error, ValueError, RecursionError) as error:
+            if isinstance(error, Error) and error.code == "unsupported_runtime":
+                raise
             raise Error("target_report", "The target returned an invalid report. It does not authorize system-service actions.") from None
 
     def install_payload(self, *, structured=False):
@@ -315,6 +345,8 @@ class Lifecycle:
         return acquired_names
 
     def apply(self, doc, candidate, prompt, *, grant_sha256=None):
+        if config.sender_policy(candidate)["mode"] == "selected":
+            self.require_senders(doc, policy=candidate["sender_policy"])
         request = {"config": candidate, "prompt": prompt,
                    "revision": doc["revision"], "identity": doc["identity"]}
         if doc["identity"] is None:
@@ -348,19 +380,32 @@ class Lifecycle:
             config.invalid()
         return config.preserve_options(candidate, doc), prompt
 
-    def create(self, doc, path, *, prepared=None, structured=False):
+    def create(self, doc, path, *, prepared=None, structured=False, expected_identity=None):
         # Validate input before downloads, target execution or root unit creation.
         candidate, prompt = self.configuration(doc, path, prepared)
-        restoring = doc["identity"] is not None and "creation_id" not in doc
-        if restoring:
-            # Retry can find a unit published just before an interruption.
+        if config.sender_policy(doc)["mode"] == "selected" and not config.matches_senders(doc, candidate):
+            raise Error("configuration_incomplete", "Retry with the same owner and selected senders. "
+                        "You can review access again with configure after creation.")
+        if doc["identity"] is not None or expected_identity is not None:
+            # A fresh create and a restore can both stop just after publication.
             # Never replace its payload or private configuration while live.
             state = self.supervisor.inspect(missing=True)
             if state["LoadState"] != "not-found":
                 self.supervisor.require_disabled(state)
         acquired = self.install_payload(structured=structured)
+        if config.sender_policy(candidate)["mode"] == "selected" and not config.matches_senders(doc, candidate):
+            # The target can commit before its acknowledgement arrives. Keep
+            # the selection even if an older client omits it on retry.
+            doc.update(sender_policy=candidate["sender_policy"], selected_owner=candidate["owner"])
+            self.save(doc)
+        if expected_identity is not None:
+            # Only apply() may commit conversion from a fresh attempt to a
+            # restore. Keep the original witness on disk until the key matches.
+            doc["identity"] = expected_identity
+            doc.pop("creation_id", None)
         doc["initial_bridge_options_supported"] = True
         doc["initial_sender_policy_supported"] = True
+        doc["initial_selected_senders_supported"] = True
         doc["initial_enrollment_supported"] = True
         doc["initial_owner_lifetime_supported"] = True
         doc["initial_full_ownership_supported"] = True
@@ -369,7 +414,12 @@ class Lifecycle:
         self.supervisor.install()
         state = self.supervisor.inspect()
         self.supervisor.require_disabled(state)
-        doc.pop("creation_id", None)
+        attempt = doc.pop("creation_id", None)
+        if attempt and doc.get("harness", "goose") == "goose":
+            # Mirror account_target.creation_marker only for a fresh create.
+            # The target can attest to the file later without sending its bytes.
+            marker = hashlib.sha256((attempt + ":" + doc["identity"]).encode("ascii")).digest()
+            doc["goose_creation"] = hashlib.sha256(marker).hexdigest()
         doc["phase"] = "ready"
         self.save(doc)
         return {**self.view(doc, state), "tools_acquired": acquired}
@@ -400,7 +450,8 @@ class Lifecycle:
         stage = None
         if retrying or service == "failed":
             exit_status = state.get("ExecMainStatus") if state.get("ExecMainCode") == "1" else None
-            stage = EXIT_STAGE.get(exit_status)
+            stage = {"oom-kill": "out_of_memory", "resources": "resources",
+                     "preflight": "limits_preflight"}.get(resource_limits.resource_exit(state), EXIT_STAGE.get(exit_status))
             if stage is None:
                 stage = phase if phase in STARTUP_ACTIONS else "startup_failed"
         return {"profile": ("confirmed" if stage == "local_runtime" or stage is None and phase in {"local_runtime", "ready"}
@@ -410,7 +461,8 @@ class Lifecycle:
                 "retry": ("ended" if service == "failed" else "pending" if retrying
                           else "waiting" if service == "activating" else None)}
 
-    def view(self, doc, state=None, *, guidance=False):
+    def view(self, doc, state=None, *, guidance=False, verified_limits=None):
+        limits.guard(doc)
         self.deployment.guard(None)
         if "hold" in doc:
             state = hold.system_state(self, doc)
@@ -426,7 +478,7 @@ class Lifecycle:
                                 and reply["invocation"] == invocation(state) and reply["revision"] == doc["revision"])
                                 if reply else observations.observed())
         verified = evidence == "signed_reply" and not diagnostics["reply"]["stale"]
-        deployment = self.deployment.report(startup["local_runtime"] == "ready")
+        deployment = self.deployment.report(startup["local_runtime"] == "ready", doc=doc)
         kind = doc.get("harness", "goose")
         prompt_source = "approved_snapshot" if deployment["prompt_revision"] else "agent_configuration"
         options = {**config.bridge_options(doc), "sender_policy": config.sender_summary(doc)}
@@ -449,31 +501,71 @@ class Lifecycle:
                    if adoption_active(self.bindings.store, doc) else {}),
                 **({"retired": True} if "retired" in doc else {}),
                 "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
+                **({"resource_limits": verified_limits or resource_limits.report(self.supervisor, state)}
+                   if self.supervisor.limits or resource_limits.resource_exit(state) else {}),
                 **(service_warnings(doc, state) if guidance else {}),
                 **({"iron": iron.report(doc, state)} if "iron" in doc else {})}
 
     def desired(self, doc, value):
         doc["desired"] = value
         self.save(doc)
-        self.target("desired", {"identity": doc["identity"], "desired": value})
+        request = {"identity": doc["identity"], "desired": value}
+        if value == "running" and "selected_owner" in doc:
+            request.update(owner=doc["selected_owner"], sender_policy=doc["sender_policy"], revision=doc["revision"])
+        self.target("desired", request)
 
-    def start(self, doc, *, report=True, trial=False):
+    def require_senders(self, doc, *, policy=None):
+        policy = policy or config.sender_policy(doc)
+        if policy["mode"] == "owner-only":
+            return
+        # During a deployment the verified unit may already point at the new
+        # worker, before the operator commits the selection after startup.
+        record = self.deployment.record
+        staged = record["pending"]["next"]["worker"] if record and record["pending"] else None
+        worker = staged if staged and staged.get("slot") == self.supervisor.worker_slot else None
+        if not self.deployment.supports_sender_policy(doc, worker, policy=policy):
+            raise Error("worker_upgrade_required", "The installed worker cannot enforce this sender policy. "
+                        f"Upgrade it before continuing.\n  buzz-server worker upgrade {doc['id']}")
+
+    def check_selection(self, doc, candidate=None, *, selection=None):
+        settings = candidate if candidate is not None else doc
+        if config.sender_policy(settings)["mode"] == "selected":
+            # A missing tool or unsupported kernel should veto a change before
+            # it interrupts an existing service or reserves a pending edit.
+            request = {"identity": doc["identity"], "sender_policy": settings["sender_policy"]}
+            if candidate is None:
+                request.update(owner=doc["selected_owner"], revision=doc["revision"])
+            else:
+                request["owner"] = candidate["owner"]
+            self.target("selection-check", request, selection=selection)
+
+    def start(self, doc, *, report=True, trial=False, after_stop=False):
+        limits.guard(doc)
+        self.require_senders(doc)
         self.supervisor.inspect()
         self.deployment.validate(self.supervisor)
+        resource_limits.require_available(self.supervisor.limits)
+        if not after_stop:
+            self.check_selection(doc)
         self.desired(doc, "running")
+        if after_stop:
+            # The target had control while acknowledging both desired-state
+            # writes. Only the manager can confirm it is still safe to start.
+            self.supervisor.require_disabled(self.supervisor.inspect())
         self.commands.progress(f"Starting {doc['id']} and checking readiness…")
-        if trial:
-            if self.supervisor.inspect()["ActiveState"] == "failed":
-                self.supervisor.control("reset-failed")
-            self.supervisor.control("start")
-        else:
-            self.supervisor.start()
+        launched = self.supervisor.start(trial=trial)
         deadline = time.monotonic() + 10
         while True:
             state = self.supervisor.inspect()
             if (state["ActiveState"] == "active" and int(state["MainPID"]) > 1
                     and state["UnitFileState"] == ("disabled" if trial else "enabled")):
-                return self.view(doc, state) if report else None
+                try:
+                    verified = resource_limits.require_active(self.supervisor, state)
+                except resource_limits.Unverified as error:
+                    if not launched:
+                        raise
+                    raise self.stop_for_limits(doc, error) from None
+                return self.view(doc, state, verified_limits=verified) if report else None
             if state["Type"] == "notify" and state["ActiveState"] == "failed":
                 report = self.startup(state)
                 stage = report["failure_stage"]
@@ -487,13 +579,97 @@ class Lifecycle:
             raise Error(stage, f"{STARTUP_ACTIONS[stage]} Systemd is retrying within its startup limit. Run buzz-server status {doc['id']} for the latest stage or buzz-server stop {doc['id']} to cancel.")
         raise Error("start_unverified", f"Startup was not observed within ten seconds. Run buzz-server status {doc['id']} to check systemd or buzz-server stop {doc['id']} to cancel.")
 
-    def stop(self, doc):
+    def stop_for_limits(self, doc, error):
+        """Contain a new launch even if operator storage or the target fails."""
+        ident = doc["id"]
+        try:
+            # Recheck the binding and the root unit before every action.
+            # Neither a PID nor an observed cgroup authorizes a stop.
+            self.supervisor.stop(failed_limits=True)
+            try:
+                self.desired(doc, "stopped")
+                recorded = True
+            except (Error, KeyboardInterrupt, OSError):
+                recorded = False
+            # The target had control during the write. Only a fresh
+            # observation of the same unit can confirm it is still off.
+            self.supervisor.require_disabled(self.supervisor.inspect())
+        except (Error, KeyboardInterrupt, OSError):
+            outcome = ("I couldn't verify a complete stop. The worker may still run or restart.\n"
+                       f"{self.service_observation()}\nCheck the service with the host administrator "
+                       f"and retry the stop\n  buzz-server stop {ident}")
+        else:
+            outcome = "Systemd confirmed the stop. Automatic starts are off."
+            if not recorded:
+                outcome += (f" I couldn't confirm the saved stopped state. Retry the stop\n"
+                            f"  buzz-server stop {ident}")
+        return Error(error.code, f"{error.reason}\n{outcome}\nCheck the limits before starting again\n"
+                     f"  buzz-server limits show {ident}")
+
+    def service_observation(self):
+        try:
+            state = self.supervisor.inspect()
+            return (f"Systemd reports {state['ActiveState']}. Automatic starts are "
+                    + ("on." if state["UnitFileState"] == "enabled" else "off."))
+        except (Error, OSError):
+            return "I couldn't verify the service or automatic starts."
+
+    def stop_service(self, doc):
         doc["desired"] = "stopped"
         self.save(doc)
         # Trusted system proof comes first. An agent can neither prevent nor
         # authorize the stop by forging or withholding its target-side report.
         self.supervisor.stop()
+
+    def acknowledge_stop(self, doc):
         self.target("desired", {"identity": doc["identity"], "desired": "stopped"})
+
+    def stop(self, doc):
+        self.stop_service(doc)
+        self.acknowledge_stop(doc)
+
+    def restart(self, doc):
+        """Stop once, then start the same verified selection under the state lock."""
+        ident = doc["id"]
+        self.require_senders(doc)
+        self.supervisor.inspect()
+        self.deployment.validate(self.supervisor)
+        resource_limits.require_available(self.supervisor.limits)
+        self.commands.authenticate()
+        self.check_selection(doc)
+        self.commands.progress(f"Stopping {ident} and checking that its processes have exited.")
+        step = "I couldn't confirm the stop. No start was requested."
+        try:
+            self.stop_service(doc)
+            step = ("Systemd confirmed the stop. The dedicated account didn't confirm the stopped state. "
+                    "No start was requested.")
+            self.acknowledge_stop(doc)
+            step = "Systemd confirmed the stop, but I couldn't verify it again. No start was requested."
+            self.supervisor.require_disabled(self.supervisor.inspect())
+            step = "Stop confirmed. I couldn't confirm the new worker."
+            result = self.start(doc, after_stop=True)
+            # No new reply can have been recorded while we held the lock.
+            # Never attribute an old check to a reused invocation ID.
+            reply = result["diagnostics"]["reply"]
+            if reply["observed_at"] and not reply["stale"]:
+                raise Error("start_unverified", "The manager still reports an earlier worker's invocation.")
+            note_setup(self.bindings.store, doc, "done")
+            return result
+        except (Error, KeyboardInterrupt, OSError) as error:
+            if isinstance(error, Error) and error.code == "limits_unverified":
+                raise Error(error.code, f"{ident} restart incomplete. {error}\n"
+                            f"Check the service before retrying\n  buzz-server status {ident}") from None
+            # A lost acknowledgement can be on either side of a systemd
+            # effect. Observe once without sudo and never repeat the effect.
+            observed = self.service_observation()
+            code = (error.code if isinstance(error, Error) else
+                    "interrupted" if isinstance(error, KeyboardInterrupt) else "local_failure")
+            reason = (str(error) if isinstance(error, Error) and code not in STARTUP_ACTIONS
+                      else STARTUP_ACTIONS.get(code, ""))
+            detail = f"\n{reason}" if reason else ""
+            raise Error(code, f"{ident} restart incomplete. {step}\n{observed}{detail}\n"
+                        f"Check before retrying\n  buzz-server status {ident}\n"
+                        f"To stop any retries and turn off automatic starts\n  buzz-server stop {ident}") from None
 
     def profile(self, args, doc):
         pending = doc.get("profile_change_pending")
@@ -536,7 +712,15 @@ class Lifecycle:
             doc.pop("hold")
         if op == "stop" and "iron_pending" in doc:
             return iron.stop_pending(doc, self)
+        if op == "stop" and "limits_pending" in doc:
+            return limits.stop_pending(self, doc)
         iron.guard(args, doc)
+        if op == "limits":
+            self.deployment.guard(None)
+            if args.limits_operation == "set":
+                guard_edits(doc, op)
+            return limits.manage(self, doc, args)
+        limits.guard(doc)
         if op in {"hold", "release"}:
             self.deployment.guard(None)
             return hold.system_change(self, doc, op)
@@ -563,6 +747,8 @@ class Lifecycle:
             doc["reply_observation"] = {"observed_at": int(time.time()), "invocation": token, "revision": doc["revision"]}
             self.save(doc)
             return self.view(doc, state)
+        if op == "restart":
+            return self.restart(doc)
         if op == "start":
             self.commands.authenticate()
             result = self.start(doc)
@@ -579,17 +765,23 @@ class Lifecycle:
                 raise Error("owner_enrolled", "Stop the agent and clear the existing grant before changing its principal.")
             if config.BRIDGE_DEFAULTS.keys() & candidate.keys() and not self.deployment.supports_bridge_options(doc):
                 raise Error("worker_upgrade_required", f"Run buzz-server worker upgrade {doc['id']} before changing sessions or memory.")
-            if "sender_policy" in candidate and not self.deployment.supports_sender_policy(doc):
-                raise Error("worker_upgrade_required", f"Run buzz-server worker upgrade {doc['id']} before selecting a custom sender policy.")
+            self.require_senders(doc, policy=config.sender_policy(candidate))
             self.commands.authenticate()
+            self.check_selection(doc, candidate)
             running = doc["desired"] == "running"
             self.stop(doc)
             doc["revision"] += 1
-            # A complete replacement explicitly supersedes the profile edit.
-            # If apply fails, require a full retry but allow grant repair.
-            if (doc.pop("profile_change_pending", None) or config.sender_policy(candidate) != config.sender_policy(doc)
+            # Selected starts check the target revision even when only the
+            # prompt changed. Require a retry until the target confirms it.
+            selected = config.sender_policy(candidate)["mode"] == "selected"
+            if (doc.pop("profile_change_pending", None) or selected or not config.matches_senders(doc, candidate)
                     or config.bridge_options(candidate) != config.bridge_options(doc)):
                 doc["sender_policy_pending"] = True
+                # An old client can retry a lost acknowledgement without the
+                # optional policy field. Preserve the requested restriction,
+                # while showing no effective policy until apply succeeds.
+                if selected:
+                    doc.update(sender_policy=candidate["sender_policy"], selected_owner=candidate["owner"])
             self.save(doc)
             self.apply(doc, candidate, prompt)
             return self.start(doc) if running else self.view(doc)

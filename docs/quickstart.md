@@ -78,8 +78,9 @@ buzz-server create assistant --account buzz-assistant --harness goose
 ```
 
 **What to expect.** The guided prompts ask for the name, optional profile
-details, operator public key, relay and private instructions. Type a line at the
-hidden prompt or press Enter to choose a private file.
+details, your public Buzz key, relay and private instructions. Input stays
+hidden for the key, instructions and private file path. At the instructions
+prompt, type one line or press Enter to choose a private file.
 Guided creation selects tool and state paths for the chosen route.
 Empty optional answers use the shown defaults.
 Ctrl+C, Ctrl+D or declining confirmation discards the choices.
@@ -161,8 +162,19 @@ your model and finish the wizard.
 
 ## Admit the key and start
 
-**Guided setup:** Copy the **agent's public key** printed just before
-the start question. You don't need to run `show`.
+**Guided setup.** If your community is open, go straight to the start decision.
+If membership needs approval or you're unsure, ask the community
+administrator. Copy the request printed before the start question and
+replace the community name. For example, with a public name of Scout,
+the request could read
+
+> Please add Scout to [community name] as a regular member.
+> Scout's public key is [agent's 64-character public key].
+
+Share only those public details. Find the key again under **Buzz identity**
+with `buzz-server show scout`. Press Enter at the start question to exit
+with Scout stopped, then resume with `buzz-server setup scout` once the
+administrator confirms membership.
 
 **Manual setup:** On the Linux host, find the agent's public key in `data.identity`.
 
@@ -249,15 +261,18 @@ CHANNEL_ID='paste-the-test-channel-uuid-here'
 
 ### Add the agent once
 
-In Buzz Desktop 0.5.30, open the community and test channel. Go to
-**Channel members → Add people and agents** and search for the verified
-display name. The agent can appear as a regular member. Choose **Add**
-only when you can identify the right agent.
+Community approval and channel access are separate. In Buzz Desktop
+0.5.30, open the community and test channel. If the agent's key is already
+in **Channel members**, skip this step. Otherwise go to **Channel members
+→ Add people and agents** and search for the verified display name. The
+agent can appear as a regular member. Match the public key from your
+terminal before choosing **Add**.
 
 If the agent is missing, check the community, your permission to add
 members, relay admission and startup status. Repeat the profile lookup.
-If several names match or Desktop cannot find the verified profile, the
-channel owner or administrator can **instead** add the exact public key.
+If several names match, you lack permission or Desktop cannot find the
+verified profile, ask a channel owner or administrator to add the exact
+public key. They can use the following command.
 
 ```sh
 buzz channels add-member --channel "$CHANNEL_ID" --pubkey "$AGENT_PUBKEY" --role bot
@@ -320,6 +335,11 @@ mention.
 ## Alternatives
 
 ### Configuration-file method
+
+For dedicated Pi, [prepare the approved inputs](inputs.md) with
+`buzz-server inputs prepare assistant`. It creates the files and checks
+their contents before an account is bound. Use the manual steps below
+for Goose or an existing configuration.
 
 1. Run `install -d -m 700 "$HOME/.config/buzz-server"`. Set `umask 077`, then
    create `agent.json` and `prompt.txt` there with mode `0600`. Put the system
@@ -397,37 +417,82 @@ unwanted context, keep the agent stopped.
 
 ### Sender policy
 
-Guided creation uses and displays `owner-only`. Scripted creation can add this
-optional object to the [configuration JSON](#configuration-file-method).
+Guided creation uses `owner-only`. **That includes verified agents you own.**
+The configured owner is the Buzz account identified by the public key in
+`owner`. This can be someone other than the Linux operator. An optional
+[public ownership grant](enrollment.md) is a separate step.
+To limit a coordinator to your own requests, add this field to its
+[configuration JSON](#configuration-file-method) before the first start.
 
 ```json
-{"sender_policy": {"mode": "owner-only", "allowlist": []}}
+{"sender_policy": {"mode": "selected", "allowlist": []}}
 ```
+
+For new Pi agents, [prepare private inputs](inputs.md) with
+`--senders selected`. Add `--allowlist FILE` to include specific peers.
 
 | Mode | Eligible senders in joined channels |
 | --- | --- |
-| `owner-only` | The configured operator and agents with a verified attestation to that same owner. |
-| `allowlist` | The operator, verified same-owner agents and specifically listed human or agent keys. Include 1–128 distinct public keys as 64 lowercase hexadecimal characters. |
+| `owner-only` | The configured owner and agents with a verified attestation to that same owner. |
+| `selected` | The configured owner and only the listed keys. Use 0–128 distinct public keys as 64 lowercase hexadecimal characters. Leave out the owner's key. |
+| `allowlist` | The configured owner, their verified agents and specifically listed human or agent keys. Include 1–128 distinct public keys as 64 lowercase hexadecimal characters. |
 | `anyone` | Any eligible sender. Select this explicitly with an empty `allowlist`. |
 
-Relay admission, channel membership and mention routing still apply. Buzz ACP
-admits only the operator and verified same-owner agents in DMs, including in
-`allowlist` and `anyone` mode. This setting never issues or changes an owner
-attestation. See the [pinned Buzz ACP sender gate](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-acp/src/lib.rs#L569-L590).
+**Let one coordinator wake a worker.** Check the coordinator's public Buzz
+key with `buzz-server show coordinator`. In the **worker's** full configuration,
+use `selected` and replace the placeholder below with that key.
 
-For example, create a coordinator and a worker with their own identities. In
-the worker's configuration, select `allowlist` and put the coordinator's public
-hex key in the `allowlist` array. Add both agents to a shared channel and have
-the coordinator mention the worker there. The worker still rejects other
-unlisted senders outside the implicit operator and same-owner access.
+```json
+{"sender_policy": {"mode": "selected", "allowlist": ["COORDINATOR_PUBLIC_HEX"]}}
+```
 
-Run `buzz-server configure worker --config "$config"` with the full definition
-to change the policy in place. Omission keeps the previous selection when
-reconfiguring and defaults to `owner-only` for new agents. Status reports the
-selected mode and the size of the allowlist. Dedicated agents with an older
-worker need `buzz-server worker upgrade worker` before selecting a custom
-policy. Select `owner-only` before rolling back to a worker that predates this
-setting.
+Wait for active work to finish, then apply the file and check access.
+
+```sh
+buzz-server configure worker --config "$config"
+buzz-server status worker
+```
+
+The agent keeps its identity. Omitting the field keeps the previous policy
+on reconfiguration. Status shows the mode and selected key count, including
+zero. For automation, see `data.configuration.sender_policy.mode` and
+`data.configuration.sender_policy.allowlist_count` in `buzz-server --json status worker`.
+If an interrupted dedicated edit leaves access unconfirmed, keep the worker
+stopped. Retry the same `configure` command with the original file, even if
+you only changed the instructions. Check status again before starting.
+
+Add both agents to a shared channel and have the coordinator mention the worker.
+Buzz ACP checks the signed event's author before queueing a turn, including for
+thread replies and DMs. Names and shared ownership alone cannot pass `selected`.
+Relay admission, membership and mention requirements still apply. The
+[DM rule](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-acp/src/lib.rs#L569-L590)
+also requires the configured owner or a verified same-owner agent. A listed external
+key can therefore direct the worker in a joined channel but cannot do so
+by DM. No sender policy changes [ownership grants](enrollment.md), hides
+channel history or limits tools the harness can use. Protect the service
+account and its private files. Anyone controlling the signing key can use
+another client.
+
+**Workflows.** Buzz ACP checks delegated workflow authority separately.
+`selected` also requires the event's actual signing key. A relay-signed
+workflow normally cannot wake this worker, even if you own the workflow.
+Keep relay signing keys out of the list. Listing one would also authorize
+eligible direct requests signed by that relay. Running a workflow never adds
+its caller to the worker's list.
+
+**Compatibility.** This mode requires the pinned Buzz Desktop v0.5.30
+`buzz-acp` binary, sealed Linux memory files and access to the worker's
+open files through `/proc` from a process running as the same user.
+Each launch verifies the binary and binds the exact author filters to its
+[subscription rules](https://github.com/block/buzz/blob/desktop-v0.5.30/crates/buzz-acp/src/filter.rs#L343-L450).
+The worker holds the files open. The bridge, harness and tools do not
+inherit those file descriptors. An incompatible bridge or denied access
+blocks activation. Keep host access controls in place and check the
+installation with the host administrator. Check a same-account install with
+`buzz-server doctor --config "$config"`. For an older dedicated worker,
+run `buzz-server worker upgrade worker` before configuring this mode.
+See [worker upgrades and rollback](service-accounts.md#upgrade-one-worker) for checks that
+keep the policy in force across a switch.
 
 ## Operate and recover
 
@@ -451,6 +516,11 @@ setting.
   `buzz-server status assistant` to see the latest stage,
   `buzz-server stop assistant` to cancel, or `buzz-server start assistant`
   after correcting a failure.
+- Wait for active work to finish before using `buzz-server restart assistant`.
+  This interrupts work in progress. It checks the stop before starting
+  and enables automatic starts, even for a previously stopped agent.
+  Use `buzz-server stop assistant` to leave automatic starts off. If a
+  restart is interrupted, inspect `buzz-server status assistant` first.
 - `buzz-server delete assistant` verifies stop and removes the managed unit and
   agent definition. For a same-account agent, it retains the key, prompt,
   Goose credentials and work in the operator's agent state directory (by
@@ -459,6 +529,10 @@ setting.
   under the bound account's home, plus the operator binding and removal proof.
   The retained data reserves the ID on both routes. Linux accounts and past
   Buzz messages are retained.
+- To [remove a retired signing key from this host](purge.md), start with
+  `buzz-server purge preview assistant`. Verify the complete public key,
+  especially if a replacement has the same display name. Removal is
+  irreversible and requires a separate confirmation.
 - Updating or reinstalling the operator CLI leaves staged dedicated workers
   and tools in place. Use `buzz-server maintain preview` to check eligibility
   for a [pilot-first worker upgrade](maintenance.md) without changing services.

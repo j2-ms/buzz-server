@@ -1,6 +1,5 @@
 """Preview, send and schedule a private outbound monitor."""
 from contextlib import nullcontext
-import os
 import shutil
 import sys
 import textwrap
@@ -159,12 +158,9 @@ def stamp(value):
 
 
 def render(data):
+    from .terminal import paint
     terminal = sys.stdout.isatty()
     width = min(92, max(36, shutil.get_terminal_size().columns)) if terminal else 80
-    color = terminal and "NO_COLOR" not in os.environ and os.environ.get("TERM", "dumb") != "dumb"
-
-    def paint(value, tone="1"):
-        return f"\033[{tone}m{value}\033[0m" if color else value
 
     action = data["action"]
     if action == "login":

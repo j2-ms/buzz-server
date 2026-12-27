@@ -200,6 +200,17 @@ class RecoveryFlowTests(unittest.TestCase):
         self.call("preview", *self.config, success=False)
         self.assertTrue(self.host.model.active)
 
+    def test_setup_stage_after_rehearsal_prevents_a_competing_restore_receipt(self):
+        self.rehearse()
+        stage = self.host.bindings.root / (self.name + ".setup-stage")
+        write_json(stage, {"fixture": True})
+        self.vacant.reset_mock()
+        self.assertEqual(self.call("restore", *self.restore_args, success=False)["code"], "already_exists")
+        self.vacant.assert_not_called()
+        self.assertFalse(recovery_record.current_path(self.host.store, self.name).parent.exists())
+        self.assertFalse(self.host.bindings.path(self.name).exists())
+        self.assertEqual(read_json(stage), {"fixture": True})
+
     def test_modified_operator_config_or_destination_is_refused_before_mutation(self):
         saved = self.backup()
         check = ("--check", saved["check"])
@@ -331,6 +342,21 @@ class RecoveryFlowTests(unittest.TestCase):
         self.assertFalse(result["reserved"] or self.host.bindings.path(self.name).exists())
         write_json(self.host.config, {**self.pi, "sender_policy": {"mode": "owner-only", "allowlist": []}})
         self.source()
+
+    def test_selected_senders_are_unchanged_during_recovery_trial(self):
+        policy = {"mode": "selected", "allowlist": ["ef" * 32]}
+        self.pi["sender_policy"] = policy
+        write_json(self.host.config, self.pi)
+        self.restored()
+        trial = self.begin()
+        expected = {"identity": self.agent[1], "owner": self.owner[1], "sender_policy": policy, "revision": 1}
+        self.assertIn(("selection-check", expected), self.host.requests)
+        self.assertIn(("desired", {**expected, "desired": "running"}), self.host.requests)
+        self.assertNotIn(policy["allowlist"][0], str(trial))
+        self.signed(trial)
+        self.finish()
+        summary = self.cmd("status", self.name)["configuration"]["sender_policy"]
+        self.assertEqual(summary, {"mode": "selected", "allowlist_count": 1})
 
     def test_missing_status_keeps_state_absent_and_gives_first_step(self):
         self.host.store.root = self.host.store.root / "absent"

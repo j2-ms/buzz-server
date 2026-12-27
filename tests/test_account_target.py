@@ -79,6 +79,26 @@ class TargetFileTests(unittest.TestCase):
         self.invoke("enroll", {**request, "revision": 4})
         self.assertNotIn("owner_auth", json.loads((agent / "definition.json").read_text()))
 
+    def test_selected_senders_refuse_an_unreviewed_bridge_and_drift(self):
+        self.invoke("install", raw=self.bundle)
+        identity = self.apply()["identity"]
+        store = Store(self.data / "state")
+        original = store.load("assistant")
+        selected = {"mode": "selected", "allowlist": ["ef" * 32]}
+        request = {"identity": identity, "revision": 2, "prompt": "Synthetic private prompt",
+                   "config": {**original["config"], "sender_policy": selected}}
+        self.assertEqual(self.invoke("apply", request), {"unsupported_selection": True})
+        self.assertEqual(store.load("assistant"), original)
+        start = {"identity": identity, "revision": 1, "desired": "running", "owner": original["config"]["owner"],
+                 "sender_policy": selected}
+        self.invoke("desired", start, success=False)
+        store.save({**original, "config": request["config"]})
+        self.invoke("desired", {**start, "owner": "cc" * 32}, success=False)
+        self.invoke("desired", {**start, "revision": 2}, success=False)
+        self.invoke("desired", {"identity": identity, "desired": "running"}, success=False)
+        self.assertEqual(self.invoke("selection-check", start), {"unsupported_selection": True})
+        self.assertEqual(store.load("assistant")["desired"], "stopped")
+
     def test_ordinary_create_cannot_adopt_staged_move_identity(self):
         self.invoke("install", raw=self.bundle)
         agent = Store(self.data / "state").directory("assistant")

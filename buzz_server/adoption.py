@@ -5,10 +5,14 @@ import secrets
 import time
 
 from . import account_lifecycle as lifecycle
+from . import limits, resource_limits
 from . import adoption_reply, config, hold, move, pi, recovery, recovery_data, recovery_deployment
 from .account_commands import Commands
-from .accounts import Bindings, account, binding_for
-from .adoption_record import CHANGED, FINAL, Receipt, busy, path, pending, prompt, require, require_available, selected
+from .account_deployment import valid_worker
+from .account_supervisor import AccountSystemd
+from .accounts import Bindings, account, binding_for, guard_creation
+from .adoption_record import (CHANGED, FINAL, PRE_TRIAL, Receipt, busy, pending, prompt, released,
+                              require, require_available, selected)
 from .errors import Error
 from .recovery_record import code
 from .storage import Store, read_json, write_json
@@ -18,12 +22,25 @@ def guard(store, args):
     """Check both sides of a possibly interrupted reservation or unlock under the store lock."""
     bindings = Bindings(store)
     manifest = os.path.lexists(lifecycle.manifest_path(bindings, args.id))
-    if args.operation in {"status", "show", "stop"}:
+    if args.operation in {"status", "show", "stop"} or args.operation == "limits" and args.limits_operation == "show":
         if not manifest and pending(store, args.id):
             raise Error("adoption_active", busy(args.id))
         return
-    token = lifecycle.load(bindings, args.id).get("adoption_pending") if manifest else None
+    doc = lifecycle.load(bindings, args.id) if manifest else {}
+    token = doc.get("adoption_pending")
     if token or pending(store, args.id):
+        if not token and Receipt.load(store, args.id).step == "abandoned":
+            raise Error("adoption_retained", f"This ID and identity remain reserved after abandonment. "
+                        f"Check the retained copies with\n  buzz-server adopt status {args.id}")
+        if token and args.operation == "limits" and args.limits_operation == "set":
+            receipt = Receipt.load(store, args.id)
+            binding = bindings.load(args.id)
+            plan = receipt.plan
+            if (token == receipt.attempt and receipt.step == "staged" and doc["phase"] == "ready"
+                    and doc["desired"] == "stopped" and doc["identity"] == plan["identity"]
+                    and binding.account == plan["account"] and binding.uid == plan["uid"]
+                    and binding.home == plan["home"] and move.destination_id(binding) == plan["host"]):
+                return  # The unit must independently be disabled, stopped and empty.
         if token and args.operation == "inference":
             receipt = Receipt.load(store, args.id)
             if token == receipt.attempt and receipt.step in {"staged", "starting", "trial", "enabling"}:
@@ -60,7 +77,7 @@ def check_autostart(commands):
 
 def preview(args, store, bindings):
     from .adoption_cli import report
-    require(move.absent(path(store, args.id)), f"This ID has an adoption record. Check buzz-server adopt status {args.id}.")
+    require(released(store, args.id), f"This ID has an adoption record. Check buzz-server adopt status {args.id}.")
     recovery.ensure_free(store, args.id)
     binding = binding_for(store.root, args.id, account(args.account, diagnose=True))
     commands = Commands(move.Vacancy(store.root), binding, interactive=not args.json)
@@ -94,10 +111,15 @@ def proof(plan):
     return {"grant_sha256": plan["grant_sha256"]} if "grant_sha256" in plan else {}
 
 
-def reserve(bindings, binding, receipt):
+def reservation(receipt):
     plan = receipt.plan
-    doc = {"version": 1, "id": binding.id, "identity": plan["identity"], "revision": 1,
-           "phase": "creating", "harness": "pi", "desired": "stopped", "adoption_pending": receipt.attempt, **enrollment(plan)}
+    return {"version": 1, "id": plan["id"], "identity": plan["identity"], "revision": 1,
+            "phase": "creating", "harness": "pi", "desired": "stopped", "adoption_pending": receipt.attempt,
+            **enrollment(plan)}
+
+
+def reserve(bindings, binding, receipt):
+    plan, doc = receipt.plan, reservation(receipt)
     unshared(bindings, binding, plan["identity"])
     if move.absent(bindings.path(binding.id)):
         recovery.empty_destination(bindings, binding, Commands(move.Vacancy(bindings.store.root), binding))
@@ -167,6 +189,7 @@ def live(manager, doc, receipt):
             and (receipt.step == "starting" or receipt.record["trial"]["invocation"] == token),
             f"Cannot verify the same ready Pi trial. Keep the original worker offline. Check buzz-server status {doc['id']} "
             "and stop Pi explicitly before retrying.")
+    resource_limits.require_active(manager.supervisor, state)
     return state
 
 
@@ -197,6 +220,7 @@ def start(args, manager, doc, receipt):
     pi.preflight()
     stopped(manager, doc)
     unshared(manager.bindings, manager.binding, doc["identity"])
+    resource_limits.require_available(manager.supervisor.limits)
     manager.commands.authenticate()
     check_pi(manager, doc, receipt)
     # The worker publishes kind 0 during startup. Check before it can overwrite anything.
@@ -208,6 +232,9 @@ def start(args, manager, doc, receipt):
     try:
         manager.start(doc, trial=True, report=False)
     except Error as error:
+        if error.code == "limits_unverified":
+            raise Error(error.code, f"{error}\nKeep the source offline. Before a new trial, check\n"
+                        f"  buzz-server adopt status {doc['id']}") from None
         raise Error(error.code, f"Startup unconfirmed. Keep the source offline. Check buzz-server status {doc['id']} "
                     f"and run buzz-server adopt resume {doc['id']} to observe without starting again.") from None
     observe(manager, doc, receipt)
@@ -300,13 +327,190 @@ def verify_return(manager, doc, receipt):
     receipt.mark("returned")
 
 
+def retired_reservation(receipt):
+    doc = reservation(receipt)
+    doc["adoption_abandoned"] = doc.pop("adoption_pending")
+    doc["phase"] = "deleted"
+    return doc
+
+
+def check_installation(manager, doc, receipt, origin, retired):
+    """Match a partial deployment to this exact attempt without opening a private key or prompt."""
+    selected = manager.deployment.record
+    marker = manager.bindings.root / (manager.binding.id + ".recovery-stage")
+    initial = reservation(receipt)
+    if move.absent(marker):
+        require(selected is None and move.absent(manager.commands.deployment_root))
+        require(retired or doc == initial or doc is None and origin == "reserving")
+        return False
+    intent = read_json(marker)
+    require(origin == "installing" and isinstance(intent, dict)
+            and set(intent) - {"step"} == {"attempt", "worker", "approved", "iron"}
+            and intent["attempt"] == receipt.attempt and intent["approved"] is False and intent["iron"] is None
+            and isinstance(intent["worker"], dict) and not {"legacy", "slot", "maintenance"} & intent["worker"].keys())
+    worker = {"slot": 0, **intent["worker"]}
+    require(valid_worker(worker))
+    if selected is not None:
+        require(selected == {"version": 1, "active": {"worker": worker, "prompt": None},
+                             "previous": {"worker": None, "prompt": None}, "pending": None})
+        manager.deployment.validate(manager.supervisor)
+    if "step" not in intent:
+        require(retired or doc == initial)
+        return False
+    require(selected is not None and intent["step"] in {"applying", "configured"})
+    configured = initial.copy()
+    config.record_options(configured, config.preserve_options(receipt.plan["config"].copy(), {}))
+    require(retired or doc == configured or intent["step"] == "applying" and doc == initial)
+    return intent["step"] == "configured"
+
+
+def unused_service(unit, *, removing=False):
+    """Even a stopped unit with evidence of a previous start needs the return procedure."""
+    check_autostart(unit.commands)
+    state = unit.inspect(missing=True, removing=removing)
+    require(state.get("Id") == unit.binding.service and state.get("LoadState") in {"loaded", "not-found"}
+            and state.get("ActiveState") == "inactive" and state.get("MainPID") == "0"
+            and state.get("SubState") == "dead" and state.get("Result") == "success"
+            and state.get("UnitFileState") in ({"", "not-found"} if state["LoadState"] == "not-found"
+                                                else {"disabled", "", "not-found"} if removing else {"disabled"})
+            and state.get("InvocationID") in {"", "0" * 32} and state.get("Job") in {"", "0"}
+            and all(state.get(k) == "0" for k in
+                    ("NRestarts", "ExecMainPID", "ExecMainStartTimestampMonotonic", "ExecMainCode", "ExecMainStatus")))
+    if state["LoadState"] == "loaded":
+        if not removing:
+            unit.require_disabled(state)
+        require(state["Type"] == "notify" and "start_time=[n/a] ; stop_time=[n/a] ; pid=0 ;" in state["ExecStart"])
+    return state["LoadState"] == "loaded"
+
+
+def abandon_check(args, bindings, binding, receipt):
+    """Return only independently verified root paths owned by an unfinished install."""
+    plan = receipt.plan
+    note = receipt.record.get("abandonment")
+    origin = note["origin"] if note else receipt.step
+    ident = binding.id
+    require(move.destination_id(binding) == plan["host"] and binding.uid == plan["uid"] and binding.home == plan["home"]
+            and Receipt.load(bindings.store, ident).record == receipt.record)
+    bindings.trusted_layout()
+    guard_creation(bindings.store, ident)
+    require(move.absent(bindings.store.directory(ident)))
+    unshared(bindings, binding, plan["identity"])
+    bound = not move.absent(bindings.path(ident))
+    if bound:
+        bindings.revalidate(binding)
+        path = lifecycle.manifest_path(bindings, ident)
+        doc = None if move.absent(path) else lifecycle.load(bindings, ident)
+        if doc and doc["phase"] == "ready":
+            raise Error("adoption_ready", f"The installation is already recorded as ready. Keep the original offline. "
+                        f"To return to it, follow docs/adopt.md#return-to-the-original and run\n  buzz-server adopt exclude {ident}")
+        retired = doc == retired_reservation(receipt)
+        require(not retired or note and note["reserved"])
+        manager = lifecycle.Lifecycle(bindings.store, binding, interactive=not args.json, doc=doc)
+        configured = check_installation(manager, doc, receipt, origin, retired)
+        unit = manager.supervisor
+    else:
+        require(origin == "reserving")
+        commands = Commands(move.Vacancy(bindings.store.root), binding, interactive=not args.json)
+        recovery.empty_destination(bindings, binding, commands)
+        unit, configured, retired = AccountSystemd(commands), False, False
+
+    unit.PROPERTIES = (*unit.PROPERTIES, "Job", "NRestarts", "ExecMainPID", "ExecMainStartTimestampMonotonic")
+    journal = None if move.absent(unit.journal) else unit.journal_operation()
+    published = bool(unit.root_file(unit.commands.unit_path, missing=True))
+    staged = bool(unit.root_file(unit.commands.stage_path, missing=True))
+    if not move.absent(unit.source):
+        require(configured and (published or journal) and move.private(unit.source) == unit.content())
+    if published or staged:
+        require(configured and not move.absent(unit.source))
+    require(not staged or journal == "install")
+    require(journal != "install" or configured)
+    require(journal != "remove" or note and note["reserved"])
+    if note:
+        require(bound == note["bound"] or not bound and not note["reserved"])
+        require((not staged or note["staged"]) and
+                (published == note["published"] or not published and journal == "remove"))
+    loaded = unused_service(unit, removing=journal == "remove" and not published)
+    require(not loaded or published or journal == "remove" and note["published"])
+    require(not published or loaded or journal in {"install", "remove"})
+    if retired or receipt.step == "abandoned":
+        require(not (loaded or published or staged) and (not bound or retired and journal == "remove"))
+    return unit, {"origin": origin, "bound": bound, "published": published, "staged": staged}
+
+
+def abandon(args, bindings, binding, receipt):
+    """A one-way journal. No start, enable, configuration, data deletion or blind stop."""
+    ident = binding.id
+    require(receipt.step in PRE_TRIAL | {"abandoning", "abandoned"},
+            f"Staging has already ended. Keep the original offline. Check the return procedure with\n"
+            f"  buzz-server adopt status {ident}\nFor a ready service begin with\n  buzz-server adopt exclude {ident}")
+    require(getattr(args, "attempt", None) in (None, receipt.attempt),
+            f"The adoption attempt changed. Keep both offline and check\n  buzz-server adopt status {ident}")
+    release = getattr(args, "transfer_retired", False)
+    unit, current = abandon_check(args, bindings, binding, receipt)
+    note = receipt.record.get("abandonment")
+    require(not release or current["origin"] == "reserving" and (not note or not note["reserved"]),
+            "The transfer may already have been imported. Keep the reservations and retry without --transfer-retired.")
+    if receipt.step == "abandoned":
+        return
+    if not note:
+        note = {**current, "reserved": not release}
+    if not note["reserved"] or note["published"] or note["staged"]:
+        unit.commands.authenticate()
+        if not note["reserved"]:
+            recovery_data.adoption(unit.commands, "vacant", receipt.plan)
+        require(abandon_check(args, bindings, binding, receipt)[1] == current)
+    if receipt.step != "abandoning":
+        receipt.mark("abandoning", abandonment=note)
+    unit, current = abandon_check(args, bindings, binding, receipt)
+    if not note["reserved"]:
+        # The durable receipt continues to block reuse until both optional
+        # reservation files are gone and the destination is checked again.
+        if current["bound"]:
+            lifecycle.manifest_path(bindings, ident).unlink(missing_ok=True)
+            bindings.path(ident).unlink()
+            move.sync(bindings.root)
+    elif current["bound"]:
+        if current["staged"]:
+            unit.commands.unlink_unit(stage=True)
+            unit, current = abandon_check(args, bindings, binding, receipt)
+            require(not current["staged"])
+        write_json(unit.journal, {"version": 1, "operation": "remove"})
+        if current["published"]:
+            unit, current = abandon_check(args, bindings, binding, receipt)
+            require(current["published"])
+            unit.commands.unlink_unit()
+        if note["published"] or note["staged"]:
+            unit.commands.sync(unit.commands.unit_path.parent)
+            unit.commands.reload()
+        require(unit.detached() and not unused_service(unit))
+        write_json(lifecycle.manifest_path(bindings, ident), retired_reservation(receipt))
+    unit, current = abandon_check(args, bindings, binding, receipt)
+    require(not current["published"] and not current["staged"] and (note["reserved"] or not current["bound"]))
+    if not note["reserved"]:
+        recovery_data.adoption(unit.commands, "vacant", receipt.plan)
+        abandon_check(args, bindings, binding, receipt)
+    receipt.mark("abandoned")
+
+
 def proceed(args, bindings, receipt):
     from .adoption_cli import report
     plan, action = receipt.plan, args.action
-    if action == "resume" and receipt.step in FINAL:
+    if action == "resume" and receipt.step in FINAL - {"abandoned"}:
         return report(plan, receipt=receipt)
     recovery.ensure_free(bindings.store, args.id)
     binding = bindings.expected(args.id, account(plan["account"]))
+    if action == "abandon" or action == "resume" and receipt.step in {"abandoning", "abandoned"}:
+        try:
+            abandon(args, bindings, binding, receipt)
+        except (Error, OSError, KeyboardInterrupt) as error:
+            if isinstance(error, Error) and error.code == "adoption_ready":
+                raise
+            reason = str(error) if isinstance(error, Error) else "The operation was interrupted."
+            raise Error("adoption_refused", f"{reason}\nAbandonment unconfirmed. Keep both workers offline. "
+                        f"Inspect the reservation, service and any remaining processes. Check\n"
+                        f"  buzz-server adopt status {args.id}") from None
+        return report(plan, receipt=receipt, args=args)
+    require(receipt.step not in {"abandoning", "abandoned"}, busy(args.id))
     require(move.destination_id(binding) == plan["host"] and binding.uid == plan["uid"] and binding.home == plan["home"],
             "The destination host or binding changed. Keep both offline.")
     if receipt.step == "reserving":
@@ -325,6 +529,7 @@ def proceed(args, bindings, receipt):
         require(receipt.step in {"complete", "enabling", "excluding"})
     manager = lifecycle.Lifecycle(bindings.store, binding, interactive=not args.json, doc=doc)
     manager.deployment.guard(None)
+    limits.guard(doc)
     if action == "exclude" or action == "resume" and receipt.step in {"excluding", "excluded"}:
         exclude(manager, doc, receipt)
     elif action == "rollback":
@@ -359,6 +564,9 @@ def proceed(args, bindings, receipt):
 
 def execute(args):
     from .adoption_cli import report
+    if args.action in {"inspect", "compare"}:
+        from . import adoption_source
+        return adoption_source.execute(args)
     try:
         store = Store(args.state_dir, create=args.action != "status")
     except FileNotFoundError:

@@ -3,11 +3,13 @@ import contextlib
 import fcntl
 import io
 import json
+import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from buzz_server import __version__, accounts, account_lifecycle, cli, dependencies, release, terminal
+from buzz_server.pi_provider import connect as connect_model
 from buzz_server.storage import read_json, write_json
 import test_account_cli
 
@@ -91,6 +93,7 @@ class SetupTests(HostFixture):
               patch.object(terminal, "_private_line", side_effect=respond)):
             result = cli.main([*self.argv, *args])
         text = out.getvalue() + err.getvalue()
+        self.output = out.getvalue()
         self.assertNotIn("SYNTHETIC-PRIVATE", text)
         self.assertEqual(result, 0 if success else 1, text)
         self.assertFalse(pending, text)
@@ -120,12 +123,131 @@ class SetupTests(HostFixture):
         self.assertIsNotNone(data["deployment"]["selected_worker"])
         self.assertIsNotNone(data["deployment"]["prompt_revision"])
         self.assertIn(data["deployment"]["prompt_revision"], text)
-        self.assertIn("a private line from setup", self.run_cli("status", ID))
+        ordinary = self.run_cli("status", ID)
+        self.assertIn("instructions you typed during setup", ordinary)
+        self.assertIn("Private text hidden", ordinary)
+        self.assertIn(data["deployment"]["prompt_revision"], ordinary)
         self.assertEqual(data["configuration"]["sender_policy"]["mode"], "owner-only")
         self.assertNotIn("setup_pending", data)
         self.assertIn("buzz-server setup scout", self.run_cli("status", ID))
         self.reply.assert_not_called()
         self.install.assert_not_called()
+
+    def test_before_approval_control_c_and_lost_input_discard_only_answers(self):
+        for action in (KeyboardInterrupt, EOFError):
+            for arguments, answers, retry in (
+                (["setup"], [], "buzz-server setup"),
+                (["setup", ID], [], "buzz-server setup scout"),
+                (CREATE, ANSWERS[:3], "buzz-server setup scout"),
+                (CREATE, ANSWERS[:-1], "buzz-server setup scout"),
+            ):
+                with self.subTest(action=action, step=len(answers)):
+                    failed = self.run_cli(*arguments, answers=[*answers, action()], success=False)
+                    self.assertIn("Setup saves your answers", self.output)
+                    self.assertIn("Setup answers discarded", failed)
+                    self.assertIn("installed host tools stay in place", " ".join(failed.split()))
+                    self.assertNotIn("last saved step", failed)
+                    self.assertIn("  " + retry, failed.splitlines())
+                    self.assertNotIn(OWNER, failed)
+                    self.assertFalse(self.path.exists() or self.host.bindings.path(ID).exists())
+                    if arguments == ["setup", ID]:
+                        self.assertIn("buzz-scout is an example", self.output)
+        self.assertIn("Setup answers discarded", self.run_cli(*CREATE, answers=[*ANSWERS[:-1], ""]))
+        self.assertFalse(self.path.exists() or self.host.bindings.path(ID).exists())
+        self.stage.assert_not_called()
+        self.connect.assert_not_called()
+        self.host.run.assert_not_called()
+
+    def test_purged_id_blocks_setup_before_questions_and_before_saving_approval(self):
+        marker = self.store.root / "purges" / (ID + ".json")
+
+        def reserve_during_review():
+            with self.store.lock():
+                write_json(marker, {"id": ID, "step": "complete"})
+            return "yes"
+
+        failure = self.run_cli(*CREATE, answers=[*ANSWERS[:-1], reserve_during_review], success=False)
+        self.assertIn("already_exists", failure)
+        with patch.object(terminal, "_check_host") as host:
+            self.assertIn("already_exists", self.run_cli("setup", ID, success=False))
+        host.assert_not_called()
+        self.assertEqual(read_json(marker), {"id": ID, "step": "complete"})
+        self.assertFalse(self.path.exists() or self.host.bindings.path(ID).exists())
+        self.assertFalse(self.store.directory(ID).exists())
+        self.stage.assert_not_called()
+        self.connect.assert_not_called()
+        self.host.run.assert_not_called()
+
+    def test_lost_approval_acknowledgement_is_separate_from_discard(self):
+        approve = accounts.approve_setup
+
+        def interrupted(*args):
+            approve(*args)
+            raise KeyboardInterrupt
+
+        with patch.object(accounts, "approve_setup", interrupted):
+            result = self.run_cli(*CREATE, answers=ANSWERS, success=False)
+        self.assertIn("Approved setup paused", result)
+        self.assertNotIn("discarded", result)
+        self.assertEqual(read_json(self.path)["phase"], "creating")
+        self.assertFalse(self.host.bindings.path(ID).exists())
+        for message in (self.run_cli(), self.run_cli("fleet"), self.run_cli("status", ID, success=False)):
+            self.assertIn("scout · Approved setup paused", message)
+            self.assertNotIn("Interrupted create or delete", message)
+            self.assertNotIn("Check this login", message)
+            self.assertEqual(message.count("buzz-server setup scout"), 1)
+        self.run_cli("setup", ID, answers=["yes", ""])
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
+        self.assertEqual(self.host.requests[0][1]["prompt"], PROMPT)
+        self.assertEqual(self.connect.call_count, 1)
+
+    def test_changed_approval_does_not_offer_an_unconfirmed_identity(self):
+        with patch.object(accounts.Bindings, "reserve", side_effect=KeyboardInterrupt):
+            self.run_cli(*CREATE, answers=ANSWERS, success=False)
+        saved = read_json(self.path)
+        saved["binding"]["uid"] += 1
+        write_json(self.path, saved)
+        for message in (self.run_cli(), self.run_cli("fleet")):
+            self.assertIn("Coverage incomplete", message)
+            self.assertNotIn("Approved setup paused", message)
+            self.assertNotIn("buzz-server setup", message)
+        self.assertNotIn("Approved setup paused", self.run_cli("status", ID, success=False))
+        self.host.run.assert_not_called()
+
+    def test_admission_pause_shares_only_public_details_and_allows_direct_start(self):
+        with patch.dict(os.environ, COLUMNS="44", TERM="dumb"):
+            paused = self.run_cli(*CREATE, answers=[*ANSWERS, ""])
+            handoff = " ".join(paused[paused.index("Open community?"):].split())
+            for phrase in ("Go straight to the start question", "Starting does not grant membership",
+                           "ask the community administrator", "Please add Scout to [community name] as a regular member",
+                           "Agent public key", KEY, "#admit-the-key-and-start", "Buzz identity",
+                           "buzz-server show scout", "Press Enter to exit with scout stopped", "buzz-server setup scout"):
+                self.assertIn(phrase, handoff)
+            self.assertNotIn(OWNER, handoff)
+            self.assertNotIn(RELAY, handoff)
+            self.assertNotIn("fixture", handoff)
+            self.assertIn(KEY, paused.splitlines())
+            self.assertIn(KEY, self.run_cli("show", ID))
+            self.assertIn("Shared Pi tools already installed", paused)
+            self.assertNotIn("whole host", paused)
+            self.assertNotIn("Installing shared Pi tools", paused)
+            for action in (KeyboardInterrupt, EOFError):
+                interrupted = self.run_cli("setup", ID, answers=[action()], success=False)
+                self.assertIn("scout is saved and stopped", " ".join(interrupted.split()))
+                self.assertIn("buzz-server setup scout", interrupted)
+                self.assertIn("No new test needed", " ".join(self.output.split()))
+                for report in (self.run_cli(), self.run_cli("status", ID), self.run_cli("fleet")):
+                    self.assertIn("scout is saved and stopped", report)
+                    self.assertNotIn("stopped by request", report.lower())
+                    self.assertIn("buzz-server setup scout", report)
+                self.assertIn("saved and stopped", self.run_cli("list"))
+                self.assertNotIn("setup_pending", self.host.call("status", ID))
+                self.assertNotIn("setups", self.host.call("fleet"))
+                self.assertFalse(self.host.model.active or self.host.model.enabled)
+        self.run_cli("setup", ID, answers=["yes"])
+        self.assertEqual(self.host.model.effects.count("start"), 1)
+        self.assertEqual(self.connect.call_count, 1)
+        self.assertEqual(self.host.call("status", ID)["identity"], KEY)
 
     def test_resume_after_admission_uses_saved_key_and_no_second_billable_test(self):
         self.run_cli(*CREATE, answers=[*ANSWERS, EOFError()], success=False)
@@ -145,6 +267,42 @@ class SetupTests(HostFixture):
         self.assertEqual(self.reply.call_count, 2)
         self.host.call("stop", ID)
         self.assertNotIn("Finish setup", self.run_cli())
+
+    def test_admission_request_drops_profile_markup_and_private_command_id(self):
+        text = self.run_cli(*CREATE, answers=["@everyone [link](example.test)", *ANSWERS[1:], ""])
+        request = text[text.index("Please add"):text.index(KEY) + len(KEY)]
+        self.assertIn("Please add this agent", request)
+        self.assertNotIn("@everyone", request)
+        self.assertNotIn("example.test", request)
+        self.assertNotIn(ID, request)
+
+    def test_dont_claim_stopped_after_a_competing_start_while_waiting_for_admission(self):
+        def change():
+            self.host.model.active = True
+            return ""
+
+        text = self.run_cli(*CREATE, answers=[*ANSWERS, change], success=False)
+        self.assertIn("stop_unverified", text)
+        self.assertIn("  buzz-server status scout", text.splitlines())
+        self.assertNotIn("saved and stopped", text)
+        self.assertNotIn("buzz-server setup", text)
+        self.assertEqual(self.host.model.effects.count("start"), 0)
+
+    def test_expired_model_answer_requires_fresh_permission_to_retest(self):
+        self.run_cli(*CREATE, answers=[*ANSWERS, ""])
+        saved = self.path.read_bytes()
+        tested = read_json(self.path)["tested"]
+        self.connect.side_effect = connect_model
+        with patch("time.time", return_value=tested + 900):
+            message = self.run_cli("setup", ID, answers=[""], success=False)
+        self.assertIn("inference_cancelled", message)
+        self.assertIn("  buzz-server setup scout", message.splitlines())
+        self.assertIn("last 15 minutes", " ".join(self.output.split()))
+        self.assertNotIn("No new test needed", self.output)
+        self.inspect.assert_called_once()
+        self.assertEqual(self.inspect.call_args.kwargs, {})  # inspection only, no test token
+        self.assertEqual(self.path.read_bytes(), saved)
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
 
     def test_change_just_one_choice_or_cancel_before_any_reservation(self):
         text = self.run_cli(*CREATE, answers=[*ANSWERS[:-1], "back", "name", "Scout Two", "no"])
@@ -175,7 +333,7 @@ class SetupTests(HostFixture):
                                   answers=["Orbit", "yes", "SYNTHETIC-PRIVATE-ORBIT", "yes", "no"])
             second = self.host.bindings.load("orbit")
         self.assertEqual(read_json(self.path), first)
-        self.assertIn("orbit stays stopped", result)
+        self.assertIn("orbit is saved and stopped", result)
         self.assertNotEqual(original.uid, second.uid)
         self.assertNotEqual(original.data, second.data)
         self.assertNotIn(KEY, result)
@@ -482,6 +640,9 @@ class SetupTests(HostFixture):
         receipt = read_json(self.path)
         self.assertEqual(receipt["phase"], "connect")
         write_json(self.path, {k: v for k, v in receipt.items() if k != "worker"})
+        for text in (self.run_cli(), self.run_cli("fleet"), self.run_cli("status", ID, success=False)):
+            self.assertNotIn("Approved setup paused", text)
+            self.assertNotIn("buzz-server setup scout", text)
         self.run_cli("setup", ID, success=False)
         self.assertEqual(account_lifecycle.load(self.host.bindings, ID)["phase"], "creating")
         self.connect.assert_not_called()
@@ -523,10 +684,27 @@ class SetupTests(HostFixture):
         message = self.run_cli("setup", ID, "--account", "missing", success=False)
         self.assertIn("Check the spelling", message)
         self.assertNotIn("UID", message)
+        normalized = " ".join(message.split())
+        self.assertIn("Installing shared Pi tools affects the whole host", normalized)
+        self.assertIn("When the account and host are ready", normalized)
+        self.assertNotIn("To continue, run", message)
         for word in ("dedicated account", "systemd", "Pi", "pi-acp", "Node.js", "sudo", "openssl", "dpkg-deb",
                      "buzz-server setup scout --account missing"):
             self.assertIn(word, message)
         self.assertFalse(self.path.exists())
+        self.install.assert_not_called()
+        self.host.run.assert_not_called()
+        self.connect.assert_not_called()
+
+    def test_default_account_only_suggests_a_name_when_host_tools_are_ready(self):
+        self.host.lookup.side_effect = KeyError
+        with patch.dict(os.environ, COLUMNS="44", TERM="dumb"):
+            message = self.run_cli("setup", ID, answers=[""], success=False)
+        self.assertIn("buzz-scout is an example", self.output)
+        for phrase in ("host administrator", "private home", "sudo access", "When the account and host are ready"):
+            self.assertIn(phrase, " ".join(message.split()))
+        self.assertIn("  buzz-server setup scout --account buzz-scout", message.splitlines())
+        self.assertNotIn("whole host", message)
         self.install.assert_not_called()
         self.host.run.assert_not_called()
         self.connect.assert_not_called()
@@ -588,7 +766,11 @@ class SetupTests(HostFixture):
         self.assertNotIn("setup_origin", self.host.call("status", ID))
         self.host.prompt.write_text("SYNTHETIC-PRIVATE-updated")
         for flags in ([], ["--verbose"]):
-            self.assertIn("file 'prompt'", self.run_cli("status", ID, *flags))
+            text = self.run_cli("status", ID, *flags)
+            self.assertIn("file 'prompt'", text)
+            self.assertIn("Later edits to that file don't apply", " ".join(text.split()))
+            self.assertIn("Private text hidden", " ".join(text.split()))
+            self.assertNotIn(str(self.host.prompt.parent), text)
         self.host.call("prompt", "activate", ID, "--file", str(self.host.prompt))
         self.assertNotIn("file 'prompt'", self.run_cli("status", ID))
         self.host.call("prompt", "rollback", ID)
@@ -605,11 +787,16 @@ class SetupTests(HostFixture):
             self.assertIn("unreadable", message)
 
     def test_automation_never_creates_a_binding_or_requests_sudo(self):
-        for args in (["setup"], CREATE, ["check", ID], ["inference", "connect", ID]):
+        for args, retry in ((["setup"], "setup"), (CREATE, "setup scout"),
+                            (["check", ID], "check scout"), (["inference", "connect", ID], "inference connect scout")):
             with self.subTest(args=args):
                 error = json.loads(self.run_cli("--verbose", "--json", *args, success=False))
                 self.assertEqual(error["error"]["code"], "interactive_required")
-                self.assertIn("interactive_required", self.run_cli(*args, tty=False, success=False))
+                plain = self.run_cli(*args, tty=False, success=False)
+                self.assertIn("interactive_required", plain)
+                for message in (error["error"]["message"], plain):
+                    self.assertIn(f"  buzz-server {retry}", message.splitlines())
+                    self.assertNotIn("fixture", message)
         self.assertFalse(self.path.exists())
         self.host.run.assert_not_called()
         self.connect.assert_not_called()

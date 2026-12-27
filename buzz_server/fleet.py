@@ -11,7 +11,7 @@ import time
 from types import SimpleNamespace
 
 from . import __version__, account_lifecycle, config, hold, iron, observations
-from .accounts import Bindings, setup_record
+from .accounts import Bindings, continuation, pending_approval, setup_hints, setup_record
 from .errors import Error
 from .storage import Store, agent_id, atomic, private_dir, read_private
 from .supervisor import Systemd, cgroup_empty
@@ -43,6 +43,8 @@ REASONS = {
     "stop_unverified": "Could not verify stop",
     "hold_unverified": "Hold or release incomplete",
     "iron_incomplete": "Interrupted Iron route change",
+    "limits_incomplete": "Interrupted resource limit change",
+    "resource_limits": "Requested worker limits unconfirmed",
     "unexpected_stop": "Wanted running but service is down",
     "worker_failed": "Worker reported a failure",
     "relay_failed": "Relay connection lost or refused",
@@ -170,7 +172,10 @@ def inventory(store, scope, warnings):
             folder = private_dir(store.root / "setup", create=False)
             for path in folder.iterdir():
                 if path.suffix == ".json":
-                    found.add(agent_id(path.stem))
+                    try:
+                        found.add(agent_id(path.stem))
+                    except Error:
+                        warnings.add("setup")
         except FileNotFoundError:
             pass
         except UNREADABLE:
@@ -226,7 +231,7 @@ def pi_impact(state_dir, *, node):
     return {"pi_workers": pi, "possible_node_workers": others, "complete": not warnings}
 
 
-def dedicated(row, store, observe):
+def dedicated(row, store, observe, *, guidance=False):
     ident = row["id"]
     bindings = Bindings(store)
     if not os.path.lexists(account_lifecycle.manifest_path(bindings, ident)):
@@ -255,6 +260,8 @@ def dedicated(row, store, observe):
         raise Error("account_incomplete", "Incomplete lifecycle")
     lifecycle = account_lifecycle.Lifecycle(store, bound, doc=doc)
     lifecycle.deployment.guard(None)
+    if "limits_pending" in doc:
+        raise Error("limits_incomplete", "Interrupted resource limit change")
     if "iron_pending" in doc:
         raise Error("iron_incomplete", "Interrupted Iron route change")
     state = hold.system_state(lifecycle, doc) if "hold" in doc else lifecycle.supervisor.inspect()
@@ -265,6 +272,9 @@ def dedicated(row, store, observe):
         row["diagnostics"]["reply"] = observations.observed()
     row["runtime_started"] = view["runtime_started"]
     row["startup"] = view["startup"]
+    limits = view.get("resource_limits")
+    if not row["hold"] and limits and limits["enforcement"] in {"unavailable", "unverified", "mismatch"}:
+        row["reasons"].append("resource_limits")
     if "iron" in view:
         # Confirmation belongs to the explicit verification command.
         row["iron"] = {k: view["iron"][k] for k in ("configured", "running", "verified", "verification", "verified_at")}
@@ -280,6 +290,13 @@ def dedicated(row, store, observe):
             versions["harness"] = selected["tools"]["goose"]["version"]
     if any(doc.get(key) for key in ("owner_change_pending", "profile_change_pending", "sender_policy_pending")):
         row["reasons"].append("configuration_incomplete")
+    if guidance:
+        # Use the same account and manifest as the service observation. Keep
+        # operator hints out of machine reports and unattended monitoring.
+        from . import first_reply
+        row.update(setup_hints(store, bound, doc))
+        if state["ActiveState"] == "active" and first_reply.pending(store, ident):
+            row["check_pending"] = True
     return state
 
 
@@ -308,14 +325,15 @@ def local(row, store, unit_dir, observe):
     return state
 
 
-def inspect(store, scope, ident, unit_dir, *, observe):
+def inspect(store, scope, ident, unit_dir, *, observe, guidance=False):
     row = {"id": ident, "scope": scope, "uid": None, "account": None, "desired": None, "service": None,
            "autostart": None, "runtime_started": None, "startup": None, "harness": None, "harness_owner": "unknown",
            "versions": {"worker": None, "running_worker": None, "buzz": None, "harness": None},
            "diagnostics": {k: observations.observed() for k in ("worker", "relay", "harness", "reply")},
            "tool_permissions": None, "hold": None, "iron": None, "error": None, "reasons": []}
     try:
-        state = dedicated(row, store, observe) if scope == "system" else local(row, store, unit_dir, observe)
+        state = (dedicated(row, store, observe, guidance=guidance) if scope == "system"
+                 else local(row, store, unit_dir, observe))
         if state is None:
             return row if not observe else None
         row["service"] = state["ActiveState"]
@@ -327,6 +345,13 @@ def inspect(store, scope, ident, unit_dir, *, observe):
                 row["reasons"].append("stop_unverified")
     except UNREADABLE as exc:
         row["error"] = exc.code if isinstance(exc, Error) and exc.code in REASONS else "unreadable"
+        if guidance and "setup_incomplete" in row["reasons"]:
+            row["setup_pending"] = "unknown"
+            try:
+                if pending_approval(store, ident, setup_record(store, ident)):
+                    row["setup_pending"] = "creating"
+            except UNREADABLE:
+                pass
     return row
 
 
@@ -372,7 +397,7 @@ def prioritize(row, deadline, now, through):
         reasons.append("authorization_failed")
     elif recent("harness") == "failed":
         reasons.append("harness_failed")
-    if any(r in reasons for r in ("unexpected_stop", "worker_failed", "relay_failed",
+    if any(r in reasons for r in ("unexpected_stop", "resource_limits", "worker_failed", "relay_failed",
                                   "authorization_failed", "harness_failed", "login_past")):
         return "now"
     if reasons == ["login_due"]:
@@ -380,7 +405,7 @@ def prioritize(row, deadline, now, through):
     return "check" if reasons else "running"
 
 
-def execute(args):
+def execute(args, *, guidance=False):
     now = int(time.time())
     through = horizon(args.through, now)
     warnings = set()
@@ -398,7 +423,7 @@ def execute(args):
                 # A focused scan still needs peer UIDs but never waits on
                 # another agent's service manager or reads its diagnostics.
                 observe = not args.id or args.id == ident
-                row = inspect(store, scope, ident, args.unit_dir, observe=observe)
+                row = inspect(store, scope, ident, args.unit_dir, observe=observe, guidance=guidance)
                 if row is None:
                     continue
                 if row["uid"] is not None:
@@ -406,130 +431,106 @@ def execute(args):
                 if observe:
                     rows.append(row)
     if args.id and not rows:
-        raise Error("not_found", "No matching managed agent was found. Run buzz-server fleet to check coverage.")
+        raise Error("not_found", "No matching managed agent was found. To check coverage, run\n  buzz-server fleet")
     for row in rows:
         row["shared_uid"] = accounts[row["uid"]] > 1 if row["uid"] is not None else None
         if row["scope"] == "system" and row["shared_uid"]:
             row["reasons"].append("shared_uid")
         row["priority"] = prioritize(row, reminders.get(row["id"]), now, through)
+        if row.get("setup_pending") == "unknown":
+            warnings.add("setup")
     complete = not warnings and not any(row["error"] for row in rows)
     rows.sort(key=lambda r: (list(GROUPS).index(r["priority"]), r["login"]["deadline"] is None,
                              r["login"]["deadline"], r["id"]))
     totals = Counter(row["priority"] for row in rows)
     if args.attention:
         rows = [row for row in rows if row["priority"] not in {"running", "stopped"}]
+    hints = {}
+    if guidance:
+        hints["setups"] = {row["id"]: step for row in rows if (step := row.get("setup_pending"))
+                           and (step == "creating" or step in ("connect", "admit") and row["priority"] == "stopped")}
+        hints["checks"] = [row["id"] for row in rows if row.get("check_pending")]
     return {"as_of": now, "through": through.isoformat(), "cli_version": __version__, "complete": complete,
             "warnings": sorted(warnings), "detail": bool(args.id), "summary": {k: totals[k] for k in GROUPS},
-            "agents": rows}
+            "agents": rows, **hints}
 
 
 def home(args):
     """A view of this operator's work, never a signal to start a service."""
-    from . import first_reply
-    inventory = execute(SimpleNamespace(state_dir=args.state_dir, unit_dir=args.unit_dir, through=None,
-                                        deadlines=None, id=None, attention=False))
-    pending = inventory["setups"] = {}
-    checks = inventory["checks"] = []
-    rows = {row["id"]: row for row in inventory["agents"] if row["scope"] == "system"}
-    if "state_missing" in inventory["warnings"]:
-        return inventory
+    return execute(SimpleNamespace(state_dir=args.state_dir, unit_dir=args.unit_dir, through=None,
+                                   deadlines=None, id=None, attention=False), guidance=True)
 
-    def damaged():
-        inventory["complete"] = False
-        if "setup" not in inventory["warnings"]:
-            inventory["warnings"].append("setup")
 
-    try:
-        store = Store(args.state_dir, create=False)
-        for ident, row in rows.items():
-            if row["runtime_started"] and not row["error"] and first_reply.pending(store, ident):
-                checks.append(ident)
-        folder = store.root / "setup"
-        if not os.path.lexists(folder):
-            return inventory
-        for entry in sorted(private_dir(folder, create=False).iterdir()):
-            if entry.suffix != ".json":
-                continue
-            try:
-                ident = agent_id(entry.stem)
-                note = setup_record(store, ident)
-                if not note or note["phase"] == "done":
-                    continue
-                row = rows.get(ident)
-                if note["phase"] == "creating" or (row and row["error"] == "account_incomplete"
-                                                   and note["phase"] == "connect" and "attempt" in note):
-                    pending[ident] = "Finish creating"
-                elif row and not row["error"] and row["priority"] == "stopped" and not row["hold"]:
-                    doc = account_lifecycle.load(Bindings(store), ident)
-                    if (note["identity"] == doc["identity"] and note["revision"] == doc["revision"]
-                            and note["binding"] == Bindings(store).load(ident).document()):
-                        pending[ident] = "Connect a model for" if note["phase"] == "connect" else "Finish setup for"
-            except UNREADABLE:
-                damaged()
-    except UNREADABLE:
-        damaged()
-    return inventory
+def totals(counts, width):
+    """Keep each count beside its label, even on a narrow SSH terminal."""
+    attention = "   ".join(f"{counts[key]} {key}" for key in ("now", "check", "soon"))
+    ordinary = f"{counts['running']} running   {counts['stopped']} stopped"
+    gap = "   " if len(attention) + len(ordinary) + 3 <= width else "\n"
+    return attention + gap + ordinary
+
+
+def coverage(data):
+    gaps = [row for row in data["agents"] if row["error"]]
+    if not data["warnings"] and gaps and all(row.get("setup_pending") == "creating" for row in gaps):
+        return "Coverage incomplete until approved setup finishes."
+    return "Coverage incomplete. Check this login and the gaps in the scan."
 
 
 def welcome(data, *, verbose=False):
     """Keep the useful part of a large fleet within the first screen."""
-    from .terminal import wrap
+    from .first_reply import continue_check
+    from .terminal import cue, paint, wrap
+    rows, setups, checks = data["agents"], data["setups"], data["checks"]
     if verbose:
-        summary = render(data, verbose=True)
+        lines = [render(data, verbose=True)]
     else:
-        rows = data["agents"]
-        counts = data["summary"]
-        lines = [f"Buzz Server {data['cli_version']}"]
-        if not data["complete"] and (data["warnings"] or any(
-                row["error"] and "setup_incomplete" not in row["reasons"] for row in rows)):
-            lines.append("Coverage incomplete. Check this login before creating another identity.")
-            lines.extend(WARNINGS[w] for w in data["warnings"])
-        if not rows and data["complete"] and not data["setups"]:
-            lines.extend(("", "Ready for your first agent? I'll guide you to a reply in Buzz.",
+        lines = [paint(f"Buzz Server {data['cli_version']}")]
+        attention = [r for r in rows if r["priority"] not in ("running", "stopped")
+                     and not (r["scope"] == "system" and r["id"] in setups)]
+        for row in attention[:3]:
+            kind = "error" if row["priority"] == "now" else "warning"
+            reason = f"{row['id']} · {GROUPS[row['priority']]} · {REASONS[row['reasons'][0]]}"
+            lines.extend(("", cue(reason, kind), wrap(next_step(row))))
+        if len(attention) > 3:
+            lines.extend(("", "See all alerts", "  buzz-server fleet --attention"))
+        for ident in checks:
+            lines.extend(("", cue(f"{ident} · {continue_check(ident)}", "progress")))
+        for ident, stage in setups.items():
+            lines.extend(("", cue(continuation(ident, stage), "heading")))
+        if not data["complete"]:
+            lines.extend(("", cue(coverage(data), "warning")))
+            lines.extend(wrap(WARNINGS[w]) for w in data["warnings"])
+        elif not rows:
+            lines.extend(("", wrap("Ready for your first agent? I'll guide you to a reply in Buzz."),
                           "  buzz-server setup"))
-        elif rows:
-            attention = [r for r in rows if r["priority"] not in ("running", "stopped")
-                         and not (r["error"] == "account_incomplete" and r["id"] in data["setups"])]
-            if attention or counts["running"] or counts["stopped"]:
-                lines.append(f"{counts['running']} running   {counts['stopped']} stopped by request"
-                             + (f"   {len(attention)} to check" if attention else ""))
-            for row in attention[:3]:
-                lines.extend(("", f"{row['id']} · {REASONS[row['reasons'][0]]}", next_step(row)))
-            if len(attention) > 3:
-                lines.append("See all alerts with buzz-server fleet --attention")
-            if not attention:
-                for row in rows[:5]:
-                    if row["error"]:
-                        continue
-                    state = ("retired" if row.get("retired") else "on hold" if row["hold"]
-                             else "stopped" if row["desired"] == "stopped" else "running")
-                    reply = row["diagnostics"]["reply"]
-                    if state == "running" and not reply["stale"]:
-                        if reply["outcome"] == "signed_reply":
-                            state += " · signed reply verified"
-                        elif reply["outcome"] == "operator_confirmed":
-                            state += " · you confirmed a reply"
-                    lines.append(f"  {row['id']} · {state}")
-                if len(rows) > 5:
-                    lines.append("  See the full list with buzz-server fleet")
-                if not data["setups"] and not data["checks"]:
-                    lines.extend(("", "Check one agent and its instructions",
-                                  f"  buzz-server status {rows[0]['id']}"))
-                    if rows[0]["scope"] == "system" and rows[0]["runtime_started"]:
-                        lines.extend(("Verify a new reply in Buzz", f"  buzz-server check {rows[0]['id']}"))
-                    if len(rows) == 1 and rows[0]["runtime_started"]:
-                        lines.extend(("Take this agent offline", f"  buzz-server stop {rows[0]['id']}"))
-        summary = wrap("\n".join(lines))
-    for ident, step in data["setups"].items():
-        summary += f"\n\n{step} {ident}\n  buzz-server setup {ident}"
-    for ident in data["checks"]:
-        summary += f"\n\nContinue the reply check for {ident}\n  buzz-server check {ident}"
-    if data["complete"] and data["agents"]:
-        summary += "\n\nAdd another agent\n  buzz-server setup"
-    if not data["complete"] and not data["setups"]:
-        summary += ("\nIf this is a new installation, run buzz-server setup"
-                    if data["warnings"] == ["state_missing"] else "\n  buzz-server fleet")
-    return summary
+        if rows:
+            lines.extend(("", totals(data["summary"], shutil.get_terminal_size().columns)))
+        if rows and not attention:
+            for row in rows[:5]:
+                if row["scope"] == "system" and (row["id"] in setups or row["id"] in checks):
+                    continue
+                state = ("retired" if row.get("retired") else "on hold" if row["hold"]
+                         else "stopped" if row["desired"] == "stopped" and row.get("setup_pending") == "unknown"
+                         else "stopped by request" if row["desired"] == "stopped" else "running")
+                reply = row["diagnostics"]["reply"]
+                if state == "running" and row.get("setup_pending") != "unknown" and not reply["stale"]:
+                    if reply["outcome"] == "signed_reply":
+                        state += " · signed reply verified"
+                    elif reply["outcome"] == "operator_confirmed":
+                        state += " · you confirmed a reply"
+                lines.append(wrap(f"  {row['id']} · {state}"))
+            if data["complete"] and not setups and not checks:
+                first = rows[0]
+                lines.extend(("", "Check one agent and its instructions", f"  buzz-server status {first['id']}"))
+                if first["scope"] == "system" and first["runtime_started"] and not first["diagnostics"]["reply"]["observed_at"]:
+                    lines.extend(("Check a first reply in Buzz", f"  buzz-server check {first['id']}"))
+                if len(rows) == 1 and first["runtime_started"]:
+                    lines.extend(("Take this agent offline", f"  buzz-server stop {first['id']}"))
+    if not data["complete"]:
+        lines.extend(("", "See the entries I could read", "  buzz-server fleet"))
+    elif rows:
+        lines.extend(("", "See all agents", "  buzz-server list", "Add another agent", "  buzz-server setup"))
+    return "\n".join(lines)
 
 
 def stamp(epoch):
@@ -560,39 +561,43 @@ def signal(entry, now, *, detail=False):
 def next_step(row):
     reasons = row["reasons"]
     ident = row["id"]
+    if row["error"] == "limits_incomplete":
+        return f"Finish changing limits with\n  buzz-server limits set {ident} --resume"
     if "adoption" in reasons:
-        return f"Read the private receipt with buzz-server adopt status {ident}"
+        return f"Read the private receipt with\n  buzz-server adopt status {ident}"
     if "recovery" in reasons:
-        return f"Read the private receipt with buzz-server recover status {ident}"
+        return f"Read the private receipt with\n  buzz-server recover status {ident}"
     if "setup_incomplete" in reasons:
-        return f"Continue with buzz-server setup {ident}"
+        return "I couldn't confirm the saved setup. Check the private records before retrying."
     if row["error"] == "account_incomplete":
         return "Check the original create or delete command before retrying."
     if row["error"] == "deployment_incomplete":
         return "Review the interrupted worker or prompt command before retrying."
     if row["error"] == "iron_incomplete":
-        return f"Finish with buzz-server iron connect {ident} --resume"
+        return f"Finish with\n  buzz-server iron connect {ident} --resume"
     if row["error"] == "hold_unverified":
-        return f"Check hold progress with buzz-server status {ident}"
+        return f"Check hold progress with\n  buzz-server status {ident}"
     if row["error"]:
         return "Check private state, permissions and the service manager locally."
     if "stop_mismatch" in reasons or "stop_unverified" in reasons:
-        return f"Retry buzz-server stop {ident}"
+        return f"Retry the stop\n  buzz-server stop {ident}"
+    if "resource_limits" in reasons:
+        return f"Check this worker's limits with\n  buzz-server limits show {ident}"
     if "authorization_failed" in reasons or "login_due" in reasons or "login_past" in reasons:
         if row["iron"]:
             return "Check provider access on the Iron proxy host. Keep direct egress blocked."
+        step = f"To renew when idle, stop first\n  buzz-server stop {ident}"
         if row["harness"] == "pi":
-            return (f"After buzz-server stop {ident}, use buzz-server inference connect {ident} "
-                    f"for a custom endpoint or buzz-server inference configure {ident} for native sign-in.")
-        return f"To renew, stop first. Run buzz-server inference configure {ident}"
+            step += f"\nFor a custom endpoint\n  buzz-server inference connect {ident}"
+        return step + f"\nFor native sign-in\n  buzz-server inference configure {ident}"
     if "shared_uid" in reasons:
         return "Check the Linux account assignment with the host administrator."
     if reasons:
-        return f"Inspect with buzz-server status {ident}"
+        return f"Inspect with\n  buzz-server status {ident}"
     return None
 
 
-def detail(row, data):
+def detail(row, data, *, verbose=False, pending=False):
     version = row["versions"]
     tri = {None: "unknown", True: "yes", False: "no"}
     login = row["login"]
@@ -612,6 +617,15 @@ def detail(row, data):
     if row["iron"]:
         lines.extend(iron.describe(row["iron"]))
     for stage, value in row["diagnostics"].items():
+        if stage == "reply":
+            if verbose and value["observed_at"]:
+                from .first_reply import last_check
+                lines.append(last_check(value, previous=pending))
+                if row["runtime_started"] and row["priority"] == "running" and not pending:
+                    lines.append(f"Optional thread check\n  buzz-server check {row['id']}")
+                continue
+            if pending or value["stale"]:
+                continue
         lines.append(f"{stage.capitalize():<10} {signal(value, data['as_of'], detail=True)}")
     if row["startup"] and row["startup"]["failure_stage"]:
         lines.append("Startup    " + row["startup"]["failure_stage"].replace("_", " "))
@@ -623,58 +637,70 @@ def detail(row, data):
 
 
 def render(data, *, verbose=False):
-    terminal = sys.stdout.isatty()
-    color = terminal and "NO_COLOR" not in os.environ and os.environ.get("TERM", "dumb") != "dumb"
-    width = min(92, max(36, shutil.get_terminal_size().columns)) if terminal else 80
+    from .first_reply import continue_check
+    from .terminal import cue, paint, wrap
+    width = min(92, max(36, shutil.get_terminal_size().columns)) if sys.stdout.isatty() else 80
     tones = {"now": "1;31", "check": "1;33", "soon": "1;36", "running": "1;32", "stopped": "1"}
-
-    def paint(value, tone="1"):
-        return f"\033[{tone}m{value}\033[0m" if color else value
-
     counts = data["summary"]
     total = sum(counts.values())
     until = date.fromisoformat(data["through"]).strftime("%a %Y-%m-%d")
-    lines = [paint("Fleet") + f"   {total} agent{'s' if total != 1 else ''}   through {until} UTC   CLI {data['cli_version']}"]
+    header = f"Fleet   {total} agent{'s' if total != 1 else ''}   through {until} UTC   CLI {data['cli_version']}"
+    lines = [cue(header, "heading", width=width)]
     if total and not data["detail"]:
-        lines.append("   ".join(f"{n} {key}" for key, n in counts.items()))
+        lines.append(totals(counts, width))
     if not data["complete"]:
-        lines.append(paint("Coverage incomplete.", tones["check"]) + " Check unreadable entries before relying on this scan.")
-    lines.extend(WARNINGS[warning] for warning in data["warnings"])
+        lines.append(cue(coverage(data), "warning", width=width))
+    lines.extend(wrap(WARNINGS[warning], width=width) for warning in data["warnings"])
     if not data["agents"] and data["complete"]:
         lines.append("No current alerts or login reminders in this window." if total else
-                     "Create your first agent with buzz-server setup")
+                     "Create your first agent with\n  buzz-server setup")
     previous = None
+    mixed_stops = any(r.get("setup_pending") or r["hold"]
+                      for r in data["agents"] if r["priority"] == "stopped")
     for row in data["agents"]:
         group = row["priority"]
         if group != previous:
-            lines.extend(("", paint(GROUPS[group], tones[group])))
+            title = "Stopped" if group == "stopped" and mixed_stops else GROUPS[group]
+            lines.extend(("", paint(title, tones[group])))
             previous = group
         name = config.HARNESS_NAMES.get(row["harness"], "unknown harness")
-        lines.append(f"  {paint(row['id'])}   {name}   {row['scope']}   {row['service'] or 'unknown'}")
-        notes = [REASONS[r] for r in row["reasons"]]
+        descriptor = f"  {row['id']}   {name}   {row['scope']}   {row['service'] or 'unknown'}"
+        lines.append(cue(descriptor, "heading", width=width))
+        setup = data.get("setups", {}).get(row["id"]) if row["scope"] == "system" else None
+        pending = row["scope"] == "system" and row["id"] in data.get("checks", ())
+        notes = [REASONS[r] for r in row["reasons"]
+                 if r != "setup_incomplete" and not (setup and r == "account_incomplete")]
+        if setup:
+            notes.append(continuation(row["id"], setup))
+        elif row.get("setup_pending") == "unknown" and "setup_incomplete" not in row["reasons"]:
+            notes.append("Setup details unreadable. Check private state before continuing.")
+        elif group == "stopped" and mixed_stops and not row["hold"]:
+            notes.append("Stopped by request.")
+        if pending:
+            notes.append(continue_check(row["id"]))
+        if not setup and (step := next_step(row)):
+            notes.append(step)
         if row.get("retired"):
             notes.append("Retired on this host. No managed restart or release. Private data and access remain.")
         elif row["hold"]:
             notes.append("On hold. Managed restarts blocked. External access remains.")
             if data["detail"] and not {"recovery", "adoption"}.intersection(row["reasons"]):
-                notes.append(f"Restore stopped with buzz-server release {row['id']}")
+                notes.append(f"Restore stopped with\n  buzz-server release {row['id']}")
         if data["detail"] or verbose:
-            notes.extend(detail(row, data))
+            notes.extend(detail(row, data, verbose=verbose, pending=pending))
         else:
             if row["service"] == "active":
                 diag = row["diagnostics"]
-                notes.append("Relay " + signal(diag["relay"], data["as_of"]) +
-                             "   Reply " + signal(diag["reply"], data["as_of"]))
+                report = "Relay " + signal(diag["relay"], data["as_of"])
+                if not pending and not diag["reply"]["stale"]:
+                    report += "   Reply " + signal(diag["reply"], data["as_of"])
+                notes.append(report)
             if row["login"]["deadline"] is not None:
                 notes.append(f"Operator login reminder {stamp(row['login']['deadline'])}")
-        step = next_step(row)
-        if step:
-            notes.append("> " + step)
         for note in notes:
-            lines.append(textwrap.fill(note, width=width, initial_indent="    ", subsequent_indent="      ",
-                                       break_long_words=False, break_on_hyphens=False))
+            lines.append(wrap(textwrap.indent(note, "    "), width=width))
     if data["agents"]:
-        lines.extend(("", "Local snapshot only. No login or reply tested."))
+        lines.extend(("", wrap("Local snapshot only. No login or reply tested.", width=width)))
         if not data["detail"]:
-            lines.append(f"For evidence, versions and account access, run buzz-server fleet {data['agents'][0]['id']}")
+            lines.append(f"For details on one agent, try\n  buzz-server fleet {data['agents'][0]['id']}")
     return "\n".join(lines)

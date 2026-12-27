@@ -25,13 +25,16 @@ SYSTEM_PATH = '/usr/local/bin:/usr/bin:/bin'
 NAMES = ('buzz', 'buzz-acp', 'goose')
 ROLES = {'buzz': 'relay operations and profile inspection', 'buzz-acp': 'Buzz to ACP adapter', 'goose': 'inference harness; configure separately'}
 ACP_FLAGS = ('--system-prompt-file', '--agent-command', '--agent-args', '--model', '--permission-mode', '--respond-to', '--session-title', '--config')
+# The selected sender gate depends on verified-author subscription semantics,
+# not merely on a matching --help banner. Requalify these bytes before changing.
+SELECTED_ACP = (18202248, '1f28f3f10db958044aa4c5beac84138aaa7c12c506361f02fdb3b5d6ed745766')
 PACKAGES = (
     dict(name='buzz', version='desktop-v0.5.30',
          url='https://github.com/block/buzz/releases/download/desktop-v0.5.30/Buzz_0.5.30_amd64.deb',
          size=120825052, sha256='1834e4db989637a800e481d48ea2d0a743d31d62bcb9d0361ca8d253828324d6',
          member_sha256={'buzz': '714fadf286eea505bbb565b8b63e90b2338607466e47feac109dbfefc38489bb',
-                        'buzz-acp': '1f28f3f10db958044aa4c5beac84138aaa7c12c506361f02fdb3b5d6ed745766'},
-         members={'usr/bin/buzz': ('buzz', 18855512), 'usr/bin/buzz-acp': ('buzz-acp', 18202248)}),
+                        'buzz-acp': SELECTED_ACP[1]},
+         members={'usr/bin/buzz': ('buzz', 18855512), 'usr/bin/buzz-acp': ('buzz-acp', SELECTED_ACP[0])}),
     dict(name='goose', version='v1.60.2',
          url='https://github.com/aaif-goose/goose/releases/download/v1.60.2/goose-x86_64-unknown-linux-gnu.tar.gz',
          size=63566822, sha256='5f6e463621a8428617ae4870eecee7a00a253e9bbfccb6340dfaa4f0ec2aaf32',
@@ -240,11 +243,14 @@ def probe(path, argv, flags, home):
 def acquire(package, stage, *, show_progress=False):
     asset = stage / ('asset.deb' if package['name'] == 'buzz' else 'asset.tar.gz')
     if show_progress:
-        print(f"Downloading pinned {package['name']} {package['version']}.", file=sys.stderr, flush=True)
+        from .terminal import cue
+        tools = "buzz and buzz-acp" if package["name"] == "buzz" else "Goose"
+        message = f"Downloading the {tools} command-line tools." if package["name"] == "buzz" else "Downloading Goose."
+        print(cue(message, "progress", stream=sys.stderr), file=sys.stderr, flush=True)
     download(package, asset)
     # Defense in depth before invoking even the fixed OS archive reader.
     if show_progress:
-        print(f"Verifying and staging {package['name']}.", file=sys.stderr, flush=True)
+        print(cue(f"Checking {tools} before installation.", "progress", stream=sys.stderr), file=sys.stderr, flush=True)
     verify(asset, package)
     archive = asset
     if package['name'] == 'buzz':
@@ -395,9 +401,12 @@ def install(store, *, opted, skip, structured, verbose=False):
         current = paths(store.root)
     approved = NAMES if opted else tuple(n for n in NAMES if current[n] is None)
     if approved and not skip and not opted and not structured and interactive():
-        print("Missing worker tools: " + ", ".join(approved) + ".", file=sys.stderr)
-        print("I'll download verified versions from GitHub for this login.\n"
-              "Agents can reuse them. No sudo or service changes.", file=sys.stderr)
+        from .terminal import cue, wrap
+        print("\n" + cue("Missing worker tools · " + ", ".join(approved), "heading", stream=sys.stderr), file=sys.stderr)
+        print(wrap("I'll get the command-line tools from GitHub and verify them for this login. "
+                   "No sudo or service changes."), file=sys.stderr)
+        if {"buzz", "buzz-acp"}.intersection(approved):
+            print(wrap("Buzz Desktop won't be installed."), file=sys.stderr)
         if verbose:
             for name in NAMES:
                 package = next(p for p in PACKAGES if any(n == name for n, _ in p['members'].values()))
@@ -406,7 +415,8 @@ def install(store, *, opted, skip, structured, verbose=False):
                     print(f"    {package['url']} ({package['version']}) -> {store.root / 'tools/bin' / name}", file=sys.stderr)
             print("Managed downloads require Ubuntu 24.04 or 26.04 amd64.", file=sys.stderr)
         try:
-            opted = input('Install missing tools? [Y/n] ').strip().lower() in ('', 'y', 'yes')
+            print(file=sys.stderr)
+            opted = input(cue('Install missing tools? [Y/n]', 'question') + ' ').strip().lower() in ('', 'y', 'yes')
         except EOFError:
             opted = False
     if opted and not skip:
@@ -428,6 +438,8 @@ def install(store, *, opted, skip, structured, verbose=False):
                             if any(name in missing for name, _ in package['members'].values()):
                                 sub = private_dir(staged / package['name'])
                                 if not structured and interactive():
+                                    if verbose:
+                                        print(f"  Archive · {package['name']} {package['version']}", file=sys.stderr)
                                     acquire(package, sub, show_progress=True)
                                 else:
                                     acquire(package, sub)

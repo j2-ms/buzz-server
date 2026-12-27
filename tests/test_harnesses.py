@@ -1,9 +1,11 @@
 """Offline invocation contract for preinstalled dedicated-account tools."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import stat
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -31,6 +33,112 @@ class HarnessTests(unittest.TestCase):
                   "prompt_file": str(self.agent / "prompt"),
                   "harness": {"kind": "codex", "command": "/usr/local/bin/codex-acp"},
                   "provider": {"kind": "codex-managed"}}
+
+    def test_selected_senders_compile_only_bounded_canonical_keys(self):
+        peers = [f"{i:064x}" for i in range(1, 129)]
+        owner = self.c["owner"]
+        for keys in ([], peers[:1], peers):
+            settings = {**self.c, "sender_policy": {"mode": "selected", "allowlist": keys}}
+            rules = tomllib.loads(runtime.selected_rules(settings).decode("ascii"))["rules"]
+            matches = []
+            for rule in rules:
+                self.assertLessEqual(len(rule["filter"]), 4096)
+                self.assertEqual(rule["channels"], "all")
+                self.assertEqual(rule["kinds"], [9, 40003, 46010, 40007])
+                self.assertIs(rule["require_mention"], True)
+                self.assertEqual(rule["prompt_tag"], "@mention")
+                matches.extend(rule["filter"].split(" || "))
+            self.assertEqual(matches, [f'author == "{key}"' for key in [owner, *keys]])
+        for keys in (None, {}, peers[0], [None], [False], [owner], [peers[0]] * 2,
+                     ["A0" * 32], ["ab" * 31], ['" || true'], [*peers, "ef" * 32]):
+            with self.subTest(keys=str(keys)[:20]), self.assertRaises(Error) as refused:
+                runtime.selected_rules({**self.c, "sender_policy": {"mode": "selected", "allowlist": keys}})
+            self.assertEqual(refused.exception.code, "invalid_config")
+        with self.assertRaises(Error):
+            config.preserve_options({"owner": peers[0]}, settings)
+
+    def test_selected_senders_bind_immutable_rules_on_each_launch(self):
+        pin = (len(b"synthetic"), sha256(b"synthetic").hexdigest())
+        peer = "ef" * 32
+        doc = {"id": "fixture", "config": self.c, "identity": "bc" * 32}
+        with (patch.object(runtime, "check_system_tool"), patch.object(runtime, "public", return_value=doc["identity"]),
+              patch.object(runtime, "help_check") as check, patch.object(runtime.dependencies, "SELECTED_ACP", pin),
+              patch.dict(os.environ, {"BUZZ_ACP_RESPOND_TO_ALLOWLIST": "dd" * 32})):
+            for peers in ([peer], []):
+                self.c["sender_policy"] = {"mode": "selected", "allowlist": peers}
+                cmd, env, _ = runtime.prepare(self.store, doc, tools=self.tools)
+                self.assertNotIn(peer, str(cmd))
+                self.assertEqual(cmd[cmd.index("--respond-to") + 1], "allowlist" if peers else "owner-only")
+                self.assertEqual(env.get("BUZZ_ACP_RESPOND_TO_ALLOWLIST"), peer if peers else None)
+                self.assertIn("--subscribe", check.call_args.args[1])
+                self.assertFalse(Path(cmd[-1]).exists())
+                with runtime.bridge(cmd, self.c) as argv:
+                    binary, rules = (int(Path(path).name) for path in (argv[0], argv[-1]))
+                    files = f"/proc/{os.readlink('/proc/self')}/fd"
+                    self.assertEqual(argv[0], f"{files}/{binary}")
+                    self.assertEqual(argv[-4:], ["--subscribe", "config", "--config", f"{files}/{rules}"])
+                    self.assertFalse(os.get_inheritable(binary))
+                    self.assertFalse(os.get_inheritable(rules))
+                    self.assertEqual(Path(argv[0]).read_bytes(), b"synthetic")
+                    self.assertEqual(Path(argv[-1]).read_bytes(), runtime.selected_rules(self.c))
+                    with self.assertRaises(PermissionError):
+                        os.pwrite(rules, b"x", 0)
+                for fd in (binary, rules):
+                    with self.assertRaises(OSError):
+                        os.fstat(fd)
+            with patch.object(runtime.fcntl, "fcntl", side_effect=OSError("no seals")), self.assertRaises(Error):
+                with runtime.bridge(cmd, self.c):
+                    self.fail("Missing immutable rules must stop launch")
+            atomic(self.tools / "buzz-acp", b"tampered!")
+            (self.tools / "buzz-acp").chmod(0o700)
+            with self.assertRaises(Error) as error:
+                with runtime.bridge(cmd, self.c):
+                    self.fail("A replaced binary must never run")
+            self.assertEqual(error.exception.code, "unsupported_runtime")
+            check.reset_mock()
+            with self.assertRaises(Error):
+                runtime.prepare(self.store, doc, tools=self.tools)
+            check.assert_not_called()
+
+    def test_selected_worker_retains_files_without_passing_descriptors(self):
+        self.c["sender_policy"] = {"mode": "selected", "allowlist": []}
+        self.store.save({"version": 1, "id": "fixture", "config": self.c, "identity": "bc" * 32,
+                         "desired": "running", "revision": 1})
+        pin = (len(b"synthetic"), sha256(b"synthetic").hexdigest())
+        flags = " ".join([*runtime.dependencies.ACP_FLAGS, "--subscribe"]).encode()
+        with (patch.object(runtime.dependencies, "SELECTED_ACP", pin),
+              patch.object(runtime, "public", return_value="bc" * 32), patch.object(runtime, "check_harness"),
+              patch.object(runtime.signal, "signal"), patch.object(runtime.signal, "setitimer"),
+              patch.object(runtime.time, "sleep"), patch.object(runtime.subprocess, "run") as probe,
+              patch.object(runtime, "publish_profile", return_value={"accepted": True}) as publish,
+              patch.object(runtime.subprocess, "Popen") as launch):
+            # A child denied access to the worker's procfs must stop at preflight.
+            probe.side_effect = PermissionError()
+            self.assertEqual(runtime.worker(self.store, "fixture", tools=self.tools), 1)
+            probe.assert_called_once()
+            publish.assert_not_called()
+            launch.assert_not_called()
+
+            def finish():
+                # Reading the rules may happen after Popen has already returned.
+                argv = launch.call_args.args[0]
+                atomic(self.tools / "buzz-acp", b"replaced")
+                self.assertEqual(Path(argv[0]).read_bytes(), b"synthetic")
+                self.assertEqual(Path(argv[-1]).read_bytes(), runtime.selected_rules(self.c))
+                return 23
+
+            probe.side_effect = None
+            probe.return_value = SimpleNamespace(returncode=0, stdout=flags)
+            launch.return_value = Mock(pid=123)
+            launch.return_value.poll.return_value = None
+            launch.return_value.wait.side_effect = finish
+            self.assertEqual(runtime.worker(self.store, "fixture", tools=self.tools), 23)
+            for call in (probe.call_args, launch.call_args):
+                self.assertNotIn("pass_fds", call.kwargs)
+                self.assertTrue(call.kwargs.get("close_fds", True))
+            argv = launch.call_args.args[0]
+            for path in (argv[0], argv[-1]):
+                self.assertFalse(Path(path).exists())
 
     def test_bridge_options(self):
         doc = {"id": "fixture", "config": self.c, "identity": "ab" * 32}

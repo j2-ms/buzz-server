@@ -41,7 +41,9 @@ Other agents can also trust a signed profile as evidence of a same-owner
 sender, including in DMs. The configured inbound [sender policy](quickstart.md#sender-policy)
 stays unchanged. The [thread reply tool](harnesses.md)
 also accepts a peer whose signed profile carries a full grant from the
-configured owner, even under the default owner-only policy. Under [NIP-IA](https://github.com/block/buzz/blob/desktop-v0.5.30/docs/nips/NIP-IA.md),
+configured owner under the default owner-only policy. A receiver using
+`selected` also requires that peer's exact key on its list.
+Under [NIP-IA](https://github.com/block/buzz/blob/desktop-v0.5.30/docs/nips/NIP-IA.md),
 the owner may request archival using the latest attested profile even
 after the cutoff. That changes discovery on the participating relay.
 

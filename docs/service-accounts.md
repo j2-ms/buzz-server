@@ -41,11 +41,11 @@ permissions. Review what the account can reach, including network services.
 Anyone able to execute as the dedicated UID can read its prompts, keys
 and credentials.
 
-**Sharing the host?** Separate logins don't limit memory, swap, CPU or
-the number of processes a worker can start. Buzz Server doesn't configure
-or verify per-worker budgets. A manual systemd override blocks management.
-If you need enforceable limits, settle that with the administrator before
-the first start, including for an adopted agent.
+**Sharing the host?** Agree on memory, swap, CPU and task ceilings with your
+administrator. After creation or adoption staging, [set the worker's
+limits](limits.md) while it's stopped. Check them after the first start
+with `buzz-server limits show assistant`. A manual systemd override
+blocks management.
 
 ### Create and check the stopped service
 
@@ -113,9 +113,32 @@ administrator.
 - For [Iron Proxy](iron.md), keep Pi stopped and skip direct sign-in.
   Follow the protected route through first start and traffic verification.
 
-Dedicated agents use explicit stop and start in place of `restart`.
-Use [status](#diagnose-a-silent-agent) for diagnostics. Dedicated
-`logs` is unavailable.
+### Restart the same worker
+
+Wait for active work to finish. A restart can interrupt a reply.
+
+```sh
+buzz-server restart assistant
+```
+
+This requests one stop, verifies that the service is disabled and its
+processes have exited, then starts the same identity with its selected
+worker, instructions and access rules. It enables automatic starts at
+boot, even if the agent was stopped. Use `buzz-server stop assistant`
+to leave it offline. A hold or unfinished change can block a restart.
+
+If the stop cannot be confirmed, the CLI requests no start. If startup
+or your terminal connection fails, check before retrying. Systemd may
+still be trying to start the service.
+
+```sh
+buzz-server status assistant --verbose
+```
+
+An older reply cannot verify the new process. [Check a fresh
+reply](first-reply.md) when you need that assurance. Use
+[status](#diagnose-a-silent-agent) for diagnostics. Dedicated `logs`
+is unavailable.
 
 ### Maintain an existing agent
 
@@ -155,6 +178,13 @@ The CLI compares local tools with the exact platform pins, fetches missing
 or unverifiable packages and stages a separate worker and tool set before
 stopping the service. Identity, configuration, harness setup and private
 state remain. Host-installed Pi, pi-acp and Node stay in place.
+
+With [`selected` senders](quickstart.md#sender-policy), a worker switch checks
+the candidate's support and pinned `buzz-acp` before replacing the service.
+An older worker that supports `allowlist` alone cannot enforce `selected`.
+Rollback to that worker is refused. Keep the current worker and ask the host
+administrator to verify the pinned tools if the check fails. Changing to
+`owner-only` would let every verified same-owner peer wake the agent.
 
 Check the **selected worker** and its bundled Buzz and Goose versions.
 For a running agent also check **running worker**, the same public key
@@ -278,6 +308,12 @@ credentials, home and work files, staged worker and tools, approved prompts,
 operator binding and removal proof. The ID stays reserved. Delete leaves the
 Linux account and past Buzz messages intact. Revoke external access
 separately. The CLI does not read retained credentials to verify deletion.
+
+If you also need to remove the retired signing key from this host, use
+`buzz-server purge preview assistant`. Follow the [irreversible local
+removal procedure](purge.md) while the original binding and account are
+still available. Compare the complete public key with your retirement
+record. Keep rollback and transfer copies protected separately.
 
 Uninstall refuses attached, incomplete, corrupt or unverifiably removed
 dedicated bindings. Finish delete first. Verified deleted bindings retain

@@ -4,6 +4,7 @@ import secrets
 import time
 
 from . import account_lifecycle as lifecycle
+from . import limits, resource_limits
 from . import adoption_record, hold, move, pi, recovery_data, recovery_deployment as deployment
 from .account_commands import Commands
 from .account_deployment import digest
@@ -11,7 +12,7 @@ from .account_supervisor import AccountSystemd
 from .accounts import Bindings, account, binding_for
 from .errors import Error
 from .recovery_cli import argument, register, render, report
-from .recovery_record import (FINAL, MISMATCH, Receipt, code, encode, load_file, pending,
+from .recovery_record import (FINAL, MISMATCH, Receipt, check_completion, code, encode, load_file, pending,
                               plan, require, validate)
 from .storage import Store, atomic, write_json
 
@@ -22,7 +23,7 @@ def busy(ident):
 
 def guard(store, args):
     """Called under the ordinary mutation lock, including on create retries."""
-    if args.operation in {"status", "show", "stop"}:
+    if args.operation in {"status", "show", "stop"} or args.operation == "limits" and args.limits_operation == "show":
         return
     bindings = Bindings(store)
     token = None
@@ -114,6 +115,7 @@ def rehearse(args, store, bindings):
         move.check_target(commands)
         return {"id": args.id, "account": args.account, "step": "checked", "reserved": False, "vacant": True}
     backup = validate(load_file(args.backup), args.id, receiving=True)
+    resource_limits.require_available(backup.get("limits"))
     adoption_record.require_available(bindings, binding, backup["identity"])
     host = move.destination_id(binding)
     require(host != backup["source"], "Choose a clean destination distinct from the source.")
@@ -143,6 +145,8 @@ def reserve(bindings, binding, receipt):
     route = load_file(receipt.folder / "local-route.json")
     doc = {"version": 1, "id": binding.id, "identity": backup["identity"], "revision": 1,
            "phase": "creating", "harness": "pi", "desired": "stopped", "recovery": backup["attempt"]}
+    if "limits" in backup:
+        doc["limits"] = backup["limits"]
     if route is not None:
         doc["iron"] = route
     deployment.check_route(doc, backup["iron_required"])
@@ -236,14 +240,7 @@ def retire(args, manager, doc, receipt):
     if receipt.step != "retiring":
         require(receipt.step == ("saved" if receipt.source else "excluded"), busy(doc["id"]))
         proof = load_file(args.proof)
-        require(isinstance(proof, dict) and type(proof.get("version")) is int
-                and digest(proof.get("host"), 64) and digest(proof.get("reply"), 64)
-                and proof["host"] != record["host"]
-                and (receipt.source or proof["host"] == receipt.backup["source"])
-                and proof == {"version": 1, "attempt": record["attempt"], "backup": record["backup"],
-                              "role": "destination" if receipt.source else "source",
-                              "host": proof["host"], "reply": proof["reply"]},
-                "The completion receipt does not match this move. Keep this copy held.")
+        check_completion(receipt, proof)
         write_json(receipt.folder / "accepted.json", proof)
         receipt.mark("retiring")
     if "retired" not in doc:
@@ -263,6 +260,7 @@ def trial_state(manager, doc, receipt, *, enabled=False):
             and (receipt.step == "starting" or previous and previous["invocation"] == token),
             f"Trial worker changed or is not ready. Check buzz-server recover status {doc['id']}. "
             "Stop it explicitly before retrying recovery start.")
+    resource_limits.require_active(manager.supervisor, state)
     return state
 
 
@@ -278,6 +276,7 @@ def start(args, manager, doc, receipt):
     require(args.destination_excluded if receipt.source else args.source_excluded,
             "Confirm exclusion of the other host and all copies before starting this one.")
     require(doc["desired"] == "stopped", "Check recovery status. Use resume to inspect an uncertain start, or stop explicitly.")
+    resource_limits.require_available(manager.supervisor.limits)
     manager.supervisor.require_disabled(manager.supervisor.inspect())
     if receipt.step in {"restored", "rolled_back"}:
         require(not args.accept_trial_state, "A first trial requires the intact restored files.")
@@ -297,6 +296,9 @@ def start(args, manager, doc, receipt):
     try:
         manager.start(doc, trial=True, report=False)
     except Error as error:
+        if error.code == "limits_unverified":
+            raise Error(error.code, f"{error}\nKeep all other copies offline. Before a new trial, check\n"
+                        f"  buzz-server recover status {doc['id']}") from None
         raise Error(error.code, f"Trial startup unconfirmed. Run buzz-server recover status {doc['id']}. "
                     "Inspect the worker and use recover resume to observe it without starting again.") from None
     observe(manager, doc, receipt)
@@ -351,8 +353,10 @@ def proceed(args, store, bindings, receipt):
     require(doc["identity"] == backup["identity"] and doc.get("harness") == "pi")
     if receipt.step in FINAL and action == "resume":
         return report(backup, receipt=receipt)
+    limits.guard(doc)
     if receipt.step not in FINAL | {"excluding", "excluded", "retiring"}:
         require(doc["revision"] == (backup["revision"] if receipt.source else 1))
+        require(doc.get("limits") == backup.get("limits"), "Resource limits changed. Keep both copies offline and check the approved backup.")
     deployment.check_route(doc, backup["iron_required"])
     manager = lifecycle.Lifecycle(store, binding, interactive=not args.json, doc=doc)
     manager.deployment.guard(None)

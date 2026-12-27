@@ -6,8 +6,9 @@ import zipfile
 
 MODULES = ("__init__", "config", "errors", "identity", "iron_route", "observations", "pi", "profile", "reply_tool", "runtime", "storage")
 PACKAGED_TARGET = None
+PACKAGED_INIT = None
 TOOL_FUNCTIONS = ("refused", "bin_dir", "resolve", "child_path")
-TOOL_CONSTANTS = ("SYSTEM_PATH", "NAMES", "FAILURE")
+TOOL_CONSTANTS = ("SYSTEM_PATH", "NAMES", "FAILURE", "ACP_FLAGS", "SELECTED_ACP")
 ENTRY = b'''"""Worker only: no operator management commands."""
 import os
 from pathlib import Path
@@ -47,6 +48,8 @@ def source(name):
     import importlib.util
     if name == "account_target" and PACKAGED_TARGET is not None:
         return PACKAGED_TARGET
+    if name == "__init__" and PACKAGED_INIT is not None:
+        return PACKAGED_INIT
     spec = importlib.util.find_spec("buzz_server." + name)
     value = spec.loader.get_source("buzz_server." + name)
     if value is None:

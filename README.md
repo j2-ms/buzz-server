@@ -52,6 +52,8 @@ to resume an approved setup with the same key.
 [Other setup options](docs/quickstart.md#choose-an-account) include
 [Goose](https://github.com/aaif-goose/goose), using your own account
 without sudo, native sign-in and configuration files.
+If you already have approved Pi instructions, [prepare and verify the
+files offline](docs/inputs.md) before creating an identity or moving a key.
 
 ## Manage agents on the host
 
@@ -60,10 +62,12 @@ Run `buzz-server` when you come back. Use your agent's ID in place of
 
 | I want to… | Run |
 | --- | --- |
+| Find the right agent | `buzz-server list` |
 | See whether Scout is running and which instructions are active | `buzz-server status scout` |
 | [Check a reply after signing out](docs/first-reply.md#return-to-the-terminal) | `buzz-server check scout` |
 | Stop Scout, including after a reboot | `buzz-server stop scout` |
 | Start Scout again | `buzz-server start scout` |
+| Wait for work to finish, then restart Scout and enable automatic starts | `buzz-server restart scout` |
 | See who needs attention | `buzz-server fleet --attention` |
 | Add another agent with its own account and API key | `buzz-server setup` |
 
@@ -82,6 +86,8 @@ before relying on the counts.
 | I want to… | Where to start |
 | --- | --- |
 | Take an agent offline | [Stop or hold it](docs/fleet.md#block-restarts-for-one-agent). Releasing a hold restores the service **stopped**. |
+| Restrict who can start a turn | [Choose the owner and selected keys](docs/quickstart.md#sender-policy) |
+| Cap memory, swap, CPU or tasks | [Set limits for a dedicated worker and its children](docs/limits.md) |
 | Catch failures after logout | [Preview monitoring](docs/monitor.md) and [test the handover](docs/monitor.md#cutover-drill) before retiring old alerts. |
 | Renew access | [Set a reminder](docs/fleet.md#plan-sign-ins-through-monday) · [Work through sign-ins privately](docs/renew.md) |
 | Update the host | [Update the CLI](docs/releases.md#update-the-cli) · [Upgrade one worker or record its version](docs/service-accounts.md#maintain-an-existing-agent) · [Preview a batch and test a pilot](docs/maintenance.md) |
@@ -89,6 +95,7 @@ before relying on the counts.
 | Resume after a disconnect | [Sign-ins](docs/renew.md#after-a-disconnect) · [Worker upgrades](docs/maintenance.md#reconnect-or-undo) · [Charters](docs/charters.md#interrupt-resume-or-undo) · [Pi recovery](docs/recover.md#if-interrupted) |
 | Keep a standalone `buzz-acp` identity on a new host | [Adopt it on Pi](docs/adopt.md) · [Return to the original worker](docs/adopt.md#return-to-the-original) |
 | Back up or move an identity | [Dedicated Pi](docs/recover.md) · [Dedicated Goose](docs/recovery.md) · [Offline legacy Desktop Goose](docs/move.md) |
+| Retire an identity | [Delete and retain private data](docs/service-accounts.md#retire-a-dedicated-agent) · [Review permanent local removal separately](docs/purge.md) |
 | Show an owner in Buzz | [Compare a profile-only grant with full ownership](docs/enrollment.md#before-signing) before signing. |
 | Run with Desktop closed | [Check what works today and whether you can replace `buzz-acp`](docs/hosted-agents.md). |
 

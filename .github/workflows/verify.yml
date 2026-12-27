@@ -40,6 +40,8 @@ jobs:
         run: |
           test "$(id -u)" != 0
           PYTHONPATH=tests /usr/bin/python3 -B -m unittest test_worker_payload.WorkerPayloadTests.test_packaged_reader_accepts_real_systemd_credential -v
+      - name: Verify dedicated limits in isolated transient services
+        run: timeout 45s /usr/bin/python3 -IB scripts/acceptance_limits.py --disposable
       - name: Verify release build and version agreement
         run: |
           set -euo pipefail
@@ -81,6 +83,13 @@ jobs:
           sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
             -p PrivateNetwork=yes -p MemoryMax=1G -p TasksMax=256 -p CPUQuota=150% -p RuntimeMaxSec=120 \
             /usr/bin/python3 -IB "$PWD/scripts/acceptance_sessions.py" --disposable --tools "$BUZZ_FIXTURE_TOOLS"
+      - name: Check signed sender selection before queuing and at the ACP turn boundary
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 4
+        run: |
+          sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
+            -p PrivateNetwork=yes -p NoNewPrivileges=yes -p MemoryMax=1G -p TasksMax=128 -p CPUQuota=100% -p RuntimeMaxSec=180 \
+            /usr/bin/python3 -IB "$PWD/scripts/acceptance_senders.py" --disposable --tools "$BUZZ_FIXTURE_TOOLS"
       - name: Verify shared charters and offline rollback through signed loopback replies
         if: github.event_name == 'pull_request'
         timeout-minutes: 4

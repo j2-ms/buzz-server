@@ -110,7 +110,9 @@ a valid [ownership grant](enrollment.md). The profile may carry full
 ownership or a permanent or unexpired profile-only grant. For allowlisted
 senders and `anyone`, the tool queries signed kind-39000 channel metadata.
 Direct messages and unresolved channels require the principal or a verified
-same-owner agent.
+same-owner agent. With [`selected` senders](quickstart.md#sender-policy), every
+peer must also appear on the receiver's list, including a verified same-owner
+agent. The bridge applies the same restriction before queueing a new turn.
 The tool cannot prove an allowed message is the most
 recent one. Its authorization covers **any matching parent** the agent can
 read. The existing harness can have other tools and retains the service

@@ -519,21 +519,20 @@ def describe(report, *, verbose=False, retry=True):
     if report["missing"]:
         lines.append("Need " + ", ".join(report["missing"]) + ".")
     if impact := report.get("impact"):
+        lines.append("Installing shared Pi tools affects the whole host. Check with other operators first.")
         if impact["pi_workers"]:
             lines.append("Your Pi workers share these tools: " + ", ".join(impact["pi_workers"]) + ".")
         if impact["possible_node_workers"]:
             lines.append("Other workers may use Node.js: " + ", ".join(impact["possible_node_workers"]) + ".")
         if impact.get("state_missing"):
-            lines.append("No saved worker inventory here. Check with others before changing this host.")
+            lines.append("No saved worker inventory here.")
         elif not impact["complete"]:
-            lines.append("I couldn't check every worker. Check buzz-server fleet before changing shared tools.")
-        else:
-            lines.append("Changes affect the whole host. Check with other operators too.")
+            lines.append("I couldn't check every worker. Before installing, run\n  buzz-server fleet")
     if report["blocked"]:
         lines.append("Ask your host administrator to review these checks. Existing tools stay in place.")
         lines.extend("  " + message for message in report["blocked"])
         if retry:
-            lines.append("Then try again with buzz-server prepare.")
+            lines.append("Then try again with\n  buzz-server prepare")
     if verbose:
         for name in report["found"]:
             check = report.get("checks", {}).get(name, {})
@@ -655,7 +654,7 @@ def prepare(*, verbose=False, state_dir=None):
     if report["ready"]:
         return True
     terminal.require_terminal()
-    terminal.say(describe(report, verbose=verbose))
+    terminal.say(describe(report, verbose=verbose), kind="heading")
     terminal.say("Node.js runs Pi. The pi-acp adapter connects Pi to Buzz.")
     kinds = needed(report)
     if kinds:

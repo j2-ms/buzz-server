@@ -46,7 +46,9 @@ class Acceptance:
         for name in ("home", "run", "config", "data", "config/systemd", "config/systemd/user", "fixture"):
             (root / name).mkdir(mode=0o700, parents=True, exist_ok=True)
         self.state = root / "data/buzz-server"
-        self.binary = root / "install/bin/buzz-server"
+        # Exercise a prefix that systemd rejects as an executable name.
+        self.prefix = root / ("operator's install" if releases else "install")
+        self.binary = self.prefix / "bin/buzz-server"
         self.transcript = []
 
     def launch(self, command, name):
@@ -158,10 +160,10 @@ class Acceptance:
                 subprocess.run([sys.executable, str(SOURCE / "scripts/build_release.py"), "--version", number,
                                 "--output", str(output)], env=self.env, check=True, timeout=15)
                 self.artifacts.append(output)
-            subprocess.run([sys.executable, "-I", str(self.artifacts[0]), "install", "--prefix", str(self.root / "install")],
+            subprocess.run([sys.executable, "-I", str(self.artifacts[0]), "install", "--prefix", str(self.prefix)],
                            env=self.env, check=True, timeout=15)
         else:
-            subprocess.run([sys.executable, str(SOURCE / "scripts/install.py"), "--prefix", str(self.root / "install")], env=self.env, check=True)
+            subprocess.run([sys.executable, str(SOURCE / "scripts/install.py"), "--prefix", str(self.prefix)], env=self.env, check=True)
         units = self.root / "config/systemd/user"
         units.chmod(0o755)
         for name in ("default.target", "basic.target", "shutdown.target", "exit.target"):
@@ -220,7 +222,7 @@ class Acceptance:
         retained.write_bytes(b"synthetic private state")
         new_prefix = self.root / "replacement prefix"
         if self.releases:
-            new_prefix = self.root / "install"
+            new_prefix = self.prefix
             old_unit = (units / "buzz-server-disposable.service").read_bytes()
             old_pid = pid
             subprocess.run([sys.executable, "-I", str(self.artifacts[1]), "install", "--prefix", str(new_prefix)],
@@ -327,7 +329,7 @@ class Acceptance:
             assert not self.binary.exists()
             assert not (units / "buzz-server-disposable.service").exists()
             assert (self.state / "agents/disposable/identity.key").read_bytes() == retained
-            subprocess.run([sys.executable, "-I", str(self.artifacts[0]), "install", "--prefix", str(self.root / "install")],
+            subprocess.run([sys.executable, "-I", str(self.artifacts[0]), "install", "--prefix", str(self.prefix)],
                            env=self.env, check=True, timeout=15)
             assert self.run("version")["version"] == "1.0.0"
             assert self.run("start", "disposable")["identity"] == identity

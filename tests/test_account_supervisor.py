@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import shlex
 from types import SimpleNamespace
 import tempfile
 import unittest
@@ -36,9 +37,12 @@ class FakeCommands:
 
     def show(self, properties):
         if not self.loaded:
-            return b"LoadState=not-found\nDropInPaths=\nFragmentPath=\nActiveState=inactive\nMainPID=0\nControlGroup=\n"
+            return self.missing(self.binding.service, properties)
         definition = dict(line.split("=", 1) for line in self.loaded_definition.decode().splitlines() if "=" in line)
         s = {p: "" for p in properties}
+        for key in ("NRestarts", "ExecMainPID", "ExecMainStartTimestampMonotonic", "ExecMainCode", "ExecMainStatus"):
+            if key in s:
+                s[key] = "0"
         s.update(Id=self.binding.service, LoadState="loaded", ActiveState="active" if self.active else "inactive",
                  SubState="running" if self.active else "dead", MainPID="23" if self.active else "0",
                  FragmentPath=str(self.unit_path), UnitFileState="enabled" if self.enabled else "disabled",
@@ -48,6 +52,22 @@ class FakeCommands:
                  Environment="PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=" + self.binding.home,
                  ExecStart="{ path=/usr/bin/python3 ; argv[]=" + definition["ExecStart"].removeprefix(":") +
                            " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }")
+        if "ExecStartPre" in definition:
+            command = " ".join(shlex.split(definition["ExecStartPre"].removeprefix(":")))
+            s["ExecStartPre"] = ("{ path=/usr/bin/python3 ; argv[]=" + command +
+                                 " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }")
+            for prop in ("ExecStart", "ExecStartPre"):
+                s[prop + "Ex"] = s[prop].replace("ignore_errors=no", "flags=no-env-expand")
+            s.update(Slice="system.slice", Delegate="no")
+            for prop in ("TasksMax", "MemoryMax", "MemorySwapMax"):
+                if prop in definition:
+                    s[prop] = definition[prop]
+            if "CPUQuota" in definition:
+                percent = int(definition["CPUQuota"].removesuffix("%"))
+                s["CPUQuotaPerSecUSec"] = f"{percent * 10}ms" if percent < 100 else f"{percent / 100:.6f}s"
+                s["CPUQuotaPeriodUSec"] = definition["CPUQuotaPeriodSec"]
+            if self.active:
+                s.update(ControlGroup="/system.slice/" + self.binding.service, InvocationID="d7" * 16)
         s.update(self.overrides)
         # systemctl 255's structured-array printer emits no line for an
         # empty hook list or EnvironmentFiles, even with --all.
@@ -56,6 +76,14 @@ class FakeCommands:
         return ("\n".join(k + "=" + v for k, v in s.items()
                           if v is not None and (v or not self.omit_empty_structured
                                                 or k not in omitted_when_empty)) + "\n").encode()
+
+    @staticmethod
+    def missing(service, properties):
+        state = dict(Id=service, LoadState="not-found", DropInPaths="", FragmentPath="", ActiveState="inactive",
+                     SubState="dead", MainPID="0", ControlGroup="", Job="", UnitFileState="", Result="success",
+                     InvocationID="", NRestarts="0", ExecMainPID="0", ExecMainStartTimestampMonotonic="0",
+                     ExecMainCode="0", ExecMainStatus="0")
+        return "".join(f"{key}={state[key]}\n" for key in properties if key in state).encode()
 
     def reload(self):
         self.effect("reload")
@@ -198,9 +226,19 @@ class AccountSupervisorTests(unittest.TestCase):
         self.commands.fail = None
         self.supervisor.install()
         self.assertIn("unlink-stage", self.commands.effects)
+        self.assertEqual(self.commands.effects.count("stage"), 1)
         self.assertEqual(set(self.commands.files), {self.commands.unit_path})
         self.assertFalse(self.supervisor.journal.exists())
         self.supervisor.inspect()
+
+    def test_install_journal_cannot_overwrite_unknown_root_stage(self):
+        write_json(self.supervisor.journal, {"version": 1, "operation": "install"})
+        for content in (b"foreign", self.supervisor.content()[:-1]):
+            self.commands.files[self.commands.stage_path] = content
+            with self.assertRaises(Error):
+                self.supervisor.install()
+            self.assertEqual(self.commands.files, {self.commands.stage_path: content})
+            self.assertFalse(self.commands.effects)
 
     def test_published_unit_retry_finishes_reload_and_stage_cleanup(self):
         self.commands.fail = "reload"

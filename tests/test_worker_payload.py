@@ -81,7 +81,10 @@ class WorkerPayloadTests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             with zipfile.ZipFile(io.BytesIO(p.stdout)) as worker:
                 self.assertNotIn("buzz_server/cli.py", worker.namelist())
-                self.assertIn(b"1.0.0", worker.read("buzz_server/__init__.py"))
+                header = worker.read("buzz_server/__init__.py")
+                self.assertIn(b"1.0.0", header)
+                self.assertNotIn(b"_commands", header)
+                self.assertNotIn("buzz_server/_commands.py", worker.namelist())
             # Execute the real assembled entry, not merely its source/build.
             payload = root / "worker.pyz"
             payload.write_bytes(p.stdout)
@@ -152,6 +155,18 @@ exec sleep 10
             cmd = ["/usr/bin/python3", "-I", str(payload), str(store.root), "assistant", "prompt-0"]
             env = {"PATH": "/usr/bin:/bin", "CREDENTIALS_DIRECTORY": str(credentials)}
             ready = agent / "ready.json"
+            # Even a compatible-looking bridge cannot process selected senders
+            # after an automatic restart if its reviewed bytes are absent.
+            doc = store.load("assistant")
+            policy = {"mode": "selected", "allowlist": ["ef" * 32]}
+            store.save({**doc, "config": {**doc["config"], "sender_policy": policy}})
+            refused = subprocess.run(cmd, cwd=root, env=env, capture_output=True, timeout=5)
+            self.assertEqual(refused.returncode, STARTUP_EXIT["local_setup_refused"])
+            self.assertEqual((refused.stdout, refused.stderr), (b"", b""))
+            self.assertFalse(ready.exists() or (root / "profile.json").exists())
+            self.assertNotIn(policy["allowlist"][0], (agent / "events.jsonl").read_text())
+            self.assertEqual(store.load("assistant")["config"]["sender_policy"], policy)
+            store.save(doc)
             with subprocess.Popen(cmd, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
                 try:
                     deadline = time.monotonic() + 5

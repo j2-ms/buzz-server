@@ -127,6 +127,7 @@ def creation_marker(identity):
 
 
 def apply():
+    from buzz_server.errors import Error
     from buzz_server.storage import atomic, read_private, write_json
     from buzz_server.identity import generate
     from buzz_server.runtime import prepare
@@ -204,10 +205,15 @@ def apply():
             require(prompt.lstat().st_nlink == 1 and read_private(prompt, 65536) == REQUEST["prompt"].encode("utf-8"))
         else:
             atomic(prompt, REQUEST["prompt"].encode("utf-8"), create_only=True)
-        if PAYLOAD is None:
-            prepare(store, doc, snapshot=False)
-        else:
-            prepare(store, doc, snapshot=False, tools=PAYLOAD)
+        try:
+            if PAYLOAD is None:
+                prepare(store, doc, snapshot=False)
+            else:
+                prepare(store, doc, snapshot=False, tools=PAYLOAD)
+        except Error as error:
+            if config.get("sender_policy", {}).get("mode") == "selected" and error.code == "unsupported_runtime":
+                return {"unsupported_selection": True}
+            raise
         if adopting:
             write_json(root / "definition.json", doc, create_only=True)
         else:
@@ -231,6 +237,20 @@ def operation():
             return {"applied": True}
         doc = store.load(BINDING["id"])
         require(doc["identity"] == REQUEST["identity"])
+        if ((OPERATION == "selection-check" and "revision" in REQUEST) or
+                (OPERATION == "desired" and REQUEST["desired"] == "running" and
+                 ("sender_policy" in REQUEST or doc["config"].get("sender_policy", {}).get("mode") == "selected"))):
+            require(doc["revision"] == REQUEST["revision"] and doc["config"]["owner"] == REQUEST["owner"]
+                    and doc["config"].get("sender_policy") == REQUEST["sender_policy"])
+        if OPERATION == "selection-check":
+            from buzz_server import runtime
+            from buzz_server.errors import Error
+            try:
+                acp = runtime.tool("buzz-acp", store.root) if PAYLOAD is None else runtime.executable(PAYLOAD / "buzz-acp")
+                runtime.check_selection(acp, REQUEST)
+            except (AttributeError, Error):
+                return {"unsupported_selection": True}
+            return {"applied": True}
         if OPERATION == "charter-check":
             # Only the unprivileged target can inspect the key and fallback.
             # Report a change detector, never file contents or key material.
@@ -241,6 +261,7 @@ def operation():
             require(public(read_private(root / "identity.key", 64).decode("ascii")) == doc["identity"])
             require(doc["revision"] == REQUEST["revision"] and config["harness"]["kind"] == REQUEST["harness"]
                     and config.get("sender_policy") == REQUEST["sender_policy"] and "hold" not in doc
+                    and ("owner" not in REQUEST or config["owner"] == REQUEST["owner"])
                     and config["prompt_file"] == str(root / "user-prompt.txt"))
             fallback = read_private(root / "user-prompt.txt", 65536).decode("utf-8")
             data = json.dumps([config, doc.get("owner_auth"), fallback], sort_keys=True).encode()

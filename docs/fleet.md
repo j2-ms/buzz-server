@@ -6,8 +6,14 @@ receipt so you can reconnect without repeating a service change.
 
 Run `buzz-server` from your usual operator login for a short local
 overview. It points to interrupted setups, current reply checks and the
-next action for agents needing attention. A deliberate stop is a normal
-state. Use `buzz-server setup` to add another agent with a new ID and
+next action for agents needing attention. On a complete scan, choose
+**See all agents** with `buzz-server list` to find an agent by ID. If
+coverage is incomplete, use `buzz-server fleet` to see the readable entries
+and check the gaps before creating another identity.
+
+A deliberate stop is a normal state. **Saved and stopped** during setup
+means you can continue where you left off with `buzz-server setup ID`.
+Use `buzz-server setup` to add another agent with a new ID and
 dedicated account. If output is redirected, the bare command prints the
 version for compatibility.
 
@@ -22,17 +28,21 @@ buzz-server fleet assistant
 
 Add `--verbose` to the overview or fleet command for details about each
 agent. Use `buzz-server list --verbose` for all the public keys.
-For one agent, `buzz-server status assistant` shows the active instructions
-by source or approved revision. The CLI keeps the text private.
+For one agent, `buzz-server status assistant` distinguishes the configured
+prompt from an approved copy. When the setup copy is active, you can
+match the revision and see whether you typed the instructions or selected
+a file. The CLI keeps the text and directory private.
 
 The overview, fleet, list and status read local records and systemd. They skip update offers,
 sudo, target logins, private provider settings, relay traffic and model
-requests. An unreadable entry stays in the report and doesn't hide its
+requests. The overview and fleet report flag gaps and still show readable
 neighbors. Check **Coverage incomplete** before relying on the totals.
+`list` requires a complete inventory.
 The scan covers this operator's state directory. Other installations,
 deleted agents and services outside Buzz Server are outside its scope.
-Terminal headings use color when supported. Set `NO_COLOR=1` for plain
-output. Pipes and JSON always use plain output.
+Terminal headings and results use color and symbols when supported. Set
+`NO_COLOR=1` for plain output. `TERM=dumb`, pipes, logs and JSON keep the
+words without terminal styling.
 
 To verify a new thread, run [`buzz-server check assistant`](first-reply.md).
 Choosing **c** uses sudo to read the mention and reply from the relay
@@ -41,6 +51,11 @@ A concurrent start, stop or configuration change can span a scan. Run it
 again after the change settles.
 
 ## Decide what needs attention
+
+The overview and fleet report use the same counts. **Now** covers urgent
+failures. **Check** covers unresolved questions, including an approved
+setup interrupted before installation finished. **Soon** marks upcoming
+login reminders. A pending reply check leaves these service counts intact.
 
 For **Recovery in progress**, use `buzz-server recover status ID` on that
 host. [Recovery](recover.md) keeps autostart off during the reply trial.
@@ -52,7 +67,7 @@ An ordinary release or start stays blocked until recovery finishes.
 | Check | Missing evidence of service readiness or stop, a transition, an interrupted change, a shared dedicated UID or an unreadable record. Inspect before acting. |
 | Plan ahead | A login reminder for an agent meant to run falls within the window. |
 | Running | Local startup observed. Check the separate reply and relay evidence before assuming anyone can reach the agent. |
-| Stopped by request | The agent was meant to stop. The unit is inactive or failed, the main PID is clear, the service cgroup is empty and autostart is off. |
+| Stopped | The unit is inactive or failed, the main PID is clear, the service cgroup is empty and autostart is off. Individual entries distinguish **Stopped by request**, setup waiting for approval to start, and a hold. |
 
 `--attention` keeps the first three groups and the full counts. Use
 `buzz-server status assistant` for further startup and recovery advice.
@@ -150,8 +165,11 @@ follow the [stopped-agent setup procedure](quickstart.md#renew-provider-access).
   and the reply in context. If you could only confirm it by sight, you can
   record that observation with `buzz-server diagnostics confirm-reply assistant`.
   Skip this manual step after a signed check. A changed worker invocation
-  or configuration revision makes the evidence historical. A fleet scan
-  never sends a test.
+  or configuration revision makes the evidence historical. Use
+  `buzz-server fleet --verbose` to see previous observations. **Current
+  check unfinished** means to resume the existing check with
+  `buzz-server check assistant`. If you already sent the mention, press
+  **c** without sending it again. A fleet scan never sends a test.
 - **Versions.** A [dedicated deployment](service-accounts.md#maintain-an-existing-agent)
   can record a selected worker, a running worker and bundled Buzz and Goose
   versions. Original unversioned workers stay unknown. The same-account

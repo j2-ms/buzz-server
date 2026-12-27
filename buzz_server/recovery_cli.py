@@ -78,6 +78,8 @@ def report(backup, *, receipt=None, step=None, approval=None, account=None, args
     data = {"id": ident, "identity": backup["identity"], "harness": "pi", "step": step,
             "iron_required": protected, "approved_snapshot": backup["snapshot"] is not None,
             "state": {key: backup["data"][key] for key in ("files", "bytes", "sessions")}}
+    if "limits" in backup:
+        data["requested_limits"] = backup["limits"]
     if approval:
         data["approval"] = approval
     if account:
@@ -160,6 +162,9 @@ def render(data):
                "approved snapshot" if data["approved_snapshot"] else "configured prompt"]
     lines = [f"{ident} · {title}", f"  {' · '.join(details)}", f"  Buzz key  {data['identity']}",
              f"  {counts['files']:,} files · {counts['sessions']:,} Pi sessions · {counts['bytes']:,} bytes"]
+    if "requested_limits" in data:
+        from .limits import summary
+        lines.append("  Requested limits · " + summary(data["requested_limits"]))
     if step == "preview":
         lines.extend(["", "Includes the Buzz identity, configuration, visible work and supported Pi sessions.",
                       "Excludes hidden work, sign-ins, settings, extensions and other harness state.",

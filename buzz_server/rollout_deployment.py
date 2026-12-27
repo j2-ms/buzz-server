@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-from . import account_lifecycle as lifecycle, adoption_record, config, recovery_record
+from . import account_lifecycle as lifecycle, adoption_record, config, recovery_record, resource_limits
 from .account_deployment import digest
 from .accounts import Bindings
 from .errors import Error
@@ -97,6 +97,10 @@ class Target:
             self.require(state["ActiveState"] == "active" and state.get("SubState") == "running"
                          and state["Type"] == "notify" and int(state["MainPID"]) > 1 and token,
                          f"Cannot verify the running worker for {self.doc['id']}. Check its service and invocation.")
+            # A lost acknowledgement can resume here without another start.
+            # Verify the active budget before accepting that invocation.
+            if "limits" in self.doc:
+                resource_limits.require_active(self.manager.supervisor, state)
         else:
             self.manager.supervisor.require_disabled(state)
             self.require(state["UnitFileState"] == "disabled")
@@ -107,8 +111,11 @@ class Target:
         if not self.authenticated:
             self.manager.commands.authenticate()
             self.authenticated = True
-        report = self.manager.target("charter-check", {"identity": self.doc["identity"], "revision": self.doc["revision"],
-                                     "harness": self.pin["harness"], "sender_policy": self.doc.get("sender_policy")})
+        request = {"identity": self.doc["identity"], "revision": self.doc["revision"],
+                   "harness": self.pin["harness"], "sender_policy": self.doc.get("sender_policy")}
+        if "selected_owner" in self.doc:
+            request["owner"] = self.doc["selected_owner"]
+        report = self.manager.target("charter-check", request)
         self.require(set(report) == {"desired", "configuration"} and digest(report["configuration"], 64)
                      and (report["desired"] == self.doc["desired"]
                           or self.pending and self.doc["desired"] == "stopped" and report["desired"] == "running"),
@@ -127,7 +134,7 @@ class Target:
         # stop() persists stopped before the unit can be replaced. start()
         # persists running BEFORE asking systemd. On a lost start acknowledgement
         # we may only observe the trusted new invocation, never start it twice.
-        selected_unit = self.deployment.supervisor(self.pending["next"])
+        selected_unit = self.deployment.checked_selection(self.doc, self.pending["next"])
         installed = selected_unit.replacement_installed()
         token = self.pending[self.kind]["invocation"]
         if installed and self.doc["desired"] == "running":
@@ -155,7 +162,7 @@ class Target:
             previous.require_disabled(state)
             if self.target_desired != "stopped":
                 self.manager.target("desired", {"identity": self.doc["identity"], "desired": "stopped"})
-        self.deployment.finish(self.doc, stopped=self.doc["desired"] == "stopped")
+        self.deployment.finish(self.doc, stopped=self.doc["desired"] == "stopped", selected=selected_unit)
 
     def cancel(self, before):
         if (self.doc["desired"] == self.pending["desired"] == before["desired"]

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from buzz_server import cli, move
+from buzz_server import adoption_record, cli, move, recovery_record
 from buzz_server.storage import atomic, read_json, write_json
 
 
@@ -121,6 +121,7 @@ class MoveTests(unittest.TestCase):
     def test_reject_unsupported_ambiguous_or_live(self):
         for changes in ({"private_key_nsec": ""}, {"runtime_pid": 44}, {"agent_command": "other"},
                         {"backend": {"type": "provider"}}, {"auth_tag": "unsupported"},
+                        {"respond_to": "selected"},
                         {"pubkey": "bb" * 32}, {"env_vars": {"PRIVATE": "SYNTHETIC-PRIVATE"}}):
             with self.subTest(fields=list(changes)):
                 write_json(self.registry, [{**self.record, **changes}])
@@ -154,11 +155,66 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertFalse(self.fence.exists())
 
-    def test_interruption_between_reservation_and_first_manifest(self):
+    def staged_move(self):
         approval = self.invoke("preview", *self.common, "--offline")["data"]["approval"]
         self.invoke("fence", *self.common, "--offline", "--approve", approval)
-        accept = ["accept", "fixture", "--account", "worker", "--backup", self.fence / "operator",
-                  "--challenge", self.challenge]
+        return ["accept", "fixture", "--account", "worker", "--backup", self.fence / "operator",
+                "--challenge", self.challenge]
+
+    def test_retained_adoption_reserves_id_account_and_known_key_without_a_binding(self):
+        accept = self.staged_move()
+        config = {**read_json(self.fence / "operator/config.json"), "provider": {"kind": "pi-managed"},
+                  "harness": {"kind": "pi", "command": "/usr/local/bin/pi-acp"}}
+        for ident, account, key in (("fixture", "other", "cd" * 32),
+                                    ("other", "worker", "cd" * 32), ("other", "other", self.pub)):
+            with self.subTest(ident=ident, account=account):
+                self.state = self.root / f"state-{ident}-{account}"
+                store = move.Store(self.state)
+                receipt = adoption_record.Receipt.new(store, {
+                    "id": ident, "account": account, "uid": 20001 if account == "worker" else 20002,
+                    "home": f"/home/{account}", "host": "ad" * 32, "identity": key, "config": config,
+                    "channel": "c9e8c578-d9bc-40bd-8c60-773e86e9a180", "prompt_sha256": "12" * 32,
+                    "source_harness": "goose"})
+                receipt.mark("abandoning", abandonment={"origin": "reserving", "reserved": True,
+                                                       "bound": False, "published": False, "staged": False})
+                receipt.mark("abandoned")
+                # Only accept has the public identity from the fenced backup.
+                self.invoke(*self.destination, ok=key == self.pub)
+                self.run.reset_mock()
+                self.assertIn("adopt status", self.invoke(*accept, ok=False)["error"]["message"])
+                self.run.assert_not_called()
+                self.assertFalse((self.state / "moves").exists() or (self.state / "accounts").exists())
+                self.assertTrue(adoption_record.pending(store, ident))
+
+    def test_recovery_reserved_during_target_probe_prevents_move_intent(self):
+        accept = self.staged_move()
+        store = move.Store(self.state)
+        current = recovery_record.current_path(store, "fixture")
+
+        def reserve(*_):
+            attempt = "ed" * 16
+            write_json(current, {"attempt": attempt})
+            write_json(current.parent / attempt / "receipt.json",
+                       {"id": "fixture", "step": "reserving", "attempt": attempt})
+
+        with patch.object(move, "check_target", side_effect=reserve):
+            self.assertEqual(self.invoke(*accept, ok=False)["error"]["code"], "recovery_refused")
+        self.invoke(*self.destination, ok=False)
+        self.assertFalse((self.state / "moves").exists())
+
+    def test_bound_setup_cannot_be_claimed_as_an_interrupted_move(self):
+        accept = self.staged_move()
+        bindings = move.Bindings(move.Store(self.state))
+        with patch("buzz_server.accounts.account", move.account):
+            bindings.reserve("fixture", "worker")
+            atomic(bindings.root / "fixture.setup-stage", b"SYNTHETIC-PRIVATE")
+            self.run.reset_mock()
+            self.assertEqual(self.invoke(*accept, ok=False)["error"]["code"], "already_exists")
+            self.run.assert_not_called()
+        self.assertFalse((self.state / "moves").exists())
+
+    def test_interruption_between_reservation_and_first_manifest(self):
+        accept = self.staged_move()
         execute = cli.execute
         restores = []
 
@@ -173,9 +229,13 @@ class MoveTests(unittest.TestCase):
               patch.object(cli, "execute", side_effect=restore)):
             bindings.reserve("fixture", "worker")
             self.assertTrue(self.invoke(*accept)["data"]["identity_preserved"])
+            intent = self.state / "moves/fixture.json"
+            original = intent.read_bytes()
+            self.assertTrue(self.invoke(*accept)["data"]["identity_preserved"])
+            self.assertEqual(intent.read_bytes(), original)
             atomic(bindings.root / "fixture.unit-operation.json", b"{}")
             self.assertEqual(self.invoke(*accept, ok=False)["error"]["code"], "move_refused")
-            self.assertEqual(restores, [self.pub])
+            self.assertEqual(restores, [self.pub, self.pub])
 
     def test_offline_fence_and_verified_rollback(self):
         original = self.registry.read_bytes()
@@ -200,12 +260,25 @@ class MoveTests(unittest.TestCase):
                 return execute(args)
             self.assertEqual(args.account, "worker")
             self.assertEqual(args.expect_identity, self.pub)
+            self.assertEqual(args._move_ticket, sha256(ticket.read_bytes()).hexdigest())
             self.assertEqual(read_json(args.config)["prompt_file"], str(operator / "prompt.txt"))
             return {"identity": self.pub, "desired": "stopped"}
 
         with patch.object(move.Commands, "target", return_value=b""):
             self.invoke(*accept, ok=False)
         with patch.object(cli, "execute", side_effect=restore):
+            self.assertTrue(self.invoke(*accept)["data"]["identity_preserved"])
+            destination_record = self.state / "moves" / "fixture.json"
+            self.assertFalse(read_json(destination_record)["released"])
+            self.assertEqual(read_json(destination_record)["ticket"], sha256(ticket.read_bytes()).hexdigest())
+            # A crash before binding reserves the ID for the original ticket.
+            self.invoke(*self.destination, ok=False)
+            store = move.Store(self.state, create=False)
+            with self.assertRaisesRegex(move.Error, "reserved by a move"):
+                move.guard_creation(store, "fixture")
+            with self.assertRaisesRegex(move.Error, "reserved by a move"):
+                move.guard_creation(store, "fixture", move_ticket="00" * 32)
+            move.guard_creation(store, "fixture", move_ticket=sha256(ticket.read_bytes()).hexdigest())
             self.assertTrue(self.invoke(*accept)["data"]["identity_preserved"])
             atomic(operator / "prompt.txt", b"changed")
             self.invoke(*accept, ok=False)
@@ -224,6 +297,7 @@ class MoveTests(unittest.TestCase):
             self.assertFalse(self.registry.exists())
             supervisor.detached.return_value = True
             write_json(receipt, self.invoke(*release))
+            self.assertTrue(read_json(destination_record)["released"])
         self.invoke(*rollback)
         self.assertEqual(self.registry.read_bytes(), original)
         self.invoke(*rollback, ok=False)

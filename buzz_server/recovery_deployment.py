@@ -82,6 +82,8 @@ def _stage_plan(lifecycle, doc, approved, *, pinned):
     attempt = doc["creation_id"] if fresh else doc.get("recovery") or doc["adoption_pending"]
     intent = {"attempt": attempt, "worker": metadata,
               "approved": approved, "iron": doc.get("iron")}
+    if "limits" in doc:
+        intent["limits"] = doc["limits"]
     has_marker = os.path.lexists(marker)
     prior = read_json(marker) if has_marker else None
     applying = {**intent, "step": "applying"}
