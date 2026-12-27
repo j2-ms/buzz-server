@@ -50,11 +50,20 @@ class TerminalTests(unittest.TestCase):
             highlighted, rest = message.split("\x1b[0m")
             self.assertTrue(highlighted.startswith("\x1b[1;33m! "))
             self.assertGreater(len(highlighted.splitlines()), 1)
+            self.assertTrue(all(line.startswith("  ") and len(line) <= width for line in highlighted.splitlines()[1:]))
             self.assertEqual(" ".join(highlighted.removeprefix("\x1b[1;33m! ").split()), prose)
             self.assertEqual(rest, "\n" + command)
             self.assertEqual(command, "  buzz-server status hollis")
             with patch.dict(os.environ, NO_COLOR=""):
                 self.assertEqual(terminal.cue(warning, "warning", width=width), terminal.wrap(warning, width=width))
+
+    def test_plain_sender_choices_align_continuations_with_the_explanation(self):
+        with patch.dict(os.environ, COLUMNS="44", TERM="dumb"):
+            terminal.choices({"selected": "Owner plus the keys you enter. Enter none for just the owner.",
+                              "owner-only": "Owner and all verified same-owner agents."})
+        rows = self.out.getvalue().splitlines()
+        self.assertEqual(rows[0].index("Owner"), rows[1].index("Enter none"))
+        self.assertTrue(all(len(row) <= 44 for row in rows))
 
     def test_guides_start_at_the_shell_prompt_and_keep_gaps_between_steps(self):
         for stage, heading in (("new", "Over to Buzz."), ("resumed", "Continue checking")):

@@ -1313,7 +1313,7 @@ def _render(operation, data, *, verbose):
 def result_kind(operation, data):
     """Keep a local service result distinct from proof of a reply."""
     if operation == "senders":
-        return "success" if data["changed"] else "heading"
+        return "warning" if data.get("unconfirmed") else "success" if data["changed"] else "heading"
     if operation == "purge":
         return "success" if data["step"] == "complete" else "warning"
     if operation == "inputs":

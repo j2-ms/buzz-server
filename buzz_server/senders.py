@@ -16,10 +16,13 @@ def describe(policy):
 def choose(owner):
     terminal.say()
     terminal.say("Who can wake this agent in a joined channel?", kind="section")
-    terminal.say("  selected    Owner plus the keys you enter. Enter none for just the owner.")
-    terminal.say("  owner-only  Owner and all verified same-owner agents.")
-    terminal.say("  allowlist   Owner, verified same-owner agents and the keys you enter.")
-    terminal.say("  anyone      Any eligible sender.")
+    terminal.choices({
+        "selected": "Owner plus the keys you enter. Enter none for just the owner.",
+        "owner-only": "Owner and all verified same-owner agents.",
+        "allowlist": "Owner, verified same-owner agents and the keys you enter.",
+        "anyone": "Any eligible sender.",
+    })
+    terminal.say()
     terminal.say("The owner is the configured Buzz account. Direct messages still have a separate access check.")
     while True:
         mode = terminal.ask("Mode or Enter to cancel").strip().lower()
@@ -157,7 +160,7 @@ def dedicated(manager, doc, note, policy, owner):
     if pending:
         request.update(pending)
     report = manager.target("senders-check", request)
-    if report == {"owner_listed": True}:
+    if set(report) == {"owner_listed"} and report["owner_listed"] is True:
         raise Error("invalid_config", "No settings changed. Leave out the configured owner's public key.")
     if (set(report) != {"owner", "configuration"}
             or not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in report.values())
@@ -173,6 +176,7 @@ def dedicated(manager, doc, note, policy, owner):
     doc["revision"] = request["revision"]
     doc["sender_policy_pending"] = {**report, "sender_policy": policy}
     if running:
+        manager.commands.progress(f"Stopping {ident} and checking that its processes have exited.")
         manager.stop(doc)
     elif pending:
         manager.acknowledge_stop(doc)
@@ -242,6 +246,7 @@ def execute(args):
                         f"  buzz-server senders {ident}") from None
     state = ("stays stopped" if result["desired"] == "stopped" else
              "restarted" if result["runtime_started"] else "start requested, readiness unconfirmed")
-    return {"changed": True, "message": f"Sender policy saved. {ident} {state}.\n"
+    return {"changed": True, "unconfirmed": result["desired"] == "running" and not result["runtime_started"],
+            "message": f"Sender policy saved. {ident} {state}.\n"
             f"{terminal.sender_access(result['configuration']['sender_policy'])}\n"
             f"Review access with\n  buzz-server status {ident}"}

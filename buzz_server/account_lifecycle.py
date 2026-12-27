@@ -787,7 +787,7 @@ class Lifecycle:
             self.commands.authenticate()
             self.stop(doc)
             note_setup(self.bindings.store, doc, "done")
-            return self.view(doc)
+            return self.view(doc, guidance=not getattr(args, "json", True))
         if op == "configure":
             candidate, prompt = self.configuration(doc, args.config)
             if "enrolled_owner" in doc and doc["enrolled_owner"] != candidate["owner"]:

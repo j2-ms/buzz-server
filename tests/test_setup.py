@@ -258,6 +258,42 @@ class SetupTests(HostFixture):
             self.host.call("start", ID)
             self.assertEqual(self.host.requests[-1][1]["sender_policy"]["allowlist"], keys)
 
+    def test_sender_change_waits_for_a_proven_stop_and_never_restarts_on_retry(self):
+        self.run_cli(*CREATE, answers=[*ANSWERS, "yes"])
+        model = self.host.model
+        model.effects.clear()
+        self.host.requests.clear()
+        model.fail = "stop"
+        error = self.run_cli("senders", ID, answers=["selected", "", "yes"], success=False)
+        self.assertIn("buzz-server status scout", error)
+        self.assertEqual([op for op, _ in self.host.requests], ["senders-check"])
+        self.assertEqual(model.effects, ["disable", "stop"])
+        self.assertTrue(model.active)
+        self.assertEqual(self.host.target_doc["sender_policy"]["mode"], "owner-only")
+        self.assertIn("buzz-server stop scout", self.run_cli("status", ID))
+        self.assertIn("stop_unverified", self.run_cli("senders", ID, success=False))
+        model.fail = None
+        self.assertIn("buzz-server senders scout", self.run_cli("stop", ID))
+        model.effects.clear()
+        self.assertIn("stays stopped", self.run_cli("senders", ID, answers=["yes"]))
+        self.assertFalse(model.active or model.enabled or model.effects)
+        self.assertEqual(self.host.target_doc["sender_policy"], {"mode": "selected", "allowlist": []})
+
+    def test_sender_change_rejects_mismatched_and_malformed_preflight_reports_before_stop(self):
+        self.run_cli(*CREATE, answers=[*ANSWERS, "yes"])
+        self.host.model.effects.clear()
+        path = account_lifecycle.manifest_path(self.host.bindings, ID)
+        original = path.read_bytes()
+        for reply in ({"owner": "01" * 32, "configuration": "ef" * 32},
+                      {"owner": OWNER, "configuration": "SYNTHETIC-PRIVATE"},
+                      {"owner": OWNER, "configuration": "ef" * 32, "applied": True}):
+            with patch.object(account_lifecycle.Lifecycle, "target", return_value=reply):
+                error = self.run_cli("senders", ID, answers=["selected", "", "yes"], success=False)
+                self.assertIn("target_report", error)
+                self.assertNotIn(OWNER, error)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(self.host.model.effects, [])
+
     def test_before_approval_control_c_and_lost_input_discard_only_answers(self):
         for action in (KeyboardInterrupt, EOFError):
             for arguments, answers, retry in (

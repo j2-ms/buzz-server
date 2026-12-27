@@ -59,7 +59,7 @@ def copy_line(line):
             or re.fullmatch(r"\s*[0-9a-f]{64}", line) is not None)
 
 
-def wrap(text, *, width=None):
+def wrap(text, *, width=None, hanging=0):
     """Preserve line breaks, indentation, public keys and copyable commands."""
     width = width or columns()
     lines = []
@@ -68,7 +68,7 @@ def wrap(text, *, width=None):
         if len(line) <= width or copy_line(line):
             lines.append(line)
         else:
-            lines.append(textwrap.fill(line, width, subsequent_indent=indent,
+            lines.append(textwrap.fill(line, width, subsequent_indent=indent + " " * hanging,
                                        break_long_words=False, break_on_hyphens=False))
     return "\n".join(lines)
 
@@ -111,7 +111,8 @@ def cue(text, kind, *, stream=None, width=None):
     lines = []
     for index, line in enumerate(text.split("\n")):
         if line and not copy_line(line) and (index == 0 or kind in {"warning", "error"}):
-            message = wrap((symbol if index == 0 else "") + line, width=width)
+            prefix = symbol if index == 0 else ""
+            message = wrap(prefix + line, width=width, hanging=len(prefix))
             lines.append(paint(message, TONES[kind], stream=stream))
         else:
             lines.append(wrap(line, width=width))
@@ -160,6 +161,14 @@ def say(text="", *, literal=False, kind=None):
     elif not literal:
         text = wrap(text)
     print(text, flush=True)
+
+
+def choices(options):
+    """Keep each short answer next to its explanation, even when that wraps."""
+    width = max(map(len, options)) + 2
+    for label, detail in options.items():
+        row = wrap(f"  {label:<{width}}{detail}", hanging=width)
+        say(row.replace(label, paint(label), 1), literal=True)
 
 
 def notice(text, *, kind="progress"):
@@ -361,10 +370,10 @@ def sender_access(policy):
     """The configured Buzz owner may be someone other than the Linux operator."""
     count = policy["allowlist_count"]
     keys = "key" if count == 1 else "keys"
-    who = {"owner-only": "the configured owner and their verified agents",
+    who = {"owner-only": "the configured owner and verified same-owner agents",
            "selected": (f"the configured owner plus {count} explicit {keys}" if count else
                         "just the configured owner (0 explicit keys)"),
-           "allowlist": f"the configured owner, their verified agents and {count} listed {keys}",
+           "allowlist": f"the configured owner, verified same-owner agents and {count} listed {keys}",
            "anyone": "any eligible sender in joined channels"}
     return f"{policy['mode']} · {who[policy['mode']]}"
 
