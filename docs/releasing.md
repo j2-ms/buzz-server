@@ -31,7 +31,7 @@ checks. Repeat the trial after fixing avoidable detours.
 (
   set -eu
   umask 077
-  version=0.17.0
+  version=0.18.0
   stage=$(mktemp -d)
   test "$(/usr/bin/python3 -B entry.py --version)" = "$version"
   cp scripts/bootstrap.py "$stage/install-buzz-server.py"
