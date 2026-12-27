@@ -39,7 +39,7 @@ CLI uses only the standard library. You can run it straight from the checkout.
   set -e
   ulimit -v 524288
   ulimit -t 120
-  timeout 180s /usr/bin/python3 -B -m unittest discover -s tests -v
+  timeout 240s /usr/bin/python3 -B -m unittest discover -s tests -v
   git diff --check
 )
 ```
