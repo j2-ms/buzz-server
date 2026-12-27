@@ -107,7 +107,11 @@ def observe(authority, choices, *, remove=None):
                                local_files=authority.local_files)
         if remove is not None:
             return
-    return verified(sample, choices)
+    # Bind a removal and its independent readback to this inspection's
+    # live filesystem. Never journal the device number or mount ID.
+    require(isinstance(sample, dict) and digest(sample.get("mount")))
+    mount = sample.pop("mount")
+    return verified(sample, choices), mount
 
 
 def location(authority):
@@ -138,9 +142,10 @@ def existing(authority):
         return
     with files.folder(authority.fd, ("purges",)) as directory, files.opened(directory, path.name):
         record = read_json(path)
-    require(isinstance(record, dict) and set(record) ==
+    require(isinstance(record, dict) and type(record.get("version")) is int and record["version"] == 2,
+            "I can't verify this removal record version. Preserve it and check with the host administrator.")
+    require(set(record) ==
             {"version", "id", "location", "choices", "original", "phase"}
-            and type(record["version"]) is int and record["version"] == 1
             and record["id"] == authority.ident and record["location"] == authority.location
             and record["phase"] in ("pending", "complete"))
     choices = record["choices"]
@@ -159,8 +164,11 @@ def unchanged(current, original):
             "The retired files changed. No new files are authorized for removal. Keep the original evidence.")
 
 
-def review(record):
-    return files.fingerprint({k: v for k, v in record.items() if k != "phase"})[:24]
+def review(record, authority, target_mount):
+    # Device and mount IDs can be reused across boots. Each confirmation
+    # belongs to the boot and mounts on which the operator reviewed it.
+    selection = {k: v for k, v in record.items() if k != "phase"}
+    return files.fingerprint([selection, authority.host, authority.boot, files.mount(authority.fd), target_mount])[:24]
 
 
 def command(args, action):
@@ -180,12 +188,11 @@ def command(args, action):
     return shlex.join([*argv, "purge", action, args.id])
 
 
-def report(args, authority, record, current, step, changed=False):
+def report(args, authority, record, current, code, step, changed=False):
     original = record["original"]
     choices = record["choices"]
     ident = authority.ident
     identity = original["identity"]
-    code = review(record)
     options = "".join(f" --include-{key}" for key in ("work", "sessions") if choices[key])
     remaining = {k: len(v) for k, v in current["files"].items() if choices.get(k, True)}
     counts = {k: len(original["files"][k]) for k in remaining}
@@ -214,24 +221,25 @@ def run(args, authority):
     if authority.manager:
         authority.manager.commands.authenticate()
         authority.recheck()
-    current = observe(authority, choices)
-    record = prior or {"version": 1, "id": args.id, "location": authority.location,
+    current, target_mount = observe(authority, choices)
+    record = prior or {"version": 2, "id": args.id, "location": authority.location,
                        "phase": "pending", "choices": choices, "original": current}
     original = record["original"]
     require(original["identity"], "No verified signing key or prior local removal record was found.")
     authority.confirm(current, original["identity"])
     unchanged(current, original)
+    code = review(record, authority, target_mount)
     if remove:
         require(args.confirm_key == [original["identity"]], "The full public key does not match the retired identity.")
-        require(args.review == [review(record)], "The preview no longer matches this host, account or file selection. Run\n"
+        require(args.review == [code], "The preview no longer matches this host, account or file selection. Run\n"
                 f"  {command(args, 'preview')}")
     if record["phase"] == "complete":
         require(not any(current["files"].values()))
         authority.recheck()
-        return report(args, authority, record, current, "complete")
+        return report(args, authority, record, current, code, "complete")
     if not remove:
         authority.recheck()
-        return report(args, authority, record, current, "incomplete" if prior else "preview")
+        return report(args, authority, record, current, code, "incomplete" if prior else "preview")
 
     authority.recheck()
     if not prior:
@@ -246,8 +254,9 @@ def run(args, authority):
         authority.confirm(current, original["identity"])
         changed = any(current["files"].values())
         if changed:
-            observe(authority, choices, remove=current)
-        after = observe(authority, choices)
+            observe(authority, choices, remove={**current, "mount": target_mount})
+        after, after_mount = observe(authority, choices)
+        require(after_mount == target_mount)
         unchanged(after, original)
         require(after["identity"] is None and not any(after["files"].values()))
         authority.recheck()
@@ -256,7 +265,7 @@ def run(args, authority):
         raise Error("purge_incomplete", "Removal may be partial. Keep the agent offline and preserve the record. "
                     "Check which reviewed files remain and retry the same selection with\n"
                     f"  {command(args, 'preview')}") from None
-    return report(args, authority, record, after, "complete", changed)
+    return report(args, authority, record, after, code, "complete", changed)
 
 
 def execute(args):

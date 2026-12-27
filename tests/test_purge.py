@@ -1,4 +1,5 @@
 """Only synthetic identities, ordinary temporary files and fake managers. No sudo or service actions."""
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -35,6 +36,21 @@ def write(root, relative, value=b"SYNTHETIC-SECRET-DO-NOT-RETURN"):
     return path
 
 
+@contextmanager
+def renumbered_device():
+    """Model a remount with stable inodes and change times, without mounting anything."""
+    def renumber(operation):
+        def inspect(*args, **kwargs):
+            info = operation(*args, **kwargs)
+            fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            fields["st_dev"] += 1
+            return SimpleNamespace(**fields)
+        return inspect
+
+    with patch.object(os, "stat", renumber(os.stat)), patch.object(os, "fstat", renumber(os.fstat)):
+        yield
+
+
 class Removal:
     def preview(self, *flags, success=True):
         return self.host.call("purge", "preview", self.ident, *flags, success=success)
@@ -42,6 +58,21 @@ class Removal:
     def remove(self, plan, *flags, success=True):
         return self.host.call("purge", "remove", self.ident, "--confirm-key", plan["identity"],
                               "--review", plan["review"], *flags, success=success)
+
+    def interrupt_after_key(self, plan, *flags):
+        original = os.unlink
+
+        def interrupt(name, **kwargs):
+            if name == "user-prompt.txt" and "dir_fd" in kwargs:
+                raise KeyboardInterrupt
+            return original(name, **kwargs)
+
+        with patch.object(os, "unlink", side_effect=interrupt):
+            failure = self.remove(plan, *flags, success=False)
+        self.assertEqual(failure["code"], "purge_incomplete")
+        self.assertFalse(self.key.exists())
+        self.assertTrue(self.prompt.exists() and self.work.exists())
+        return failure
 
     def synthetic_files(self):
         self.prompt = write(self.agent, "user-prompt.txt")
@@ -206,22 +237,11 @@ class SameAccountRemoval(Removal, unittest.TestCase):
         self.assertEqual(plan["selected"]["work"], 1)
         self.assertEqual(plan["selected"]["sessions"], 2)
         self.assertEqual(self.remove(plan, success=False)["code"], "purge_refused")
-        original = os.unlink
-
-        def interrupt(name, **kwargs):
-            if name == "user-prompt.txt" and "dir_fd" in kwargs:
-                raise KeyboardInterrupt
-            return original(name, **kwargs)
-
-        with patch.object(os, "unlink", side_effect=interrupt):
-            failure = self.remove(plan, *flags, success=False)
-        self.assertEqual(failure["code"], "purge_incomplete")
+        failure = self.interrupt_after_key(plan, *flags)
         self.assertIn("purge preview agent", failure["message"])
         self.assertEqual(shlex.split(failure["message"].splitlines()[-1]), ["buzz-server",
                          "--state-dir", str(self.host.root), "--unit-dir", str(self.host.units),
                          "purge", "preview", self.ident])
-        self.assertFalse(self.key.exists())
-        self.assertTrue(self.prompt.exists() and self.work.exists())
         retry = self.preview()
         self.assertEqual(retry["step"], "incomplete")
         self.assertEqual(retry["verified_absent"]["key"], 1)
@@ -231,6 +251,88 @@ class SameAccountRemoval(Removal, unittest.TestCase):
         self.assertTrue(self.hidden.exists() and self.note.exists() and self.backup.exists())
         self.assertTrue(self.login.exists() and self.tools.exists())
         self.assertFalse(self.remove(plan, *flags)["changed"])
+
+    def test_interrupted_removal_survives_hostname_and_device_changes_with_fresh_review(self):
+        self.synthetic_files()
+        self.retire()
+        flags = ("--include-work", "--include-sessions")
+        plan = self.preview(*flags)
+        self.interrupt_after_key(plan, *flags)
+        pending = read_json(self.record)
+        self.assertNotIn("mount", pending["original"])
+        self.assertNotIn("12" * 16, json.dumps([pending, plan]))
+        with patch.object(os, "uname", return_value=SimpleNamespace(nodename="renamed.example.test")):
+            renamed = self.preview()
+            self.assertEqual(renamed["host"], "renamed.example.test")
+            self.assertNotEqual(renamed["review"], plan["review"])
+            self.assertIn("purge preview", self.remove(plan, *flags, success=False)["message"])
+            with renumbered_device():
+                self.assertIn("purge preview", self.remove(renamed, *flags, success=False)["message"])
+                retry = self.preview()
+                self.assertEqual(retry["step"], "incomplete")
+                self.assertEqual(retry["verified_absent"]["key"], 1)
+                self.assertEqual(retry["selected"], plan["selected"])
+                self.assertEqual(read_json(self.record), pending)
+                self.assertEqual(self.remove(retry, *flags)["verified_absent"], plan["selected"])
+        self.assertEqual(self.preview()["step"], "complete")
+        self.assertEqual(read_json(self.record), {**pending, "phase": "complete"})
+        self.assertTrue(self.hidden.exists() and self.login.exists())
+
+    def test_resume_requires_the_same_machine_and_supported_private_evidence(self):
+        self.synthetic_files()
+        self.retire()
+        plan = self.preview()
+        self.interrupt_after_key(plan)
+        pending = read_json(self.record)
+        for options in ({"return_value": "34" * 16}, {"side_effect": FileNotFoundError}):
+            with patch.object(purge_checks, "machine", **options):
+                self.assertEqual(self.preview(success=False)["code"], "purge_refused")
+                self.assertEqual(self.remove(plan, success=False)["code"], "purge_refused")
+        self.assertEqual(read_json(self.record), pending)
+        old = {**pending, "version": 1}
+        write_json(self.record, old)
+        self.assertIn("record version", self.preview(success=False)["message"])
+        self.assertEqual(self.remove(plan, success=False)["code"], "purge_refused")
+        self.assertEqual(read_json(self.record), old)
+        self.assertTrue(self.prompt.exists())
+
+    def test_new_boot_requires_fresh_consent_even_if_all_paths_and_device_numbers_match(self):
+        self.synthetic_files()
+        self.retire()
+        plan = self.preview()
+        self.interrupt_after_key(plan)
+        original = self.record.read_bytes()
+        boot = "7630d360-33e2-46ed-a02b-ff711c3db925"
+        with patch.object(purge_checks, "boot_id", return_value=boot):
+            self.assertEqual(self.remove(plan, success=False)["code"], "purge_refused")
+            self.assertTrue(self.prompt.exists())
+            fresh = self.preview()
+            self.assertNotEqual(fresh["review"], plan["review"])
+            self.assertNotIn(boot, json.dumps(fresh))
+            self.assertEqual(self.record.read_bytes(), original)
+            self.assertEqual(self.remove(fresh)["step"], "complete")
+            self.assertNotIn(boot.encode(), self.record.read_bytes())
+
+    def test_remount_does_not_authorize_replaced_files_or_a_nested_bind_mount(self):
+        self.synthetic_files()
+        self.retire()
+        plan = self.preview()
+        self.interrupt_after_key(plan)
+        selected = self.prompt.stat().st_ino
+        mount = purge_target.mount
+
+        def crossing(fd):
+            device, number = mount(fd)
+            return device, number + "0" if os.fstat(fd).st_ino == selected else number
+
+        with renumbered_device():
+            with patch.object(purge_target, "mount", crossing):
+                self.assertEqual(self.preview(success=False)["code"], "purge_refused")
+            retry = self.preview()
+            atomic(self.prompt, self.prompt.read_bytes())
+            self.assertEqual(self.preview(success=False)["code"], "purge_refused")
+            self.assertEqual(self.remove(retry, success=False)["code"], "purge_refused")
+        self.assertTrue(self.prompt.exists() and self.snapshot.exists())
 
     def test_lost_ack_never_reuses_a_retired_id_or_removes_reintroduced_data(self):
         self.retire()
@@ -612,6 +714,42 @@ class DedicatedRemoval(Removal, unittest.TestCase):
         self.assertEqual(self.preview()["step"], "incomplete")
         self.assertEqual(self.remove(plan)["step"], "complete")
         self.assertEqual(self.calls.count("remove"), 1)
+
+    def test_dedicated_remount_after_interruption_rechecks_the_original_creation_witness(self):
+        plan = self.preview("--include-work")
+        self.interrupt_after_key(plan, "--include-work")
+
+        def remounted(argv, **kwargs):
+            if argv[0] == "/usr/bin/sudo":
+                with renumbered_device():
+                    return self.system(argv, **kwargs)
+            return self.system(argv, **kwargs)
+
+        self.host.run.side_effect = remounted
+        self.assertIn("purge preview", self.remove(plan, "--include-work", success=False)["message"])
+        retry = self.preview()
+        self.assertEqual(retry["step"], "incomplete")
+        self.assertEqual(retry["verified_absent"]["key"], 1)
+        self.assertEqual(self.remove(retry, "--include-work")["step"], "complete")
+        self.assertFalse(self.prompt.exists() or self.work.exists())
+        self.assertTrue(self.witness.exists() and self.session.exists())
+        atomic(self.witness, self.witness.read_bytes())
+        self.assertEqual(self.preview(success=False)["code"], "purge_refused")
+
+    def test_dedicated_target_cannot_change_device_between_inspection_and_unlink(self):
+        plan = self.preview()
+
+        def change_during_removal(argv, **kwargs):
+            if argv[0] == "/usr/bin/sudo" and json.loads(kwargs["input"])[1]["operation"] == "remove":
+                with renumbered_device():
+                    return self.system(argv, **kwargs)
+            return self.system(argv, **kwargs)
+
+        self.host.run.side_effect = change_during_removal
+        self.assertEqual(self.remove(plan, success=False)["code"], "purge_incomplete")
+        self.assertTrue(self.key.exists() and self.prompt.exists())
+        self.host.run.side_effect = self.system
+        self.assertEqual(self.remove(self.preview())["step"], "complete")
 
 
 class TransferredIdentity(unittest.TestCase):

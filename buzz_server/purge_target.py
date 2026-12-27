@@ -50,11 +50,25 @@ def inode(fd):
     return [info.st_dev, info.st_ino, info.st_uid]
 
 
+def durable(fd):
+    # A device number can be reassigned on reboot or remount.
+    info = os.fstat(fd)
+    return [info.st_ino, info.st_uid]
+
+
 def mount(fd):
     # st_dev alone cannot distinguish a bind mount of a sibling directory.
     with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as stream:
         item, = re.findall(r"^mnt_id:\s+([0-9]+)$", stream.read(4096), re.MULTILINE)
-    return item
+    return os.fstat(fd).st_dev, item
+
+
+def pinned(fd, path):
+    current = os.open(path, FOLDER)
+    try:
+        require(inode(fd) == inode(current) and mount(fd) == mount(current))
+    finally:
+        os.close(current)
 
 
 def metadata(folder, name):
@@ -115,7 +129,7 @@ def locked(state, *, exclusive):
     with opened(state, ".lock") as fd:
         fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         require(os.path.samestat(os.fstat(fd), metadata(state, ".lock")))
-        yield inode(fd)
+        yield fd
 
 
 def marker(data, name):
@@ -137,8 +151,13 @@ def marker(data, name):
 
 def token(parent, path, info):
     # Do not store a prompt digest or send a workspace filename to the operator.
-    return fingerprint([inode(parent), path, info.st_dev, info.st_ino, info.st_uid,
+    return fingerprint([durable(parent), path, info.st_ino, info.st_uid,
                         info.st_mode, info.st_size, info.st_ctime_ns])
+
+
+def origin(state, lock):
+    # The store directory changes during removal. Its private lock stays put.
+    return token(state, (".lock",), os.fstat(lock))
 
 
 def available_work(name):
@@ -269,8 +288,8 @@ def operate(state, root, ident, work, sessions, *, expected=None, check, data=No
     with folder(state, ("agents", ident)) as agent, opened(state, ".lock") as lock:
         path = root / "agents" / ident
         selected = Selection(agent, path, work, sessions, local_files=local_files)
-        result = {**selected.evidence(), "anchor": fingerprint([inode(state), inode(agent), inode(lock)]),
-                  "adoption": None, "recovery": None, "creation": None}
+        result = {**selected.evidence(), "anchor": fingerprint([origin(state, lock), durable(agent)]),
+                  "mount": fingerprint(mount(state)), "adoption": None, "recovery": None, "creation": None}
         if data is not None:
             result.update(adoption=marker(data, ".adoption.json"), recovery=marker(data, ".recovery.json"))
             # Fresh key generation leaves a witness. An imported key never
@@ -321,11 +340,11 @@ def target(binding, request):
         with (folder(top, parts, relaxed=2) as data, folder(data, ("state",)) as state,
               locked(state, exclusive=remove) as lock):
             def recheck():
-                require(os.path.samestat(os.fstat(top), home.lstat()))
+                pinned(top, home)
                 with folder(top, (*parts, "state"), relaxed=2) as current:
                     require(inode(state) == inode(current))
                     with opened(current, ".lock") as actual:
-                        require(inode(actual) == lock)
+                        require(inode(actual) == inode(lock))
 
             result = operate(state, Path(binding["data"]) / "state", binding["id"],
                              request["work"], request["sessions"], expected=request["expected"],

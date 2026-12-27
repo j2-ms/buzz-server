@@ -54,6 +54,13 @@ def machine():
     return value.strip().decode()
 
 
+def boot_id():
+    value = Path("/proc/sys/kernel/random/boot_id").read_bytes()
+    require(re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\n?", value)
+            and int(value.replace(b"-", b""), 16))
+    return value.strip().decode()
+
+
 def user_state(name):
     # Ignore caller-supplied bus addresses. A shell setting must never be
     # able to attest to an absent unit on the user's actual manager.
@@ -227,7 +234,7 @@ def transfers(store, bindings, binding, doc):
 class Authority:
     def __init__(self, args, store, fd, lock):
         self.store, self.fd, self.ident = store, fd, args.id
-        self.lock = lock
+        self.lock = files.inode(lock)
         self.bindings = bindings = Bindings(store)
         if not absent(store.agents):
             private_dir(store.agents, create=False)
@@ -254,13 +261,14 @@ class Authority:
         require(self.account.isprintable() and len(self.account) <= 64)
         self.host = os.uname().nodename
         require(self.host.isprintable() and len(self.host) <= 255)
-        self.location = files.fingerprint([machine(), self.host, self.account, self.uid, str(store.root),
-                                           files.inode(fd), lock, os.getuid(), self.service,
+        self.boot = boot_id()
+        self.location = files.fingerprint([machine(), self.account, self.uid, str(store.root),
+                                           files.origin(fd, lock), os.getuid(), self.service,
                                            self.binding.document() if self.binding else str(self.unit_dir)])
         self.recheck()
 
     def anchored(self):
-        require(os.path.samestat(os.fstat(self.fd), self.store.root.lstat()))
+        files.pinned(self.fd, self.store.root)
         with files.opened(self.fd, ".lock") as lock:
             require(files.inode(lock) == self.lock)
 

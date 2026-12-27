@@ -109,13 +109,28 @@ The printed command includes custom paths with shell quoting. For a path
 that cannot be displayed safely, replace `[same launcher and directory options]`
 with the exact command you used up to `purge`.
 
-**After an interruption**, keep the worker offline. Run
-`buzz-server purge preview assistant` again. Check the verified absences,
-what remains and the original selection. Repeat the confirmation command
-to finish. A retry refuses additional files or replacement keys. If the
-receipt, ownership or file list conflicts, keep the evidence and ask the
-host administrator to inspect the private state. Never remove a receipt
-to force a retry.
+### Resume after an interruption
+
+Keep the worker offline. On the original machine, run
+`buzz-server purge preview assistant` again. The preview recalls the
+original selection, even if removal already deleted the signing key.
+Compare the full public key with your trusted record and check which files
+are absent and which remain. Use the **latest preview's command** to finish.
+
+A reboot invalidates the old review code even when the hostname and
+device numbers stay the same. A hostname or mount change also requires
+a new preview. Verify that you're on the intended machine and the original
+storage is mounted. A fresh preview can resume when the machine ID, account,
+store, locks, agent directory and remaining file evidence still match.
+Each attempt checks the live device and mount boundaries again. A retry
+cannot add new files or authorize a replacement.
+
+If the machine ID is unavailable, the filesystem no longer presents the
+same files, or the CLI refuses a receipt from an earlier pre-release build,
+leave the worker offline. Preserve the receipt and remaining files. Ask the
+host administrator to verify the original installation, storage and private
+records before trying again. **Never edit or remove a receipt to force a
+retry.** The agent ID stays reserved.
 
 ## What this verifies
 
