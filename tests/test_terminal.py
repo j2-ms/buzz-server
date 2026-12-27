@@ -175,6 +175,56 @@ class TerminalTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(message, cli.render(command, data))
 
+    def test_help_highlights_only_group_headings_and_keeps_examples_plain(self):
+        parser = cli.parser()
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                with contextlib.redirect_stdout(Screen()) as out:
+                    parser.print_help()
+                formatted = out.getvalue()
+                self.assertTrue(formatted.startswith("usage: buzz-server "))
+                self.assertIn("\x1b[1;36mChange an agent\x1b[0m", formatted)
+                self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", formatted), parser.format_help())
+                captured = io.StringIO()
+                parser.print_help(file=captured)
+                self.assertEqual(captured.getvalue(), parser.format_help())
+
+    def test_doctor_and_limits_emphasize_the_warning_and_preserve_the_next_command(self):
+        doctor = {"service_account": {"name": "buzz-hollis"},
+                  "pi": {"pi": "1.10.0", "pi_acp": "0.0.36", "node": "24.10.0",
+                         "checks": {}, "account_access_checked": False}}
+        limits = {"id": "hollis", "service_state": "active",
+                  "resource_limits": {"requested": {"tasks": 16}, "unit": {"tasks": 32},
+                                      "effective": {"tasks": 32}, "unavailable": [],
+                                      "enforcement": "mismatch", "last_exit": None}}
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                report = cli.render("doctor", doctor, verbose=True)
+                self.assertIn("\x1b[1;33m! Pi can run shell commands", report)
+                self.assertIn("sandbox.\x1b[0m", report)
+                self.assertIn("  buzz-server doctor --account buzz-hollis --harness pi --check-access",
+                              report.splitlines())
+                table = cli.render("limits", limits)
+                self.assertIn("\x1b[1;36m        Requested", table)
+                self.assertIn("\x1b[1;33m! Resource limits differ", table)
+                self.assertIn("  buzz-server stop hollis", table.splitlines())
+
+    def test_source_review_identifies_unsupported_sender_modes_and_never_wraps_a_key(self):
+        data = {"step": "inspect", "id": "hollis", "blocked": ["sender_policy"], "identity": "cd" * 32,
+                "source_harness": "pi", "subscription": "mentions", "session_policy": "thread",
+                "memory_enabled": False, "sender_policy": {"mode": "nobody", "allowlist_count": 0},
+                "evidence": {"sender_policy": "unsupported"}, "extra_rules": [],
+                "declarations": {"state": "unknown"}, "signature_verified": False,
+                "grant_metadata": "absent", "prepared": False, "source_checked": False,
+                "next": "Review the source privately."}
+        with patch.dict(os.environ, COLUMNS="44"):
+            report = cli.render("adopt", data)
+            self.assertIn("\x1b[1;33m! hollis", report)
+            self.assertIn(data["identity"], report.splitlines())
+            self.assertIn("nobody", report)
+            self.assertIn("\x1b[1;36mLaunch evidence\x1b[0m", report)
+            self.assertIn("\x1b[1mUnsupported:\x1b[0m sender policy", report)
+
     def test_long_sign_in_rows_and_recovery_instructions_keep_actions_together(self):
         from buzz_server import recovery_cli
         agent = {"id": "hollis", "identity": "ab" * 32, "account": "buzz-hollis", "step": "exited",

@@ -422,6 +422,7 @@ Guided creation uses `owner-only`. **That includes verified agents you own.**
 The configured owner is the Buzz account identified by the public key in
 `owner`. This can be someone other than the Linux operator. An optional
 [public ownership grant](enrollment.md) is a separate step.
+
 **Change an existing agent.** Use the ID of the agent that **receives**
 the messages. For example, to let one coordinator wake a worker, check
 the coordinator's public key in Buzz or with `buzz-server show coordinator`.

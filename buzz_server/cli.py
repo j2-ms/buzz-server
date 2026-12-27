@@ -58,6 +58,17 @@ class Parser(argparse.ArgumentParser):
                 lines.append(terminal.wrap(line, width=width))
         return "\n".join(lines) + "\n"
 
+    def print_help(self, file=None):
+        # Format at the visible width first. Keep examples ready to copy.
+        if self.prog != "buzz-server" or file is not None or not terminal.interactive():
+            return super().print_help(file)
+        usage, *groups, tips = self.format_help().rstrip("\n").split("\n\n")
+        blocks = [usage]
+        for group in groups:
+            title, newline, body = group.partition("\n")
+            blocks.append(terminal.cue(title, "section") + newline + body)
+        print("\n\n".join([*blocks, tips]))
+
 
 HELP = """usage: buzz-server [OPTIONS] COMMAND ...
 
@@ -74,8 +85,8 @@ Who can reply?
 
 Change an agent
   buzz-server senders scout  Review or change who can wake it
-  buzz-server stop scout    Stop now and after reboot
-  buzz-server start scout   Start now and after reboot
+  buzz-server stop scout     Stop now and after reboot
+  buzz-server start scout    Start now and after reboot
   buzz-server restart scout  Check the stop, then start again
   Also try prompt, profile, configure, delete,
   owner, hold, release, limits
@@ -1228,11 +1239,16 @@ def _render(operation, data, *, verbose):
                           if data["pi"]["account_access_checked"] else
                           f"Tools checked as you. To check permissions as {name} with sudo, run\n"
                           f"  buzz-server doctor --account {name} --harness pi --check-access")
-                adoption = "\nFor an existing standalone identity, see\n  buzz-server adopt preview --help" if verbose else ""
-                return (f"Account layout and system manager verified for {name}.\n"
-                        f"{pi.render(data['pi'], verbose=verbose)}\n{access}\n"
-                        "Worker startup, live tools, provider access, relay access and replies were not checked.\n"
-                        f"For a new agent, run\n  buzz-server setup --account {name}{adoption}")
+                report = terminal.Report(f"Account layout and system manager verified for {name}.", "success")
+                report.rows(pi.render(data["pi"], verbose=verbose))
+                report.section("Account access")
+                report.line(access)
+                report.line("Worker startup, live tools, provider access, relay access and replies were not checked.")
+                report.section("Next steps")
+                report.line(f"For a new agent, run\n  buzz-server setup --account {name}")
+                if verbose:
+                    report.line("For an existing standalone identity, see\n  buzz-server adopt preview --help")
+                return report
             return (f"Dedicated-account preflight passed for {name}. Account layout and system manager reachability verified.\n"
                     f"Runtime tools were not checked. {DOCTOR_SCOPE}\n"
                     f"For Pi, continue with\n  buzz-server setup --account {name}\n"
@@ -1337,7 +1353,6 @@ def result_kind(operation, data):
     if (data.get("stop_unverified") or data.get("autostart_unverified") or data.get("senders_pending")
             or data.get("setup_pending") == "unknown" or recent_failure(data)
             or data.get("limits_pending") or data.get("iron_pending")
-            or operation == "limits" and "pending" in data
             or data.get("desired") == "running" and not data.get("runtime_started")):
         return "warning"
     if data.get("check_pending"):

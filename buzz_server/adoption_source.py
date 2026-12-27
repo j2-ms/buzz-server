@@ -8,7 +8,7 @@ import stat
 import subprocess
 import time
 
-from . import account_process, config, dependencies, inputs, recovery_target as files
+from . import account_process, config, dependencies, inputs, recovery_target as files, terminal
 from .account_commands import CLEAN_ENV
 from .account_deployment import digest
 from .errors import Error
@@ -500,43 +500,46 @@ def render(data):
              "Current source launch · transfer blocked" if data["blocked"] else "Current source launch")
     policy = data["sender_policy"]
     mode = policy["mode"]
-    if mode in {"owner-only", "allowlist"}:
-        count = policy["allowlist_count"]
-        listed = f" and {count} listed {'key' if count == 1 else 'keys'}" if mode == "allowlist" else ""
-        mode += f" (includes verified same-owner agents{listed})"
-    harness = config.HARNESS_NAMES.get(data["source_harness"], "unsupported")
-    lines = [f"{data['id']} · {title}", f"  Buzz identity  {data['identity']}", f"  Source         {harness}",
-             f"  Subscription   {data['subscription']}", f"  Senders        {mode}",
-             f"  Sessions       {data['session_policy']}",
-             f"  Auto memory    {'on' if data['memory_enabled'] else 'off'}"]
+    tone = "success" if checked else "warning" if data["blocked"] else "heading"
+    report = terminal.Report(f"{data['id']} · {title}", tone)
+    report.field("Buzz identity", data["identity"])
+    report.field("Source", config.HARNESS_NAMES.get(data["source_harness"], "unsupported"))
+    report.field("Subscription", data["subscription"])
+    report.field("Senders", terminal.sender_access(policy) if mode in config.SENDER_MODES else mode)
+    report.field("Sessions", data["session_policy"])
+    report.field("Auto memory", "on" if data["memory_enabled"] else "off")
     if checked:
-        lines.append("  Owner grant    " + ("full" if data["full_grant"] else "none"))
-        lines.append("The key and any grant signature still need destination preview.")
+        report.field("Owner grant", "full" if data["full_grant"] else "none")
+        report.line("The key and any grant signature still need destination preview.")
     else:
         evidence = data["evidence"]
+        report.section("Launch evidence")
         if data["extra_rules"]:
-            lines.append("  Extra rules    " + ", ".join(data["extra_rules"]))
+            report.field("Extra rules", ", ".join(data["extra_rules"]))
         for level in ("observed", "inferred", "unknown", "unsupported"):
             fields = [k.replace("_", " ") for k, value in evidence.items() if value == level]
             if fields:
-                lines.append(f"  {level.capitalize():<13} " + ", ".join(fields))
+                report.field(level.capitalize(), ", ".join(fields))
         declarations_ = data["declarations"]
         if declarations_["state"] == "unknown":
-            lines.append("Unit declarations unavailable. Effective values above come from this launch.")
+            report.line("Unit declarations unavailable. Effective values above come from this launch.", "warning")
         elif declarations_["environment"]:
-            lines.append("Unit declarations only")
+            report.section("Unit declarations only")
             for name, value in sorted(declarations_["environment"].items()):
                 unset = " · also listed in UnsetEnvironment" if name in declarations_["unset"] else ""
-                lines.append(f"  {name}={value}{unset}")
+                report.line(f"  {name}={value}{unset}")
+        report.section("Ownership and transfer")
         if data["signature_verified"]:
-            lines.append("Verified the supplied full grant against this agent and owner.")
+            report.line("Verified the supplied full grant against this agent and owner.", "ready")
         else:
-            lines.append(f"Grant metadata · {data['grant_metadata']}. No signature checked.")
+            report.line(f"Grant metadata · {data['grant_metadata']}. No signature checked.")
         if data["prepared"]:
-            lines.append("Saved source.json and review.json privately.")
+            report.line("Saved source.json and review.json privately.")
         if data["source_checked"]:
-            lines.append(f"Review SHA-256\n  {data['check']}")
-    return "\n".join([*lines, "", data["next"]])
+            report.field("Review SHA-256", data["check"])
+    report.section("Next")
+    report.line(data["next"])
+    return report
 
 
 def execute(args):
