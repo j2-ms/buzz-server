@@ -461,9 +461,10 @@ Other agents keep their own policies.
 **After an interruption**, run `buzz-server status worker`. If the stop
 is unconfirmed, use `buzz-server stop worker` first. If a guided edit is
 pending, rerun `buzz-server senders worker` to finish the exact selection
-you approved. It stays stopped on retry. Check the result before using
-`buzz-server start worker`. If the new policy is already saved, check
-the service state before requesting another start.
+you approved. It stays stopped on retry. If the agent was set to run before
+the interruption, the guide shows how to put it back online. Check the
+result before using `buzz-server start worker`. If the new policy is already
+saved, check the service state before requesting another start.
 
 **For a new agent or automation**, use the [configuration file](#configuration-file-method).
 This field limits direct requests to just the owner. To add a coordinator,

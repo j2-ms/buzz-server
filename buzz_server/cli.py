@@ -1126,11 +1126,14 @@ def service_details(operation, data, *, verbose):
 
 def render(operation, data, *, verbose=False):
     result = _render(operation, data, verbose=verbose)
+    if result is NotImplemented:
+        # A command without a human layout falls back to literal JSON.
+        return json.dumps(data, indent=2)
     if isinstance(result, terminal.Report):
         return str(result)
     # These commands already format their own rows or return literal data.
     if (not result or not terminal.interactive()
-            or operation in {"home", "fleet", "monitor", "list", "logs", "version", "account-plan", "move"}
+            or operation in {"home", "fleet", "monitor", "list", "logs", "version"}
             or operation == "charter" and data["action"] == "example"
             or operation == "profile" and "profile" in data
             or operation == "owner" and "conditions" in data):
@@ -1331,7 +1334,7 @@ def _render(operation, data, *, verbose):
         if verbose and str(prefix).isprintable():
             lines.append(f"Installation directory · {prefix}")
         return "\n".join(lines)
-    return json.dumps(data, indent=2)
+    return NotImplemented
 
 
 def result_kind(operation, data):

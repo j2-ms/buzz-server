@@ -1,8 +1,10 @@
 """Color and spacing are additional cues. Copy lines stay machine-readable."""
 import contextlib
 import io
+import json
 import os
 import re
+import shlex
 import unittest
 from unittest.mock import patch
 
@@ -175,6 +177,24 @@ class TerminalTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(message, cli.render(command, data))
 
+    def test_quoted_recovery_paths_and_json_fallback_are_literal_at_any_width(self):
+        directory = "/home/fixture/this operator's private recovery folder/a very long backup path with spaces"
+        data = {"id": "hollis", "identity": "ab" * 32, "last_verified": "Stopped",
+                "state": {"files": 3, "sessions": 1, "bytes": 4096}, "iron_required": False,
+                "approved_snapshot": False, "agent_backup": "~/.buzz-server-recovery/" + "cd" * 16,
+                "reply_event": "01" * 32, "next": "Keep the source offline."}
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                for step, label, name in (("saved", "operator_backup", "operator.json"),
+                                          ("excluded", "proof", "excluded.json"),
+                                          ("complete", "proof", "complete.json")):
+                    path = directory + "/" + name
+                    record = {**data, "step": step, label: path}
+                    rendered = cli.render("recover", record)
+                    self.assertIn(shlex.quote(path), rendered.splitlines())
+                    self.assertEqual(cli.render("unformatted", record), json.dumps(record, indent=2))
+        self.assertIsNone(cli.render("setup", {"message": None, "private": "SYNTHETIC-PRIVATE"}))
+
     def test_help_highlights_only_group_headings_and_keeps_examples_plain(self):
         parser = cli.parser()
         for width in (44, 80):
@@ -224,6 +244,11 @@ class TerminalTests(unittest.TestCase):
             self.assertIn("nobody", report)
             self.assertIn("\x1b[1;36mLaunch evidence\x1b[0m", report)
             self.assertIn("\x1b[1mUnsupported:\x1b[0m sender policy", report)
+            value = "a long unit declaration with spaces that would wrap in an ordinary paragraph"
+            data["declarations"] = {"state": "observed", "environment": {"EXAMPLE": value}, "unset": ["EXAMPLE"]}
+            lines = cli.render("adopt", data).splitlines()
+            self.assertIn("  EXAMPLE=" + value, lines)
+            self.assertIn("    Also listed in UnsetEnvironment", lines)
 
     def test_long_sign_in_rows_and_recovery_instructions_keep_actions_together(self):
         from buzz_server import recovery_cli

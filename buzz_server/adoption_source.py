@@ -526,8 +526,9 @@ def render(data):
         elif declarations_["environment"]:
             report.section("Unit declarations only")
             for name, value in sorted(declarations_["environment"].items()):
-                unset = " · also listed in UnsetEnvironment" if name in declarations_["unset"] else ""
-                report.line(f"  {name}={value}{unset}")
+                report.line(f"  {name}={value}", literal=True)
+                if name in declarations_["unset"]:
+                    report.line("    Also listed in UnsetEnvironment")
         report.section("Ownership and transfer")
         if data["signature_verified"]:
             report.line("Verified the supplied full grant against this agent and owner.", "ready")

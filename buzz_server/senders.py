@@ -89,6 +89,9 @@ def review(doc, owner):
     if doc["desired"] == "running":
         terminal.say(f"I'll stop {ident}, save the change and start it again. "
                      "Wait for active work to finish first.", kind="warning")
+    elif pending and pending["previous_desired"] == "running":
+        terminal.say(f"{ident} was set to run before the interruption. "
+                     "This retry leaves it stopped until you start it separately.", kind="warning")
     else:
         terminal.say(f"{ident} will stay stopped.")
     terminal.say("Only this agent's sender policy changes. The owner and any ownership grant stay the same.")
@@ -158,7 +161,7 @@ def dedicated(manager, doc, note, policy, owner):
                "previous": config.sender_policy(doc), "options": config.bridge_options(doc),
                "harness": doc.get("harness", "goose"), "revision": doc["revision"] + (0 if pending else 1)}
     if pending:
-        request.update(pending)
+        request["configuration"] = pending["configuration"]
     report = manager.target("senders-check", request)
     if set(report) == {"owner_listed"} and report["owner_listed"] is True:
         raise Error("invalid_config", "No settings changed. Leave out the configured owner's public key.")
@@ -166,15 +169,18 @@ def dedicated(manager, doc, note, policy, owner):
             or not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in report.values())
             or request["owner"] not in (None, report["owner"])
             or report["owner"] in policy["allowlist"]
-            or pending and pending != {**report, "sender_policy": policy}):
+            or pending and (report["configuration"] != pending["configuration"]
+                            or report["owner"] != pending["owner"] or policy != pending["sender_policy"])):
         raise Error("target_report", "I couldn't verify the saved owner and configuration. No start was requested.")
     # Reserve the exact edit before the first service effect. The target
     # cannot select a service, clear the interlock or authorize a restart.
     request.update(report)
     if not running:
         manager.supervisor.require_disabled(manager.supervisor.inspect())
-    doc["revision"] = request["revision"]
-    doc["sender_policy_pending"] = {**report, "sender_policy": policy}
+    if not pending:
+        doc["revision"] = request["revision"]
+        # Prior intent is operator guidance only. Never authorize a later start with it.
+        doc["sender_policy_pending"] = {**report, "sender_policy": policy, "previous_desired": doc["desired"]}
     if running:
         manager.commands.progress(f"Stopping {ident} and checking that its processes have exited.")
         manager.stop(doc)
@@ -233,20 +239,34 @@ def execute(args):
         if snapshot != checked:
             raise Error("configuration_changed", f"{ident} changed during review. Review access again\n"
                         f"  buzz-server senders {ident}")
+        before = checked[0]
         try:
             if selection:
                 result = dedicated(manager, doc, note, policy, owner)
             else:
                 result = local(store, manager, doc, policy)
         except (Error, KeyboardInterrupt, OSError) as error:
+            # A rejected preflight has nothing to resume. A failed save can
+            # leave either revision on disk, so use the durable state here.
+            try:
+                saved = account_lifecycle.load(manager.bindings, ident) if selection else store.load(ident)
+            except (Error, OSError):
+                saved = None
+            pending = (saved or {}).get("sender_policy_pending")
+            if not pending and saved == before:
+                raise
             code = error.code if isinstance(error, Error) else "interrupted" if isinstance(error, KeyboardInterrupt) else "local_failure"
             detail = str(error) if isinstance(error, Error) else "I couldn't confirm the sender change."
+            retry = (f"\nOnce the stop is confirmed, finish the approved change with\n"
+                     f"  buzz-server senders {ident}" if pending else "")
             raise Error(code, f"{detail}\nCheck the saved policy and service before starting\n"
-                        f"  buzz-server status {ident}\nIf the change is unfinished, run\n"
-                        f"  buzz-server senders {ident}") from None
+                        f"  buzz-server status {ident}{retry}") from None
     state = ("stays stopped" if result["desired"] == "stopped" else
              "restarted" if result["runtime_started"] else "start requested, readiness unconfirmed")
+    restore = ""
+    if before.get("sender_policy_pending", {}).get("previous_desired") == "running":
+        restore = f"\nTo put it back online after checking access, run\n  buzz-server start {ident}"
     return {"changed": True, "unconfirmed": result["desired"] == "running" and not result["runtime_started"],
             "message": f"Sender policy saved. {ident} {state}.\n"
             f"{terminal.sender_access(result['configuration']['sender_policy'])}\n"
-            f"Review access with\n  buzz-server status {ident}"}
+            f"Review access with\n  buzz-server status {ident}{restore}"}

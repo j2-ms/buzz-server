@@ -148,7 +148,8 @@ def valid_sender_edit(doc):
     pending = doc.get("sender_policy_pending", True)
     if pending is True:
         return True
-    return (isinstance(pending, dict) and set(pending) == {"owner", "sender_policy", "configuration"}
+    return (isinstance(pending, dict) and set(pending) == {"owner", "sender_policy", "configuration", "previous_desired"}
+            and pending["previous_desired"] in ("running", "stopped")
             and doc.get("desired") == "stopped" and type(doc.get("revision")) is int and doc["revision"] > 1
             and not {"owner_change_pending", "profile_change_pending", "iron_pending"}.intersection(doc)
             and all(isinstance(pending[k], str) and re.fullmatch("[0-9a-f]{64}", pending[k])

@@ -140,9 +140,11 @@ class Report:
         for text, kind in messages:
             self.line(text, kind)
 
-    def field(self, label, value):
+    def field(self, label, value, *, literal=False):
         if not self.terminal:
             self.lines.append(f"{label}: {value}")
+        elif literal:
+            self.lines.extend((paint(label), value))
         elif len(label) + 2 + len(value) <= columns() and not copy_line(value):
             self.lines.append(paint(label + ":") + " " + value)
         else:

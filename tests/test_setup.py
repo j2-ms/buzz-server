@@ -208,7 +208,9 @@ class SetupTests(HostFixture):
         deployment["active"]["worker"]["selected_senders_supported"] = True
         write_json(path, deployment)
         self.host.selection_supported = False
-        self.assertIn("unsupported_runtime", self.run_cli("senders", ID, answers=edit, success=False))
+        error = self.run_cli("senders", ID, answers=edit, success=False)
+        self.assertIn("unsupported_runtime", error)
+        self.assertNotIn("buzz-server senders scout", error)
         self.host.selection_supported = True
 
         def changed():
@@ -255,12 +257,45 @@ class SetupTests(HostFixture):
             self.assertIn("still pending", self.run_cli("senders", ID, answers=["no"]))
             resumed = self.run_cli("senders", ID, answers=["yes"])
             self.assertNotIn(peer, resumed)
+            self.assertIn("was set to run before the interruption", " ".join(resumed.split()))
+            self.assertLess(resumed.index("Apply this sender policy"), resumed.index("buzz-server status scout"))
+            self.assertLess(resumed.index("buzz-server status scout"), resumed.index("buzz-server start scout"))
+            self.assertTrue(all("previous_desired" not in request for _, request in self.host.requests))
             self.assertEqual(self.host.model.effects, [])
             self.assertFalse(self.host.model.active or self.host.model.enabled)
             self.assertEqual(self.host.target_doc["revision"], pending["revision"])
             self.assertEqual(self.host.target_doc["sender_policy"], {"mode": "selected", "allowlist": keys})
             self.host.call("start", ID)
             self.assertEqual(self.host.requests[-1][1]["sender_policy"]["allowlist"], keys)
+
+    def test_sender_retry_guidance_tracks_the_durable_edit_and_does_not_invite_a_stopped_agent_to_start(self):
+        self.run_cli(*CREATE, answers=[*ANSWERS, ""])
+        self.host.model.effects.clear()
+        path = account_lifecycle.manifest_path(self.host.bindings, ID)
+        original = account_lifecycle.Lifecycle.save
+        edit = ["selected", "", "yes"]
+        with patch.object(account_lifecycle.Lifecycle, "save", side_effect=OSError):
+            error = self.run_cli("senders", ID, answers=edit, success=False)
+        self.assertNotIn("buzz-server senders scout", error)
+        self.assertNotIn("sender_policy_pending", read_json(path))
+
+        def fail_commit(manager, doc):
+            if "sender_policy_pending" not in doc:
+                raise OSError
+            original(manager, doc)
+
+        with patch.object(account_lifecycle.Lifecycle, "save", fail_commit):
+            error = self.run_cli("senders", ID, answers=edit, success=False)
+        self.assertIn("buzz-server senders scout", error)
+        doc = read_json(path)
+        self.assertEqual(doc["sender_policy_pending"]["previous_desired"], "stopped")
+        doc["sender_policy_pending"]["previous_desired"] = True
+        self.assertFalse(account_lifecycle.valid_sender_edit(doc))
+        resumed = self.run_cli("senders", ID, answers=["yes"])
+        self.assertIn("stays stopped", resumed)
+        self.assertNotIn("buzz-server start scout", resumed)
+        self.assertNotIn("sender_policy_pending", read_json(path))
+        self.assertFalse(self.host.model.active or self.host.model.enabled or self.host.model.effects)
 
     def test_sender_change_waits_for_a_proven_stop_and_never_restarts_on_retry(self):
         self.run_cli(*CREATE, answers=[*ANSWERS, "yes"])
@@ -294,9 +329,16 @@ class SetupTests(HostFixture):
             with patch.object(account_lifecycle.Lifecycle, "target", return_value=reply):
                 error = self.run_cli("senders", ID, answers=["selected", "", "yes"], success=False)
                 self.assertIn("target_report", error)
+                self.assertNotIn("buzz-server senders scout", error)
                 self.assertNotIn(OWNER, error)
                 self.assertEqual(path.read_bytes(), original)
                 self.assertEqual(self.host.model.effects, [])
+        with patch.object(account_lifecycle.Lifecycle, "target", return_value={"owner_listed": True}):
+            error = self.run_cli("senders", ID, answers=["selected", "", "yes"], success=False)
+        self.assertIn("No settings changed", error)
+        self.assertNotIn("buzz-server senders scout", error)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.host.model.effects, [])
 
     def test_before_approval_control_c_and_lost_input_discard_only_answers(self):
         for action in (KeyboardInterrupt, EOFError):

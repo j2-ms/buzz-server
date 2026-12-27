@@ -176,15 +176,15 @@ def render(data):
         report.line("Review work and sessions for secrets. Backup stops the agent and blocks managed restarts.", "warning")
     if step == "saved":
         report.section("Backups")
-        report.field("Operator", argument(data["operator_backup"]))
-        report.field("Agent", data["agent_backup"])
+        report.field("Operator", argument(data["operator_backup"]), literal=True)
+        report.field("Agent", data["agent_backup"], literal=True)
         report.line("Keep identity.key under the dedicated account. Both backups are private and unencrypted.", "warning")
     if step == "excluded":
-        report.field("Proof", argument(data["proof"]))
+        report.field("Proof", argument(data["proof"]), literal=True)
         report.line("The account, keys, sessions, work and external access remain.")
     if step == "complete":
         report.field("Signed reply", data["reply_event"])
-        report.field("Proof", argument(data["proof"]))
+        report.field("Proof", argument(data["proof"]), literal=True)
     if "receipt" in data:
         report.line(f"Last recorded on this {data['role']}. Check live state separately with\n  buzz-server status {ident}")
     report.section("Next steps")
