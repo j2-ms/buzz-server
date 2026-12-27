@@ -2,13 +2,16 @@
 
 Keep the original **Buzz public key** when replacing one standalone
 `buzz-acp` worker with a dedicated Pi worker on a new Linux host.
-Run every `buzz-server` command below as the **destination operator**.
+The **source custodian** runs `adopt inspect` on the original host.
+The **destination operator** runs the other `buzz-server` commands.
 The original host keeps its existing harness, files and supervisor for
 rollback. You need no copy of that harness on the new host.
 
-[Check the fit](#check-the-fit) · [Prepare the transfer](#prepare-the-transfer) ·
+[Check the fit](#check-the-fit) · [Check the running source](#check-the-running-source) ·
+[Compare before transfer](#compare-before-transfer) · [Prepare the transfer](#prepare-the-transfer) ·
 [Preview and stage](#preview-and-stage) · [Try Pi](#try-pi) ·
-[Resume](#after-an-interruption) · [Return to the original](#return-to-the-original)
+[Resume](#after-an-interruption) · [End an unfinished stage](#abandon-before-pi-is-ready) ·
+[Return to the original](#return-to-the-original)
 
 > [!WARNING]
 > **One active copy at all times.** You control which host can run.
@@ -78,10 +81,129 @@ which launch you're looking at, pause the handover. Keep the evidence
 private. The destination preview checks the supplied records and key.
 It can't inspect the running source for you.
 
-The [destination operator](#destination-operator) can prepare the prompt
-and settings independently now. The CLI has no preparation-only import
-or preview for those files before key transfer. Avoid using `create` or
-`setup` to test them. Those commands can create a new identity.
+### Check the running source
+
+**Source custodian** — sign in with your existing access on the original
+host. Set `agent` to the full agent **public** key you verified independently.
+Use the exact system service name. The example assumes a direct
+`buzz-acp` 0.5.30 process on a Linux host with systemd and cgroup v2.
+
+```sh
+buzz-server adopt inspect assistant --unit assistant.service --expect-identity "$agent"
+```
+
+This command is read-only. It checks the system manager's current
+invocation and main PID, the running bridge binary against the Linux
+amd64 pin, and the matching startup summary in this boot's journal.
+It uses the selected process's launch arguments and initial environment
+to check filters and sender details missing from that summary.
+It requests no sudo, agent files, network access or worker restart.
+Use a private terminal. Never share a service dump or journal excerpt.
+
+| Label | What it means |
+| --- | --- |
+| Observed | The bridge reported the value at this start. Check subscription, sender mode and count, session scope and automatic memory separately. |
+| Inferred | The harness comes from the adapter name. An allowlist comes from the process launch, checked against the reported count. Confirm the exact senders privately. |
+| Unknown | A fact is missing. Ask the original custodian to verify it privately against the current launch. Never assume a default. |
+| Unsupported | Stop the handover. Examples include all-event or custom subscriptions, extra channel or event filters, relay observer controls, a policy of replying to nobody and a deployment restriction on allowed reply modes. |
+
+**Unit declarations** are separate. For example,
+`BUZZ_ACP_NO_MEMORY=true` can be undone by `UnsetEnvironment`. If the
+current bridge reports automatic memory **on**, thread sessions can
+still be enabled. Editing the unit or reloading systemd alone doesn't
+change the settings the process used at startup. A subscription of
+`mentions` can still have extra rules. For example, `--relay-observer`
+also subscribes to encrypted observer controls. A dedicated Pi worker
+cannot preserve that subscription.
+
+If inspection is unavailable, have someone with existing access check
+the exact current invocation's `buzz-acp starting` and owner lines
+privately. Match the whole public key, relay, subscription, sender mode
+and count, session scope and memory. Confirm the actual filters, sender
+keys, relay observer setting and grant against that launch. Missing, stale, conflicting or
+ambiguous evidence blocks preparation. Don't change access or restart a
+worker just to obtain evidence.
+
+To prepare private files, obtain the exact published profile in a
+private `profile.json` with just `name`, `about` and `avatar`, as in the
+[source record](#original-host-and-dedicated-account) below. Use regular
+files you own with mode 0600, without links. After independently
+confirming there is **no grant**, use
+
+```sh
+umask 077
+buzz-server adopt inspect assistant --unit assistant.service --expect-identity "$agent" \
+  --profile profile.json --no-grant --prepare assistant-source
+```
+
+For a full owner grant, replace `--no-grant` with `--grant FILE` pointing
+to the original four-string tag in a private file. Observing grant
+metadata alone proves no signature. Preparation checks the supplied
+tag against the launch and verifies the signature locally. Destination
+preview and signed readback still have to verify the transferred grant.
+Keep both files in the new private directory secure.
+
+- **`source.json`** is the custodian's record, including any original
+  grant and sender list. Keep it with the custodian until the private
+  transfer to the dedicated account.
+- **`review.json`** is for the destination operator. It includes settings
+  and comparison digests. It contains no signing key, raw grant, sender
+  list or prompt. Send only this file over an authenticated, encrypted
+  channel now. Confirm the review SHA-256 over a separate trusted channel.
+
+If you already have a private `source.json`, replace the profile and
+grant options with `--source FILE`. Omit `--prepare` to recheck without
+writing. For example, immediately before transferring the key, use
+
+```sh
+buzz-server adopt inspect assistant --unit assistant.service --expect-identity "$agent" \
+  --source assistant-source/source.json
+```
+
+Confirm the **same review SHA-256**. A new invocation requires a fresh
+review. If preparation was interrupted, keep any partial copies private.
+When both files exist, repeat the source check above and compare the
+reported SHA-256 with `sha256sum assistant-source/review.json`. Stop if
+they differ. If either file is missing, prepare again in a new directory.
+Existing paths are never overwritten.
+
+### Compare before transfer
+
+**Destination operator** — prepare [your own approved Pi inputs](inputs.md)
+independently. The guided path accepts local instructions or a pinned
+Git revision plus private additions. You can also
+[import an approved set](inputs.md#use-files-from-another-login).
+Neither path creates an identity. Avoid using `create` or `setup` to test
+these files.
+
+```sh
+umask 077
+buzz-server inputs prepare assistant --for adopt
+buzz-server inputs verify assistant-inputs
+```
+
+Keep the received `review.json` in a separate private directory with
+mode 0600. Set `agent` to the independently confirmed public key.
+Replace `REVIEW_SHA256` with the custodian's checksum and `SET_SHA256`
+with the whole-set checksum from your independent approval.
+
+```sh
+buzz-server adopt compare assistant --source review.json --check REVIEW_SHA256 \
+  --expect-identity "$agent" --inputs-check SET_SHA256 --config assistant-inputs/pi.json
+```
+
+On a mismatch, check the named settings together **before** transferring
+any key. A match covers the relay, owner, profile, exact ordered sender
+policy, supported subscription, session scope and automatic memory.
+It compares a snapshot from the custodian. It cannot establish that the
+worker is still running or that the key or grant is authentic. Confirm
+the grant choice and check the current signed profile independently.
+
+For scripts put `--json` before `adopt`. Inspection reports v1
+`data.evidence`, `data.declarations` and `data.blocked` alongside the
+settings. A nonempty `blocked` list rules out preparation. Comparison
+returns `data.matched` on success. A difference exits nonzero with
+`error.code` set to `adoption_mismatch` on stderr.
 
 ### Original host and dedicated account
 
@@ -107,9 +229,9 @@ single-link files and no symlinks. Keep other transfers out of this directory.
   or a lowercase `nsec`, with at most one trailing LF. Use the original
   account's secure file export or backup system. Never paste it into a CLI.
 - `source.json` is the key custodian's explicit record of the effective
-  source settings. The CLI compares it to independent operator inputs.
-  It cannot inspect the old host, execute its launch script or discover
-  omitted overrides. Set `owner_auth` to `null` only after confirming
+  source settings. Destination preview compares it to independent operator
+  inputs. It cannot inspect the original host. The file prepared above
+  already has this format. Set `owner_auth` to `null` only after confirming
   **no grant**. Use the exact fields below and lowercase hex public keys.
 
 For **full ownership**, replace only the null value with the original
@@ -136,7 +258,9 @@ The signed profile on the relay must already carry this same tag.
 
 ### Destination operator
 
-Use `umask 077`. Prepare a private `pi.json` and a separate reviewed UTF-8
+For a [prepared set](inputs.md), use `--config assistant-inputs/pi.json`
+and `--inputs-check SET_SHA256` at both preview and stage below.
+For manually supplied files, use `umask 077`. Prepare a private `pi.json` and a separate reviewed UTF-8
 prompt of at most 64 KiB. Use your own approved settings independently
 of the transfer. Both files must be yours, mode 0600, without links.
 Use an absolute prompt path and a credential-free `wss://` relay URL.
@@ -159,15 +283,18 @@ This example matches a standalone review agent launched with
 `--session-policy thread --no-memory`. Each channel thread gets its own
 provider session. The agent can still use `buzz mem` explicitly.
 Set [these options](quickstart.md#channel-sessions-and-core-memory) in
-`pi.json` only. Compare the preview with the original launch settings
-before staging. The source record does not supply these values. Omit both
-for channel sessions and automatic core memory injection.
+`pi.json` only. The private `review.json` records these values for
+comparison. The `source.json` that travels with the key omits them.
+Compare the preview with the original launch settings before staging.
+Omit both options for channel sessions and automatic core memory injection.
 
 Specify the [sender policy](quickstart.md#sender-policy) on **both** sides,
 even for `owner-only`. That mode includes verified same-owner agents.
 For `allowlist` use the exact same ordered list of public keys. Use
 `anyone` with an empty list only if that was already the authorized policy.
-Ensure the original bridge enforces equivalent rules.
+Ensure the original bridge enforces equivalent rules. The
+`selected` policy is unavailable during standalone adoption. Decide on
+any intentional policy change separately after the verified handover.
 
 ## Preview and stage
 
@@ -208,6 +335,10 @@ A different tag, even a new valid signature, cannot satisfy that approval.
 No signing key, raw grant or prompt text goes in the receipt.
 
 ## Try Pi
+
+For a shared host, [set and verify worker limits](limits.md) before
+the first trial. Use `buzz-server limits set assistant --help` to see the
+choices. Leave the service stopped and autostart off.
 
 1. Run `buzz-server inference configure assistant` while stopped. Use
    `/login`, `/model` and `/quit` to [set up Pi privately](pi.md).
@@ -281,18 +412,86 @@ Validate sudo in the operator terminal before using JSON or redirected output.
 | --- | --- |
 | No receipt after preview | Check the inputs and preview again. |
 | Reserving, importing or installing | Restore the approved inputs and run `buzz-server adopt resume assistant`. Keep the receipt and partial files intact. |
-| Approved inputs lost before the service is ready | There is no cancellation command. The ID, dedicated account and public key stay reserved. Keep the destination offline and leave its private state intact. |
+| Approved inputs lost before the service is ready | Keep the destination offline. [Abandon the unfinished stage](#abandon-before-pi-is-ready) without reconstructing the files. |
 | Startup uncertain | Keep the original offline. Check live status and resume to observe the running trial. |
 | Missing or changed owner attestation | Keep the other worker excluded. Stop Pi if running. Check the private source, current profile and effective Buzz auth tag. Never remove the grant or change its scope to pass. |
 | No reply yet | Wait for relay delivery and retry `adopt finish` without resending the request. A failed check can leave Pi running. |
 | Failed or restarted trial | Keep the source excluded. Run `buzz-server stop assistant`, verify stopped and disabled, inspect new work and fix access. Repeat `adopt start` with both confirmations for a fresh code, or exclude Pi below. |
 | Exclusion uncertain or state inconsistent | Prevent both workers from running. Investigate the service, processes and private records before proceeding. Never clear a receipt to bypass a check. |
 
-An `installing` receipt alone cannot tell you whether the service exists.
-Check `buzz-server --json status assistant`. If `data.phase` is `ready`,
-Buzz Server has recorded the installation and you can still
-[exclude Pi](#return-to-the-original). If exclusion fails, keep both
-workers offline. Ordinary `delete` cannot release an unfinished adoption.
+An `installing` receipt can straddle unit publication. Run
+
+```sh
+buzz-server --json status assistant
+```
+
+- While the manifest is `creating`, the command exits with an error.
+  On **stderr**, `error.code` is `adoption_active` and there is no
+  `data.phase`. Buzz Server hasn't recorded the installation as ready.
+  A unit might already exist. Keep the reservation and check
+  `buzz-server adopt status assistant`.
+- Success with `data.phase` set to `ready` on **stdout** means Buzz Server
+  recorded the installation. Use `buzz-server adopt exclude assistant` and
+  [follow the return procedure](#return-to-the-original).
+- For any other result or uncertain exclusion, keep both workers offline.
+  Ordinary `delete` cannot release an unfinished adoption.
+
+## Abandon before Pi is ready
+
+Use this only to **end** staging while the receipt says `reserving`,
+`importing` or `installing` and the installation is still unfinished.
+To keep the attempt and continue later, leave its files in place and
+use `adopt resume`. If either worker might have started, keep both
+offline and investigate before proceeding.
+
+On the destination, sign in as the same operator. Check the ID, account,
+public key and attempt shown by the first command. Then run the second.
+
+```sh
+buzz-server adopt status assistant
+buzz-server adopt abandon assistant
+```
+
+You can pin the attempt with `--attempt TOKEN` from `adopt status`.
+Abandonment checks the host, binding, manifest, deployment, unit files,
+autostart and system manager. It can remove this attempt's exact, unused
+unit with operator sudo. It refuses an active or previously invoked
+service, remaining processes, a mismatched unit or unclear ownership.
+It never starts a worker, signs a message or contacts the relay.
+
+**Staging abandoned** means the destination service is absent.
+The ID, dedicated account and public key stay reserved by default.
+No private data is removed. **Keep the account offline.** Have the
+custodian secure or retire the transfer, managed key, partial imports,
+grants and backups under your retention policy. A grant remains valid.
+Independently rule out other supervisors, login sessions, restores and
+signing copies before relying on the original worker.
+
+**Only while reserving**, before any import could be attempted, the
+custodian can first retire every transfer copy and independently
+exclude the destination. If you have confirmed both, you can release
+the unused reservation instead with
+
+```sh
+buzz-server adopt abandon assistant --transfer-retired
+```
+
+This also requires a read-only check as the dedicated account that the
+transfer and managed folders are empty. It never removes a key. The
+option cannot release a later or already retained attempt.
+
+For automation use `--json` before `adopt`. A successful abandonment
+returns v1 JSON on stdout with `data.step` set to `abandoned`,
+`data.attempt`, `data.interrupted_step`, `data.reserved`,
+`data.service_removed`, `data.data_retained` and `data.next`.
+The command reports only this host's managed service. It cannot verify
+external exclusion. A refusal exits nonzero with a v1 error on stderr.
+Follow `error.message`. For `adoption_ready`, use the return procedure.
+Otherwise keep both offline, inspect the service and run
+`buzz-server adopt status assistant`. A recorded `abandoning` step
+keeps all reservations. Retry the same command or use `adopt resume`.
+After a disconnect, repeating `adopt abandon` rechecks the same
+destination without replaying a start or discarding private files.
 
 ## Return to the original
 

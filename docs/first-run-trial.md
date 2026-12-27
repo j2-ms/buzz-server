@@ -39,9 +39,14 @@ only the goal. The observer checks the following outcomes.
 
 | Situation | What to verify |
 | --- | --- |
+| Setup interrupted at the account or hidden instructions prompt | Identify which answers to repeat. Keep existing host tools and avoid assuming a key was created. |
 | SSH drops after approval, during publication or at admission | Resume the same attempt. One identity, one approved snapshot, no start without consent. |
+| Community approval required or uncertain | Ask the community administrator for regular membership using the agent's public key. Pause with the agent stopped until confirmed. Repeat on an open community. |
+| Channel addition unavailable or two names match | Check the exact key. Ask a channel administrator to add it if appropriate. Keep membership decisions with authorized people. |
 | First API key rejected or model unavailable | A clear correction and one new request per consent. No fallback, replacement of a working connection on failure, or repeat of unrelated answers. |
 | Service running, thread silent | Distinguish a missing mention from a missing reply. Find the next safe check without posting repeatedly. |
+| Return during a second check | Recognize an unfinished test, find the current command and avoid treating the first result as proof. Observe signing out before posting and signing back in before the code expires. |
+| One service failed while another was deliberately stopped | Identify the urgent action, find all agents and inspect the active instructions for a third agent without starting or changing anything. |
 | One operator record unreadable | Report partial coverage and retain visible neighbors. Avoid creating a duplicate. |
 | Existing stopped Pi agent with an approved snapshot and restricted senders | Keep the key, selected worker, snapshot and sender access on resume. Leave stopped if the participant declines. |
 | Model settings change while waiting for admission | Require a new review and test. Leave the service stopped. |
@@ -51,6 +56,10 @@ only the goal. The observer checks the following outcomes.
 
 Record the release digest, documentation revision, host version, terminal
 width, initial tools, trial date and an anonymous participant label.
+Include a narrow 44-column session, an 80-column session and a plain
+terminal. Check both light and dark backgrounds. After the participant
+switches back from Buzz, observe what they identify as the latest result
+and the next question.
 Use a row per task, including unfinished attempts. Record the wording
 that led to a wrong turn and where the participant expected help.
 
@@ -77,15 +86,22 @@ Keep these results separate from the participant notes.
   the approved worker and instructions, and that a competing change
   stops publication. The Linux accounts, sudo and system manager are
   simulated.
-- [Installed launcher](../tests/test_setup_pty.py) uses a 44-column
-  pseudoterminal. A loopback endpoint rejects one key, then accepts
-  its replacement. The guide pauses at admission, resumes in a new
-  process, starts once and checks a signed fixture thread. A separate
+- [Installed launcher](../tests/test_setup_pty.py) uses a Linux
+  pseudoterminal, including Ctrl+C, EOF, 44 and 80 columns. A loopback
+  endpoint rejects one key, then accepts its replacement. The guide pauses
+  at admission, resumes in a new process, starts once, checks a signed
+  fixture thread and returns during a second check. A separate
   redirected run checks refusal before setup. The [connection tests](../tests/test_pi_provider_pty.py)
   check hidden input and verify that `--json inference connect` leaves
   stdout empty even on a terminal. [Update and inspection
   tests](../tests/test_update_pty.py) cover the unmodified launcher
   contract and absence of background requests on inspection.
+- [Display checks](../tests/test_terminal.py) exercise standard terminal
+  colors and the plain and ASCII fallbacks. [Fleet tests](../tests/test_fleet.py)
+  cover urgency, intentional stops and partial coverage. [Reply tests](../tests/test_first_reply.py)
+  control the clock, worker invocation and configuration revision to check
+  the distinction between fresh, pending and historical results. These
+  tests don't observe an SSH logout or establish real membership.
 - [Host tools and reply](../scripts/acceptance_pi_tools.py) runs in two
   phases in the [verification workflow](../.github/workflows/verify.yml).
   Stage and verify pinned archives without executing downloads, then use

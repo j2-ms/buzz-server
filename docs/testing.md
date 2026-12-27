@@ -17,6 +17,38 @@ agent, use the [operator guide](quickstart.md#if-no-reply-appears).
 | Moving or retiring agents | [Standalone adoption](#standalone-adoption) · [Pi recovery](#dedicated-pi-recovery) · [Offline move](#offline-move-checks) · [Operator trials](#retirement-and-operator-trials) |
 | Release preparation | [Maintainer checklist](releasing.md) |
 
+## Private preparation and sender selection
+
+Use [the private input tests](../tests/test_inputs.py) with an empty
+operator state directory. Check both a committed Git revision and local
+instructions. The transferred set must still verify with the source
+clone unavailable. A mismatch must stop before account reservation,
+target access or key transfer. The tests exercise real files and Git
+with synthetic account and service responses.
+
+Run [the sender trial](../scripts/acceptance_senders.py) with the verified
+Buzz pair on a disposable host under an unprivileged UID. Give the job
+only loopback, one CPU, 1 GiB and at most 128 tasks, as in Verify.
+
+```sh
+timeout 180s /usr/bin/python3 -IB scripts/acceptance_senders.py --disposable --tools "$tools"
+```
+
+The pinned bridge receives signed mentions and thread replies from the
+owner, two agents with verified grants from that owner, and an unrelated
+key. It must admit both same-owner agents under the original policy.
+Select one, then none, restarting between checks. Confirm that listing
+an unrelated key for a channel preserves the separate upstream DM rule.
+Each denial requires a pre-queue decision and an unchanged number of ACP
+`session/prompt` calls. An allowed request must reach the synthetic
+adapter with its fresh marker. The relay and adapter are local fixtures.
+For selected workers the same check covers an unlisted peer's edits,
+reminders and workflow approval requests. A loopback relay signs an
+owner-attributed workflow message and a separate ordinary message.
+Verify that workflow attribution alone does not admit the relay's
+signing key or grant it permission to message a worker directly.
+This trial does not exercise a hosted model or a production workflow.
+
 ## Fleet inspection and control
 
 The [fleet tests](../tests/test_fleet.py) use synthetic mixed inventories,
@@ -331,6 +363,43 @@ These tests do not run sudo, change real accounts/services, fetch dependencies o
 contact providers/relays. A real disposable dedicated-account lifecycle and a
 signed Buzz reply require separate verification. Persistent unit configuration
 is not evidence of unattended reboot behavior.
+
+## Retired key removal
+
+The [purge tests](../tests/test_purge.py) use disposable private directories,
+synthetic keys and fake managers. The dedicated cases run the exact helper
+payload under the unprivileged test UID in a fixture home. No system unit,
+sudo invocation or existing agent is needed. The suite verifies that
+ordinary deletion preserves data, a same-named replacement still starts,
+and a running service, competing claim, wrong key, stale review, unsafe
+link or changed parent blocks removal. It also checks interruption, lost
+acknowledgements, optional work and session selection, and repeat requests.
+See [the operator guide](purge.md) for the boundary of the local check.
+
+## Dedicated worker limits
+
+The [offline tests](../tests/test_limits.py) use synthetic cgroup v2 files,
+systemd, accounts, workers and recovery receipts. They cover interrupted
+unit replacement, an unavailable controller, active and inherited limits,
+resource exits, adoption, worker upgrade and rollback, and Pi recovery.
+
+On a disposable systemd host with cgroup v2 and existing operator sudo,
+as an unprivileged runner, run
+
+```sh
+timeout 45s /usr/bin/python3 -IB scripts/acceptance_limits.py --disposable
+```
+
+This [fixture](../scripts/acceptance_limits.py) runs only idle synthetic
+payloads under the runner's UID. Transient services have private networking,
+at most 96 MiB of memory, no swap, at most 25% CPU and 16 tasks each, and
+a 30-second runtime cap. It checks both forms of the loaded worker and
+preflight commands through real systemd, live kernel ceilings, process and
+child membership, restart, a new payload under the same service name and
+an unchanged sibling. One test substitutes a missing
+control filename inside the fixture. It never disables a host controller,
+exhausts a resource or modifies a real agent. Use the offline suite for the
+operator's actual deployment and recovery transitions.
 
 ## Worker and prompt deployment
 

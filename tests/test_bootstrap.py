@@ -193,6 +193,22 @@ class BootstrapTests(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs['stdin'], None if tty and not structured else subprocess.DEVNULL)
                 self.assertNotIn('HTTPS_PROXY', run.call_args.kwargs['env'])
 
+    def test_bootstrap_forwards_only_a_fixed_color_capability_to_an_interactive_installer(self):
+        for variables, color in (({'TERM': 'xterm-256color'}, True),
+                                 ({'TERM': 'xterm', 'NO_COLOR': ''}, False),
+                                 ({'TERM': 'dumb'}, False), ({}, False)):
+            with (self.subTest(variables=variables), patch.dict(os.environ, variables, clear=True),
+                  patch.object(bootstrap.sys.stdout, 'isatty', return_value=True),
+                  patch('sys.stderr', new_callable=io.StringIO) as output):
+                output.isatty = lambda: True
+                bootstrap.progress('Checking.')
+                env = bootstrap.environment(self.base, interactive=True)
+                self.assertEqual(env.get('TERM'), 'ansi' if color else None)
+                self.assertNotIn('TERM', bootstrap.environment(self.base))
+                self.assertEqual('\x1b[' in output.getvalue(), color)
+                output.isatty = lambda: False
+                self.assertNotIn('TERM', bootstrap.environment(self.base, interactive=True))
+
     def test_piped_input_reopens_controlling_terminal(self):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
@@ -305,7 +321,7 @@ def acquire(package, directory, *, show_progress=False):
                                     raise
                                 part = b''
                             output += part
-                            if not repair_sent and b'0755)? [y/N]' in output and repair is not None:
+                            if not repair_sent and b'Remove their write access? [y/N]' in output and repair is not None:
                                 os.write(master, repair)
                                 repair_sent = True
                             if not deps_sent and b'Install missing tools? [Y/n]' in output and deps is not None:
@@ -331,6 +347,19 @@ def acquire(package, directory, *, show_progress=False):
                 self.assertIn(b'Checking the public Buzz Server release.', output)
                 self.assertLess(output.index(b'Downloading Buzz Server'), output.index(b'Verifying the installer payload'))
                 self.assertEqual(command.is_symlink(), code == 0)
+                if repair is not None:
+                    message = b' '.join(output.split())
+                    self.assertIn(b"Other members of this folder's group can change commands here", message)
+                    self.assertIn(b'Press Enter to stop installation without changing permissions', message)
+                    self.assertIn(b'ask the host administrator', message)
+                    self.assertNotIn(b'chmod ', message)
+                    self.assertNotIn(b'0775', message)
+                    if code:
+                        self.assertIn(b'Installation stopped. No folder permissions changed.', message)
+                    else:
+                        self.assertIn(b"Buzz Desktop won't be installed.", message)
+                else:
+                    self.assertNotIn(b'[y/N]', output)
                 if code == 0:
                     self.assertEqual(subprocess.check_output([command, '--version']).strip(), b'1.0.0')
                 self.assertEqual(bin_dir.stat().st_mode & 0o777, 0o775 if code else 0o755)

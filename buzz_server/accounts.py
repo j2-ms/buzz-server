@@ -27,8 +27,9 @@ def account(name, *, diagnose=False):
     def reject(prerequisite) -> NoReturn:
         if diagnose == "setup":
             login = name if isinstance(name, str) and re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name) else "the agent"
-            raise Error("account_binding", f"{prerequisite} Ask the host administrator for an existing "
-                        f"unprivileged dedicated account for {login} with a private home.")
+            raise Error("account_binding", f"{prerequisite}\nAsk the host administrator to confirm the "
+                        f"dedicated account for {login} is ready. It needs a separate, unprivileged "
+                        "login and a private home. Confirm your sudo access with them too.")
         if diagnose:
             raise Error("account_binding", prerequisite + " Ask the host administrator to check the dedicated account, then rerun doctor. No privileged action was authorized.")
         refused()
@@ -136,12 +137,14 @@ class Bindings:
     def expected(self, ident, entry):
         return binding_for(self.store.root, ident, entry)
 
-    def reserve(self, ident, name, *, expected=None, setup_attempt=None):
+    def reserve(self, ident, name, *, expected=None, setup_attempt=None, move_ticket=None):
         self.trusted_layout()
         path = self.path(ident)
         if setup_attempt is None:
-            guard_creation(self.store, ident)
+            guard_creation(self.store, ident, move_ticket=move_ticket)
         else:
+            guard_purge(self.store.root, ident)
+            guard_move(self.store, ident)
             note = setup_record(self.store, ident)
             if (not note or note["phase"] != "creating" or note["attempt"] != setup_attempt
                     or expected is None or note["binding"] != expected.document()):
@@ -187,6 +190,58 @@ def setup_origin(origin):
     if origin["file"]:
         return f"file '{origin['name']}'" if origin["name"] else "a private file"
     return "a private line"
+
+
+def continuation(ident, phase):
+    """One instruction for the last confirmed step, in every operator view."""
+    if phase == "creating":
+        description = f"{ident} · Approved setup paused. Keep the same ID."
+    else:
+        step = ("Confirm community admission if required." if phase == "admit"
+                else "Continue with the model test.")
+        description = f"{ident} is saved and stopped. {step}"
+    return f"{description}\n  buzz-server setup {ident}"
+
+
+def setup_hints(store, binding, doc, *, revision=None):
+    """Advisory, for human inspection only. Never echo private setup fields."""
+    if doc.get("harness") != "pi":
+        return {}
+    try:
+        note = setup_record(store, binding.id)
+        if not note:
+            return {}
+        if note["binding"] != binding.document() or note["identity"] != doc["identity"]:
+            return {"setup_pending": "unknown"}
+        hints = {}
+        if (doc["desired"] == "stopped" and note["phase"] in ("admit", "connect")
+                and note["revision"] == doc["revision"] and not {"hold", "iron", "recovery"}.intersection(doc)
+                and not any(key.endswith("_pending") for key in doc)):
+            hints["setup_pending"] = note["phase"]
+        if revision and note.get("origin", {}).get("snapshot") == revision:
+            hints["setup_origin"] = note["origin"]
+        return hints
+    except (Error, OSError):
+        return {"setup_pending": "unknown"}
+
+
+def pending_approval(store, ident, note):
+    """An interrupted setup is only recognizable while its records agree."""
+    from . import account_lifecycle
+    if (not note or note["phase"] not in ("creating", "connect") or "attempt" not in note or "worker" not in note
+            or os.path.lexists(store.directory(ident))):
+        return False
+    bindings = Bindings(store)
+    bound = os.path.lexists(bindings.path(ident))
+    binding = bindings.load(ident) if bound else bindings.expected(ident, account(note["binding"]["account"]))
+    if note["binding"] != binding.document():
+        return False
+    if not os.path.lexists(account_lifecycle.manifest_path(bindings, ident)):
+        return note["phase"] == "creating"
+    doc = account_lifecycle.load(bindings, ident)
+    return (bound and doc["phase"] == "creating" and doc.get("creation_id") == note["attempt"]
+            and doc.get("harness") == "pi" and doc["revision"] == note["revision"] == 1
+            and doc["desired"] == "stopped" and note["identity"] in (None, doc["identity"]))
 
 
 def setup_record(store, ident):
@@ -298,6 +353,9 @@ def approve_setup(bindings, binding, name, owner, relay, prompt, filename=None):
     """Under the state lock, immediately after the operator reviewed the plan."""
     from . import adoption, worker_payload
     from .account_deployment import worker_metadata
+    # A removal may have reserved this ID while setup was collecting answers.
+    guard_purge(bindings.store.root, binding.id)
+    guard_move(bindings.store, binding.id)
     if (bindings.expected(binding.id, account(binding.account)) != binding
             or os.path.lexists(bindings.path(binding.id))
             or os.path.lexists(bindings.store.directory(binding.id))):
@@ -316,13 +374,53 @@ def approve_setup(bindings, binding, name, owner, relay, prompt, filename=None):
     return record
 
 
-def guard_creation(store, ident):
+def guard_purge(root, ident):
+    # Both pending and completed removals permanently reserve the retired ID.
+    # An operator can lose an acknowledgement or an empty agent directory.
+    records = root / "purges"
+    try:
+        records.lstat()
+    except FileNotFoundError:
+        return
+    try:
+        private_dir(records, create=False)
+        (records / (agent_id(ident) + ".json")).lstat()
+    except FileNotFoundError:
+        return
+    raise Error("already_exists", f"{ident} has a local removal record. Choose another ID.")
+
+
+def guard_move(store, ident, ticket=None):
+    """A move can lose its acknowledgement before the first binding exists."""
+    folder = store.root / "moves"
+    path = folder / (agent_id(ident) + ".json")
+    try:
+        folder.lstat()
+        private_dir(folder, create=False)
+        path.lstat()
+    except FileNotFoundError:
+        return
+    if ticket is not None:
+        note = read_json(path)
+        if (isinstance(note, dict) and note.get("ticket") == ticket and note.get("id") == ident
+                and note.get("released") is False):
+            return
+    raise Error("move_refused", f"{ident} is reserved by a move. Check the original ticket and "
+                "resume that move if it is incomplete. Use a different ID for a new agent.")
+
+
+def guard_creation(store, ident, *, move_ticket=None):
     """An ordinary create must never claim a half-published guided identity."""
+    guard_purge(store.root, ident)
+    guard_move(store, ident, move_ticket)
     record = setup_record(store, ident)
     if (record or os.path.lexists(store.root / "accounts" / (ident + ".setup-stage"))):
         if record and record["phase"] in ("creating", "connect"):
-            raise Error("account_incomplete", f"Keep this identity. Continue with buzz-server setup {ident}.")
-        raise Error("already_exists", f"{ident} already has a dedicated setup. Check buzz-server fleet {ident}.")
+            if pending_approval(store, ident, record):
+                raise Error("account_incomplete", continuation(ident, "creating"))
+            raise Error("account_incomplete", f"{ident} has a saved setup. Check its state before retrying.\n"
+                        f"  buzz-server fleet {ident}")
+        raise Error("already_exists", f"{ident} already has a dedicated setup. Check\n  buzz-server fleet {ident}")
 
 
 def setup_creation(bindings, binding, record, *, reserve):
@@ -334,7 +432,7 @@ def setup_creation(bindings, binding, record, *, reserve):
             or os.path.lexists(bindings.store.directory(ident))):
         refused()
     if setup_record(bindings.store, ident) != record:
-        raise Error("setup_changed", f"{ident} changed during setup. Check buzz-server status {ident}.")
+        raise Error("setup_changed", f"{ident} changed during setup. Check\n  buzz-server status {ident}")
     pi.preflight()
     adoption.unshared(bindings, binding, record["identity"])
     manifest = lifecycle.manifest_path(bindings, ident)
@@ -365,7 +463,7 @@ def publish_setup(bindings, binding, record, expected, files):
     check_setup_worker(record)
     manager, doc = setup_creation(bindings, binding, record, reserve=False)
     if (doc, manager.deployment.record) != expected:
-        raise Error("setup_changed", f"{ident} changed during preparation. Check buzz-server status {ident}.")
+        raise Error("setup_changed", f"{ident} changed during preparation. Check\n  buzz-server status {ident}")
     if record["phase"] == "creating":
         recovery_deployment.create_pi(manager, doc, setup_config(record), instructions(record), record["worker"], files)
         # Remove the private input before allowing any ordinary management.

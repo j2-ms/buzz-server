@@ -42,6 +42,26 @@ class TransferTests(unittest.TestCase):
         return recovery_data.adoption(self.dest, operation, {**self.plan, **changes},
                                       attempt=ATTEMPT, desired="stopped")
 
+    def test_retirement_requires_empty_transfer_and_managed_namespace(self):
+        self.refused("vacant")
+        self.file.unlink()
+        self.refused("vacant")
+        self.private.unlink()
+        self.assertIsNone(self.check("vacant"))
+        atomic(self.dest.data.parent / ".adopt-partial/identity.key", b"SYNTHETIC-PRIVATE")
+        self.refused("vacant")
+        self.assertEqual((self.dest.data.parent / ".adopt-partial/identity.key").read_bytes(), b"SYNTHETIC-PRIVATE")
+
+    def test_retirement_cannot_follow_links_or_use_arbitrary_target_output(self):
+        self.private.unlink()
+        self.file.unlink()
+        self.transfer.rmdir()
+        self.transfer.symlink_to(self.dest.home)
+        self.refused("vacant")
+        for raw in (b"{}", b'{"vacant": 1}\n', b'{"vacant": true, "extra": "SYNTHETIC-PRIVATE"}\n'):
+            with patch.object(self.dest, "target", return_value=raw):
+                self.refused("vacant")
+
     def refused(self, operation="preview", **changes):
         with self.assertRaises(Error) as caught:
             self.check(operation, **changes)

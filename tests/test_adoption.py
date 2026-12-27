@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from buzz_server import account_lifecycle, adoption_record, adoption_reply, recovery_data
+from buzz_server import account_lifecycle, accounts, adoption_record, adoption_reply, recovery_data
 from buzz_server import release
 from buzz_server.account_supervisor import AccountSystemd
 from buzz_server.errors import Error
@@ -102,6 +102,18 @@ class AdoptionTests(unittest.TestCase):
             self.assertIn("adopt status assistant", self.host.call(command, self.name, structured=False))
         self.assertEqual(self.host.call("fleet", "--attention")["agents"][0]["reasons"], ["adoption"])
 
+    def test_setup_approved_after_preview_keeps_its_unbound_reservation(self):
+        approval = self.preview()
+        binding = self.host.bindings.expected(self.name, self.host.entry)
+        saved = accounts.approve_setup(self.host.bindings, binding, "Scout", "ab" * 32,
+                                       "wss://relay.example.test", "SYNTHETIC-PRIVATE")
+        self.private.reset_mock()
+        error = self.call("stage", *self.options, "--approve", approval, success=False)
+        self.assertEqual(error["code"], "account_incomplete")
+        self.private.assert_not_called()
+        self.assertFalse(self.receipt.exists() or self.host.bindings.path(self.name).exists())
+        self.assertEqual(accounts.setup_record(self.host.store, self.name), saved)
+
     def test_full_grant_requires_specific_trust_and_survives_interrupted_apply(self):
         fingerprint = "2c" * 32
         approval = self.preview()
@@ -161,6 +173,7 @@ class AdoptionTests(unittest.TestCase):
         atomic(self.host.prompt, b"changed")
         self.call("stage", *self.options, "--approve", approval, success=False)
         for changes in ({"sender_policy": {"mode": "anyone", "allowlist": []}},
+                        {"sender_policy": {"mode": "selected", "allowlist": []}},
                         {"owner": self.key}, {"relay_url": "ws://example.test"},
                         {"provider": {"kind": "claude-code-managed"}}, {"owner_auth": None}):
             write_json(self.host.config, {**self.config, **changes})
@@ -296,7 +309,7 @@ class AdoptionTests(unittest.TestCase):
         with patch.object(AccountSystemd, "install", side_effect=KeyboardInterrupt):
             self.call("stage", *self.options, "--approve", self.preview(), success=False)
         self.assertEqual(self.call("status")["step"], "installing")
-        self.assertIn("cannot be cancelled", self.call("status", structured=False))
+        self.assertIn("adopt abandon assistant", self.call("status", structured=False))
         self.call("exclude", success=False)
         self.assertEqual(self.host.call("delete", self.name, success=False)["code"], "adoption_active")
         self.assertEqual([request[0] for request in self.host.requests], ["apply"])
@@ -320,9 +333,228 @@ class AdoptionTests(unittest.TestCase):
         self.call("stage", *self.options, "--approve", self.preview(), success=False)
         self.assertEqual(self.call("status")["step"], "installing")
         self.assertEqual(self.host.call("status", self.name)["phase"], "ready")
+        refusal = self.call("abandon", success=False)
+        self.assertEqual(refusal["code"], "adoption_ready")
+        self.assertIn("adopt exclude assistant", refusal["message"])
         self.host.call("start", self.name, success=False)
         self.assertEqual(self.call("exclude")["step"], "excluded")
         self.assertFalse(self.host.model.loaded or self.host.model.enabled or self.host.model.active)
+
+    def test_abandon_before_reservation_needs_checked_retirement_to_release(self):
+        with patch("buzz_server.adoption.reserve", side_effect=KeyboardInterrupt):
+            self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        first = self.call("status")
+        self.assertEqual(first["step"], "reserving")
+        self.assertFalse(self.host.bindings.path(self.name).exists())
+        self.private.side_effect = Error("adoption_data", "A transfer remains.")
+        self.call("abandon", "--transfer-retired", success=False)
+        self.assertEqual(self.call("status"), first)
+        self.private.side_effect = None
+        released = self.call("abandon", "--transfer-retired", "--attempt", first["attempt"])
+        self.assertFalse(released["reserved"])
+        self.assertEqual(self.private.call_args.args[1], "vacant")
+        self.assertEqual(self.call("abandon"), released)
+        self.assertEqual(self.call("resume"), released)
+        self.assertEqual(self.host.model.effects, [])
+        another = self.stage()
+        self.assertNotEqual(another["attempt"], first["attempt"])
+        self.assertEqual(read_json(self.receipt.parent / "history" / (first["attempt"] + ".json"))["step"], "abandoned")
+
+    def test_abandon_releases_only_pristine_attempt_after_lost_binding_ack(self):
+        reserve = self.host.bindings.__class__.reserve
+
+        def interrupted(bindings, *args, **kwargs):
+            reserve(bindings, *args, **kwargs)
+            raise KeyboardInterrupt
+
+        with patch.object(self.host.bindings.__class__, "reserve", interrupted):
+            self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        self.assertTrue(self.host.bindings.path(self.name).exists())
+        self.assertFalse(self.manifest.exists())
+        with patch("buzz_server.move.sync", side_effect=KeyboardInterrupt):
+            self.call("abandon", "--transfer-retired", success=False)
+        self.assertEqual(self.call("status")["step"], "abandoning")
+        self.assertFalse(self.host.bindings.path(self.name).exists())
+        self.host.call("create", "other", "--account", "fixture", "--config", str(self.host.config), success=False)
+        self.assertFalse(self.call("resume")["reserved"])
+        self.assertFalse(self.host.bindings.path(self.name).exists())
+        self.assertTrue(self.preview())
+
+    def test_abandon_interrupted_import_without_transfer_or_prompt_keeps_every_claim(self):
+        def interrupt(_commands, operation, *_args, **_kwargs):
+            if operation == "import":
+                raise KeyboardInterrupt
+            return "claude-code"
+
+        self.private.side_effect = interrupt
+        self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        expected = self.call("status")
+        self.assertEqual(expected["step"], "importing")
+        self.host.prompt.unlink()
+        self.private.reset_mock()
+        self.private.side_effect = AssertionError("No target work is needed to retain the reservation")
+        self.call("abandon", "--transfer-retired", success=False)
+        self.call("abandon", "--attempt", "ab" * 16, success=False)
+        self.destination.return_value = "ac" * 32
+        self.call("abandon", success=False)
+        self.destination.return_value = expected["destination"]
+        self.assertEqual(self.call("status"), expected)
+        result = self.call("abandon", "--attempt", expected["attempt"])
+        self.assertEqual(result["step"], "abandoned")
+        self.assertTrue(result["reserved"] and result["managed_restart_blocked"] and result["data_retained"])
+        self.assertFalse(result["original_started"] or result["transfer_removed"])
+        self.assertIn("stay reserved", self.call("status", structured=False))
+        self.assertEqual(self.call("abandon"), result)
+        self.assertEqual(self.call("resume"), result)
+        self.call("start", *START, success=False)
+        for command in ("start", "restart", "release", "delete"):
+            self.host.call(command, self.name, success=False)
+        self.assertEqual(self.host.call("list")["agents"], [])
+        self.assertEqual(self.host.call("fleet", "--attention")["agents"], [])
+        self.assertEqual(self.host.call("create", "other", "--account", "fixture", "--config", str(self.host.config),
+                                       success=False)["code"], "adoption_active")
+        self.assertEqual(read_json(self.manifest)["identity"], self.key)
+        self.assertFalse(self.host.requests or self.host.model.effects)
+        self.private.assert_not_called()
+
+    def interrupted_publication(self, failure):
+        install = AccountSystemd.install
+
+        def interrupt(unit):
+            self.host.model.fail = failure
+            install(unit)
+            raise KeyboardInterrupt
+
+        with patch.object(AccountSystemd, "install", interrupt):
+            self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        status = self.call("status")
+        self.assertEqual(status["step"], "installing")
+        for hint in ("--json status assistant", "adoption_active", "data.phase ready",
+                     "adopt abandon assistant --attempt " + status["attempt"], "adopt exclude assistant"):
+            self.assertIn(hint, status["next"])
+        self.assertEqual(self.host.call("status", self.name, success=False)["code"], "adoption_active")
+        self.assertEqual(read_json(self.manifest)["phase"], "creating")
+        self.host.prompt.unlink()
+        self.host.config.unlink()
+        self.private.side_effect = AssertionError("Do not reconstruct the transfer")
+        self.host.model.fail = None
+        self.host.model.effects.clear()
+        self.host.requests.clear()
+        return self.host.model
+
+    def test_abandon_missing_prompt_before_publication_never_creates_a_service(self):
+        with patch.object(AccountSystemd, "install", side_effect=KeyboardInterrupt):
+            self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        self.host.prompt.unlink()
+        self.assertIn("Neither worker was started", self.call("abandon", structured=False))
+        self.assertEqual(self.host.model.effects, [])
+        self.assertEqual(self.call("status")["step"], "abandoned")
+
+    def test_abandon_removes_only_the_matching_stage_after_a_lost_publish_ack(self):
+        model = self.interrupted_publication("unlink-stage")
+        self.assertIn(model.stage_path, model.files)
+        self.assertIn(model.unit_path, model.files)
+        self.assertFalse(model.loaded)
+        original = model.files[model.stage_path]
+        model.files[model.stage_path] = b"foreign"
+        self.call("abandon", success=False)
+        self.assertEqual(model.effects, [])
+        model.files[model.stage_path] = original
+        self.assertEqual(self.call("abandon")["step"], "abandoned")
+        self.assertEqual(model.effects, ["unlink-stage", "unlink-unit", "reload"])
+        self.assertFalse(model.files or self.host.requests)
+
+    def test_abandon_refuses_mismatches_started_or_busy_services_without_effects(self):
+        model = self.interrupted_publication(None)
+        model.files[model.unit_path] = b"foreign"
+        self.call("abandon", success=False)
+        model.files[model.unit_path] = model.loaded_definition
+        backup = read_json(self.manifest)
+        for update in ({"identity": "77" * 32}, {"adoption_pending": "55" * 16},
+                       {"desired": "running"}, {"revision": 2}, {"sender_policy": {"mode": "anyone", "allowlist": []}}):
+            write_json(self.manifest, {**backup, **update})
+            self.call("abandon", success=False)
+        write_json(self.manifest, backup)
+        marker = self.host.bindings.root / "assistant.recovery-stage"
+        data = read_json(marker)
+        write_json(marker, {**data, "attempt": "88" * 16})
+        self.call("abandon", success=False)
+        write_json(marker, data)
+        for update in ({"InvocationID": self.invoke}, {"MainPID": "42"}, {"UnitFileState": "enabled"},
+                       {"DropInPaths": "/foreign"}, {"ActiveState": "active"}, {"ActiveState": "failed"},
+                       {"Job": "53"}, {"ExecMainStatus": "3"}, {"NRestarts": "1"},
+                       {"Job": None}, {"ExecMainPID": None}, {"NRestarts": None},
+                       {"InvocationID": None}, {"ExecMainStartTimestampMonotonic": None}):
+            model.overrides = update
+            self.call("abandon", success=False)
+        model.overrides.clear()
+        with patch("buzz_server.account_supervisor.cgroup_empty", return_value=False):
+            self.call("abandon", success=False)
+        self.assertEqual(model.effects, [])
+        self.assertEqual(self.call("status")["step"], "installing")
+        self.assertEqual(self.call("abandon")["step"], "abandoned")
+        self.assertEqual(model.effects, ["unlink-unit", "reload"])
+
+    def test_abandon_refuses_truncated_or_wrong_absence_evidence(self):
+        with patch.object(AccountSystemd, "install", side_effect=KeyboardInterrupt):
+            self.call("stage", *self.options, "--approve", self.preview(), success=False)
+        inspect = AccountSystemd.inspect
+        for field in ("Id", "SubState", "Job", "UnitFileState", "ExecMainPID"):
+            def incomplete(unit, **kwargs):
+                state = inspect(unit, **kwargs)
+                self.assertEqual(state["LoadState"], "not-found")
+                if field == "Id":
+                    state[field] = "other.service"
+                else:
+                    state.pop(field, None)
+                return state
+
+            with self.subTest(field=field), patch.object(AccountSystemd, "inspect", incomplete):
+                self.call("abandon", success=False)
+                self.assertEqual(self.call("status")["step"], "installing")
+        self.assertEqual(self.host.model.effects, [])
+        self.assertEqual(self.call("abandon")["step"], "abandoned")
+
+    def test_abandon_rechecks_lost_removal_and_keeps_unrelated_state_intact(self):
+        # Load the unit first. The *removal* reload below loses its acknowledgement.
+        model = self.interrupted_publication(None)
+        neighbor = {"id": "neighbor", "identity": "33" * 32, "revision": 1,
+                    "version": 1, "desired": "stopped", "config": self.config}
+        self.host.store.save(neighbor)
+        model.fail = "reload"
+        self.call("abandon", success=False)
+        self.assertEqual(self.call("status")["step"], "abandoning")
+        self.assertNotIn(model.unit_path, model.files)
+        self.assertTrue(model.loaded)
+        model.fail = None
+        model.overrides["MainPID"] = "44"
+        self.call("resume", success=False)
+        model.overrides.clear()
+        mark = adoption_record.Receipt.mark
+
+        def lost_ack(receipt, step, **changes):
+            mark(receipt, step, **changes)
+            if step == "abandoned":
+                raise KeyboardInterrupt
+
+        with patch.object(adoption_record.Receipt, "mark", lost_ack):
+            self.call("resume", success=False)
+        final = self.call("abandon")
+        self.assertEqual(final, self.call("status"))
+        self.assertTrue(final["service_removed"])
+        self.assertEqual(model.effects, ["unlink-unit", "reload", "reload"])
+        self.assertEqual(self.host.store.load("neighbor"), neighbor)
+        self.assertFalse(self.host.requests)
+        self.assertTrue(self.host.deployment_files)
+        self.assertNotIn("SYNTHETIC-PRIVATE", self.receipt.read_text())
+
+    def test_abandon_never_withdraws_an_existing_trial(self):
+        trial = self.trial()
+        effects = self.host.model.effects.copy()
+        self.assertIn("adopt exclude assistant", self.call("abandon", success=False)["message"])
+        self.assertEqual(self.call("status")["step"], trial["step"])
+        self.assertTrue(self.host.model.active)
+        self.assertEqual(self.host.model.effects, effects)
 
     def test_completion_distinguishes_the_transfer_copy_from_both_workers_keys(self):
         transfer = "~/.buzz-server-adopt/assistant/identity.key"

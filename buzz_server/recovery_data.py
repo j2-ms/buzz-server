@@ -34,6 +34,13 @@ def _request(commands, request):
 
 def adoption(commands, operation, plan, *, attempt=None, desired=None):
     """Preview pins an optional verified grant digest without exporting the signed tag."""
+    if operation == "vacant":
+        # Only before any import was authorized, with an independent operator
+        # confirmation. Never ask the target whether a service can still run.
+        if _request(commands, {"operation": "adopt-vacant"}) != b'{"vacant": true}\n':
+            raise Error("adoption_data", "The dedicated account's transfer and managed folders must be empty "
+                        "before releasing this reservation. Omit --transfer-retired to keep them reserved.")
+        return
     if operation not in ("preview", "import", "stage", "check"):
         raise ValueError()
     config = plan["config"].copy()

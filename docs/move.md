@@ -171,6 +171,11 @@ authenticated transport and trusted operators. It cannot prove the absence
 of unauthorized manual copies. Preserve the retired binding and protect
 the retained private state. Return `receipt.json` privately to recovery.
 
+Acceptance stores a private destination record with the ticket digest.
+Until release verifies retirement against the original ticket, [local
+signing key removal](purge.md) is blocked. Keep the ticket and challenge
+for this step, including for older moves. Release leaves the key in place.
+
 ```sh
 buzz-server move rollback --offline --home "$source_home" --receipt receipt.json
 ```

@@ -119,6 +119,9 @@ class SignedReplyTest(unittest.TestCase):
         self.assertEqual(self.verify([{"content": "UNRELATED"}, mention], [], [reply]),
                          ("signed_reply", self.now - 1))
         self.wait.assert_called_once_with(5)
+        self.progress.assert_any_call("Found the owner's signed mention.", kind="success")
+        self.assertEqual([call.args[0] for call in self.progress.call_args_list if call.kwargs.get("kind") == "success"],
+                         ["Found the owner's signed mention."])
         self.assertIn("5 seconds", str(self.progress.call_args_list))
         self.manager.deployment.validate.assert_called_with(self.manager.supervisor)
         self.assertEqual(self.post.call_count, 3)

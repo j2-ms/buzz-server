@@ -15,9 +15,9 @@ import tempfile
 from . import __version__, account_lifecycle, config, identity
 from .account_commands import Commands
 from .account_supervisor import AccountSystemd
-from .accounts import Bindings, account, binding_for
+from .accounts import Bindings, account, binding_for, guard_creation
 from .errors import Error
-from .storage import Store, agent_id, atomic, read_private, write_json
+from .storage import Store, agent_id, atomic, private_dir, read_json, read_private, write_json
 
 
 REGISTRY = "managed-agents.json"
@@ -119,18 +119,21 @@ def destination_id(binding):
 class Vacancy:
     """Recheck an unreserved candidate for the two read-only Commands below."""
 
-    def __init__(self, state):
-        self.state = state.absolute()
-        self.root = self.state / "accounts"
+    def __init__(self, state, *, move_ticket=None):
+        self.store = Store(state, create=False, allow_missing=True)
+        self.root = self.store.root / "accounts"
+        self.move_ticket = move_ticket
 
     def revalidate(self, binding):
-        require(binding == binding_for(self.state, binding.id, account(binding.account)), CONFLICT)
-        for parent in (self.state, self.root, self.state / "agents"):
+        require(binding == binding_for(self.store.root, binding.id, account(binding.account)), CONFLICT)
+        for parent in (self.store.root, self.root, self.store.agents):
             if not absent(parent):
                 info = parent.lstat()
                 require(parent.resolve() == parent and stat.S_ISDIR(info.st_mode)
                         and info.st_uid == os.getuid() and not info.st_mode & 0o077, CONFLICT)
-        require(absent(self.state / "agents" / binding.id), CONFLICT)
+        # Setup approval can reserve the ID before its binding is written.
+        guard_creation(self.store, binding.id, move_ticket=self.move_ticket)
+        require(absent(self.store.directory(binding.id)), CONFLICT)
         for suffix in (".json", ".unit", *account_lifecycle.RECORD_SUFFIXES):
             require(absent(self.root / (binding.id + suffix)), CONFLICT)
 
@@ -190,17 +193,30 @@ def challenge(path):
     return sha256(b"buzz-server-move-v1\0" + value).digest()
 
 
+def check_transfer(bindings, binding, identity=None):
+    """Desktop-only checks. Adoption and recovery use Vacancy during their own retries."""
+    from . import adoption_record, recovery
+    bindings.revalidate(binding)
+    store = bindings.store
+    require(not adoption_record.pending(store, binding.id),
+            f"This ID is reserved. Check buzz-server adopt status {binding.id} before moving.")
+    recovery.ensure_free(store, binding.id)
+    adoption_record.require_available(Bindings(store), binding, identity)
+    if identity is None:
+        require(absent(store.root / "moves" / (binding.id + ".json")), CONFLICT)
+
+
 def destination(args):
     state = Path(args.state_dir).absolute()
     binding = binding_for(state, args.id, account(args.account, diagnose=True))
     check = Vacancy(state)
     commands = Commands(check, binding)
     supervisor = AccountSystemd(commands)
-    check.revalidate(binding)
+    check_transfer(check, binding)
     require(absent(commands.unit_path) and absent(commands.stage_path)
             and supervisor.inspect(missing=True).get("LoadState") == "not-found", CONFLICT)
     check_target(commands)
-    check.revalidate(binding)
+    check_transfer(check, binding)
     return {"destination": destination_id(binding), "id": binding.id, "account": binding.account,
             "version": __version__, "vacant": True, "reserved": False,
             "commitment": sha256(challenge(args.challenge)).hexdigest()}
@@ -219,6 +235,7 @@ def read_agent(raw, owner):
             and record.get("runtime", "goose") == "goose"
             and record.get("agent_args") in ([], ["acp"])
             and record.get("session_policy", "channel") == "channel"
+            and record.get("respond_to", "owner-only") in ("owner-only", "allowlist", "anyone")
             and not any(record.get(k) for k in ("persona_id", "team_id", "provider_policy_pending", "auth_tag",
                                                 "agent_command_override", "env_vars", "relay_mesh", "persona_team_dir",
                                                 "source_team", "catalog_source", "backend_agent_id", "provider_binary_path",
@@ -326,10 +343,28 @@ def source(args):
     return {"id": ident, "source_fenced": True, "staged": True, "destination_started": False}
 
 
+def note_transfer(store, ticket, raw, *, released):
+    """Under the operator lock, retain a destination interlock without the reusable challenge."""
+    ident = agent_id(ticket["id"])
+    path = private_dir(store.root / "moves") / (ident + ".json")
+    sync(store.root)
+    note = {"version": 1, "id": ident, "host": ticket["destination"],
+            "identity": ticket["identity"], "ticket": sha256(raw).hexdigest(), "released": released}
+    exists = not absent(path)
+    if exists:
+        saved = read_json(path)
+        require(isinstance(saved, dict) and type(saved.get("version")) is int and type(saved.get("released")) is bool
+                and (saved == note or released and saved == {**note, "released": False}), CONFLICT)
+        if saved == note:
+            return
+    write_json(path, note, create_only=not exists)
+
+
 def accept(args):
     from . import cli
     folder = args.backup.absolute()
-    ticket = load(private(folder / "ticket.json"))
+    ticket_raw = private(folder / "ticket.json")
+    ticket = load(ticket_raw)
     planned = binding_for(Path(args.state_dir).absolute(), args.id, account(args.account))
     prompt = folder / "prompt.txt"
     raw = private(folder / "config.json")
@@ -339,11 +374,16 @@ def accept(args):
             and ticket.get("configuration") == fingerprint(raw, private(prompt, 65536))
             and re.fullmatch("[a-f0-9]{64}", ticket.get("identity", "")), STALE)
     require(re.fullmatch("[0-9a-f]{64}", ticket.get("work", "")), STALE)
-    pending = Vacancy(Path(args.state_dir))
-    if not absent(pending.root / (args.id + ".json")):
+    ticket_digest = sha256(ticket_raw).hexdigest()
+    pending = Vacancy(Path(args.state_dir), move_ticket=ticket_digest)
+    bindings = pending if absent(pending.root / (args.id + ".json")) else Bindings(pending.store)
+
+    def eligible():
+        check_transfer(bindings, planned, ticket["identity"])
+        if bindings is pending:
+            return
         # An interrupted restore has an existing authority record.
-        bindings = Bindings(Store(args.state_dir))
-        bindings.revalidate(planned)
+        guard_creation(bindings.store, args.id, move_ticket=ticket_digest)
         if absent(account_lifecycle.manifest_path(bindings, args.id)):
             # Reservation precedes the first manifest write. A bare binding
             # may resume only if no unit or lifecycle effects have begun.
@@ -356,15 +396,22 @@ def accept(args):
         else:
             doc = account_lifecycle.load(bindings, args.id)
             # An ordinary create can reserve an ID without accepting the staged key.
-            require(doc["phase"] == "creating" and doc["identity"] in (None, ticket["identity"]), CONFLICT)
-    else:
-        bindings = pending
+            require(doc["phase"] == "creating" and doc.get("harness", "goose") == "goose"
+                    and doc["identity"] in (None, ticket["identity"]), CONFLICT)
+
+    eligible()
     commands = Commands(bindings, planned, interactive=not args.json)
     commands.authenticate()
     check_target(commands, bytes.fromhex(ticket["work"]))
     definition = config.validate(load(raw))
     require(definition["harness"]["kind"] == "goose", UNSUPPORTED)
     definition["prompt_file"] = str(prompt)
+    # Record intent before publication. A lost create acknowledgement must
+    # never make a transferred identity look like an ordinary retirement.
+    store = Store(args.state_dir)
+    with store.lock():
+        eligible()
+        note_transfer(store, ticket, ticket_raw, released=False)
     # Use the existing dedicated restore path, including its lock, ID conflicts,
     # expected-key check, explicit operator authorization and stopped state.
     with tempfile.TemporaryDirectory(dir=folder) as scratch:
@@ -373,7 +420,11 @@ def accept(args):
         options = ["--state-dir", args.state_dir, "--unit-dir", args.unit_dir,
                    "create", args.id, "--account", args.account, "--config", str(path),
                    "--expect-identity", ticket["identity"]]
-        created = cli.execute(cli.parser().parse_args((["--json"] if args.json else []) + options))
+        create = cli.parser().parse_args((["--json"] if args.json else []) + options)
+        # Only this verified ticket may resume through the ordinary creation
+        # lock. There is no user-facing flag for bypassing a reservation.
+        create._move_ticket = ticket_digest
+        created = cli.execute(create)
     require(created["identity"] == ticket["identity"] and created["desired"] == "stopped", STALE)
     return {"id": args.id, "identity_preserved": True, "desired": "stopped", "provider_setup_required": True}
 
@@ -392,6 +443,7 @@ def release(args):
                 and account_lifecycle.Lifecycle(store, binding).supervisor.detached(), NO_PROOF)
         value = challenge(args.challenge)
         require(sha256(value).hexdigest() == ticket.get("commitment"), NO_PROOF)
+        note_transfer(store, ticket, raw, released=True)
         return {"retired": True, "ticket": sha256(raw).hexdigest(), "opening": value.hex()}
 
 

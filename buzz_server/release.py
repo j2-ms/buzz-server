@@ -29,6 +29,32 @@ REPO = 'repos/j2-ms/buzz-server'
 MAX_SIZE = 8 * 1024 * 1024
 DAY = 86400
 
+# Group the command surfaces in the operator CLI. Older installers
+# accept at most 64 members. Keep the plain Python sources intact, including
+# relative imports, instead of rewriting them or unpacking files at runtime.
+COMMAND_MODULES = ('adoption_cli', 'adoption_source', 'charter_cli', 'maintenance_cli', 'recovery_cli',
+                   'limits', 'inputs', 'inputs_cli', 'purge', 'purge_checks')
+COMMAND_LOADER = b'''
+import importlib.abc
+import importlib.util
+import sys
+
+class _Commands(importlib.abc.InspectLoader):
+    """Only the exact operator modules compiled into this verified artifact."""
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in _command_sources:
+            return importlib.util.spec_from_loader(fullname, self, is_package=False)
+
+    def get_source(self, fullname):
+        try:
+            return _command_sources[fullname]
+        except KeyError:
+            raise ImportError(fullname) from None
+
+sys.meta_path.append(_Commands())
+
+'''
+
 
 def denied():
     raise Error('release_refused', 'Release operation refused: check the private prefix, managed files, stable version, public GitHub release availability and release checksums. No raw remote output is returned.')
@@ -48,9 +74,14 @@ def build(source, target, number):
     # target helper is *never* imported by the operator. Ship it as plain source
     # data beside the code that sends it to the unprivileged target interpreter.
     helper = files.pop('buzz_server/account_target.py').decode('utf-8')
-    files['buzz_server/worker_payload.py'] += f'\nPACKAGED_TARGET = {helper!r}\n'.encode()
-    # Match the source tree so a same-version zipapp builds the same worker.
-    files['buzz_server/__init__.py'] = f'"""Standalone headless Buzz agent management."""\n\n__version__ = "{number}"\n'.encode()
+    # Keep the operator command loader out of every dedicated worker. Even
+    # an import before cli.py (e.g. a recovery check) must see the same modules.
+    header = f'"""Standalone headless Buzz agent management."""\n\n__version__ = "{number}"\n'
+    files['buzz_server/worker_payload.py'] += f'\nPACKAGED_INIT = {header!r}\nPACKAGED_TARGET = {helper!r}\n'.encode()
+    files['buzz_server/__init__.py'] = header.encode() + b'\nfrom . import _commands\n'
+    commands = {'buzz_server.' + name: files.pop('buzz_server/' + name + '.py').decode('utf-8')
+                for name in COMMAND_MODULES}
+    files['buzz_server/_commands.py'] = f'_command_sources = {commands!r}\n'.encode() + COMMAND_LOADER
     files['__main__.py'] = (source / 'entry.py').read_bytes()
     files['VERSION'] = number.encode() + b'\n'
     if len(files) > 64:
@@ -216,6 +247,8 @@ def locked(prefix, *, shared=False, fresh=False, wait=10):
 
 def check_user_bin(home, *, installing, approved=None):
     """Check each directory without following links or trusting a re-opened path."""
+    if not str(home).isprintable() or ".." in home.parts:
+        raise Error('release_refused', 'I cannot display or verify this home folder safely. Ask the host administrator to check it.')
     with contextlib.ExitStack() as stack:
         parent = None
         for directory in (home, home / '.local', home / '.local/bin'):
@@ -253,7 +286,9 @@ def check_user_bin(home, *, installing, approved=None):
                 desired = mode & ~0o022
                 if directory != home / '.local/bin' or approved != (info.st_dev, info.st_ino, mode):
                     message = (f'{directory} has mode {mode:04o} and is writable by group or others. '
-                               f'If these bits are unintended, run chmod g-w,o-w -- {shlex.quote(str(directory))} and retry.')
+                               'If this folder is shared or you are unsure, ask the host administrator. '
+                               'If these permissions are unintended, run\n'
+                               f'  chmod g-w,o-w -- {shlex.quote(str(directory))}\nThen retry installation.')
                     raise UserBinPermissions(message, directory, info)
                 os.fchmod(fd, desired)
             parent = fd
@@ -266,8 +301,26 @@ class UserBinPermissions(Error):
         self.mode = stat.S_IMODE(info.st_mode)
         self.approval = (info.st_dev, info.st_ino, self.mode)
 
+    def explain(self, *, verbose):
+        from .terminal import cue, wrap
+        who = {0o020: "Other members of this folder's group",
+               0o002: "Users outside this folder's group",
+               0o022: "Other group members and everyone else on this host"}[self.mode & 0o022]
+        print("\n" + cue("Check who shares this folder", "warning", stream=sys.stderr), file=sys.stderr)
+        print(f"  {self.path}", file=sys.stderr)
+        print(wrap(f"{who} can change commands here. Yes removes their write access to this folder only. "
+                   "Your access and the files inside stay the same.\n"
+                   "Press Enter to stop installation without changing permissions. "
+                   "If this folder is shared or you're unsure, ask the host administrator."), file=sys.stderr)
+        if verbose:
+            print(f"Mode {self.mode:04o} would become {self.mode & ~0o022:04o}. "
+                  "Equivalent manual change, if approved\n"
+                  f"  chmod g-w,o-w -- {shlex.quote(str(self.path))}", file=sys.stderr)
+        print("\n" + cue("Remove their write access? [y/N]", "question", stream=sys.stderr),
+              end=" ", file=sys.stderr, flush=True)
 
-def user_command(prefix, *, installing=False, offer_repair=False):
+
+def user_command(prefix, *, installing=False, offer_repair=False, verbose=False):
     """Return the managed standard command; never follow or replace a foreign one."""
     home = Path.home().absolute()
     if prefix != home / '.local/buzz-server-cli':
@@ -279,14 +332,14 @@ def user_command(prefix, *, installing=False, offer_repair=False):
             return None
         if not offer_repair or error.path != home / '.local/bin':
             raise
-        print(f'Remove group and other write bits from {error.path} ({error.mode:04o} → {error.mode & ~0o022:04o})? [y/N] ',
-              end='', file=sys.stderr, flush=True)
+        error.explain(verbose=verbose)
         try:
             consent = input().strip().lower() in ('y', 'yes')
         except EOFError:
             consent = False
         if not consent:
-            raise error from None
+            raise Error('release_refused', 'Installation stopped. No folder permissions changed. '
+                        'If you share this folder or are unsure, ask the host administrator.') from None
         check_user_bin(home, installing=False, approved=error.approval)
         check_user_bin(home, installing=False)
     except (Error, FileNotFoundError):
@@ -374,7 +427,7 @@ def _install(artifact, prefix, state, units):
     return {'version': number, 'prefix': str(prefix), 'auto_update': m['auto_update'], 'workers_restarted': False}
 
 
-def install(artifact, prefix, state, units, *, offer_repair=False):
+def install(artifact, prefix, state, units, *, offer_repair=False, verbose=False):
     # Invalid artifacts must not leave even an empty installation behind.
     inspect_artifact(artifact)
     prefix = Path(prefix).absolute()
@@ -391,7 +444,7 @@ def install(artifact, prefix, state, units, *, offer_repair=False):
             denied()
     # Create the standard parent with a safe mode even under a permissive umask.
     if standard:
-        user_command(prefix, installing=True, offer_repair=offer_repair)
+        user_command(prefix, installing=True, offer_repair=offer_repair, verbose=verbose)
     with locked(prefix, fresh=True) as prefix:
         return _install(artifact, prefix, state, units)
 

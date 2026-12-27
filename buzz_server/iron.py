@@ -92,14 +92,8 @@ def stop_pending(doc, lifecycle):
     lifecycle.commands.authenticate()
     previous = lifecycle.supervisor
     selected = AccountSystemd(lifecycle.commands, worker_slot=previous.worker_slot,
-                              prompt_slot=previous.prompt_slot, iron=doc["iron_pending"])
-    if selected.replacement_installed():
-        # If a reload was interrupted, replace() checks both definitions
-        # and requires disabled, empty state before finishing the reload.
-        selected.replace(previous)
-        selected.stop()
-    else:
-        previous.stop()
+                              prompt_slot=previous.prompt_slot, iron=doc["iron_pending"], limits=previous.limits)
+    selected.selection_for_stop(previous).stop()
     return {"id": doc["id"], "worker_stopped": True, "iron_pending": True}
 
 
@@ -130,7 +124,7 @@ def connect(args, doc, lifecycle):
         if previous.root_file(lifecycle.commands.stage_path, exact=False, missing=True):
             conflict()
     selected = AccountSystemd(lifecycle.commands, worker_slot=previous.worker_slot,
-                              prompt_slot=previous.prompt_slot, iron=route)
+                              prompt_slot=previous.prompt_slot, iron=route, limits=previous.limits)
     lifecycle.commands.authenticate()
     if not pending:
         doc["iron_pending"] = route

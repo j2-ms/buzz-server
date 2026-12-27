@@ -23,8 +23,8 @@ RETRY = {
 
 
 def changed(ident):
-    raise Error("provider_changed", f"Agent or connection details changed. Check buzz-server status {ident} "
-                f"before retrying buzz-server inference connect {ident}.")
+    raise Error("provider_changed", f"Agent or connection details changed. Check\n  buzz-server status {ident}\n"
+                f"To retry the connection\n  buzz-server inference connect {ident}")
 
 
 def current(store, ident, expected):
@@ -34,7 +34,7 @@ def current(store, ident, expected):
     recovery.guard(store, args)
     bindings = accounts.Bindings(store)
     if not os.path.lexists(bindings.path(ident)):
-        raise Error("dedicated_required", f"This needs a dedicated Pi agent. Check buzz-server fleet {ident}.")
+        raise Error("dedicated_required", f"This needs a dedicated Pi agent. Check\n  buzz-server fleet {ident}")
     binding = bindings.load(ident)
     doc = account_lifecycle.load(bindings, ident)
     if doc["phase"] == "deleted":
@@ -48,9 +48,9 @@ def current(store, ident, expected):
     if "iron" in doc:
         raise Error("iron_required", "This agent uses Iron. Manage provider access on the proxy host.")
     if doc.get("harness") != "pi":
-        raise Error("pi_required", f"For this agent use buzz-server inference configure {ident}.")
+        raise Error("pi_required", f"For this agent use\n  buzz-server inference configure {ident}")
     if doc["desired"] != "stopped":
-        raise Error("stop_required", f"Wait for current work to finish, then run buzz-server stop {ident} before connecting a model.")
+        raise Error("stop_required", f"Wait for current work to finish. Before connecting a model, run\n  buzz-server stop {ident}")
     manager = account_lifecycle.Lifecycle(store, binding, doc=doc, interactive=True)
     manager.deployment.guard(None)
     if expected is not None and expected != (binding, doc, manager.deployment.record):
@@ -59,7 +59,7 @@ def current(store, ident, expected):
     try:
         manager.supervisor.require_disabled(state)
     except Error:
-        raise Error("stop_required", f"Run buzz-server stop {ident} before connecting a model.") from None
+        raise Error("stop_required", f"Before connecting a model, run\n  buzz-server stop {ident}") from None
     manager.deployment.validate(manager.supervisor)
     return manager, doc
 
@@ -77,12 +77,12 @@ def request(lifecycle, doc, *, token=None, connection=None):
     ident = doc["id"]
     if raw == b"custom\n":
         raise Error("provider_custom", f"{ident} has custom Pi settings or other credentials. "
-                    f"Keep them intact and use buzz-server inference configure {ident} for native setup.")
+                    f"Keep them intact. For native setup, run\n  buzz-server inference configure {ident}")
     if raw == b"changed\n":
         changed(ident)
     if raw == b"data\n":
         raise Error("provider_state", f"Could not verify or save {ident}'s private Pi files. "
-                    f"Check ownership and free space, then retry buzz-server inference connect {ident}.")
+                    f"Check ownership and free space, then retry\n  buzz-server inference connect {ident}")
     states = rb"(empty|saved|unfinished)" if token is None else rb"(answered)"
     if isinstance(raw, bytes) and (match := re.fullmatch(states + rb" ([0-9a-f]{64})\n", raw)):
         return match[1].decode(), match[2].decode()
@@ -90,7 +90,7 @@ def request(lifecycle, doc, *, token=None, connection=None):
         for outcome in RETRY:
             if raw == (outcome + "\n").encode():
                 return outcome, None
-    raise Error("target_report", f"Could not confirm {ident}'s connection. Retry buzz-server inference connect {ident}.")
+    raise Error("target_report", f"Could not confirm {ident}'s connection. Retry\n  buzz-server inference connect {ident}")
 
 
 def choices(url=None, model=None, key=None):
@@ -99,7 +99,8 @@ def choices(url=None, model=None, key=None):
         if not url:
             url = target.base_url(terminal.ask("API base URL (often ends in /v1)").strip())
             if not url:
-                terminal.say("Use an HTTPS address without a key, query or fragment. HTTP is for loopback IPs only.")
+                terminal.say("Use an HTTPS address without a key, query or fragment. HTTP is for loopback IPs only.",
+                             kind="warning")
                 continue
         if not model:
             model = terminal.ask("Model ID (Enter to change the URL)").strip()
@@ -107,7 +108,7 @@ def choices(url=None, model=None, key=None):
                 url = key = None
                 continue
             if not target.valid_model(model):
-                terminal.say("Use the exact model ID from the provider, without spaces.")
+                terminal.say("Use the exact model ID from the provider, without spaces.", kind="warning")
                 model = None
                 continue
         if not key:
@@ -117,7 +118,7 @@ def choices(url=None, model=None, key=None):
                 continue
             if not target.valid_key(key):
                 terminal.say("Paste only the provider's bearer token, without spaces or the word Bearer. "
-                             "Keep your Buzz keys on your device.")
+                             "Keep your Buzz keys on your device.", kind="warning")
                 key = None
                 continue
         return [url, model, key]
@@ -138,7 +139,7 @@ def approve(state, connection):
             return True
         if reply in ("", "n", "no"):
             raise KeyboardInterrupt
-        terminal.say("Type y to test, back to edit, or press Enter to pause.")
+        terminal.say("Type y to test, back to edit, or press Enter to pause.", kind="warning")
 
 
 def connect(store, ident, *, expected=None, verbose=False, admission=None):
@@ -154,8 +155,9 @@ def connect(store, ident, *, expected=None, verbose=False, admission=None):
         with store.lock():
             manager, doc = current(store, ident, expected)
             state, token = request(manager, doc)
-        terminal.say(f"Connect {ident} directly to an OpenAI-compatible model. "
-                     "If your administrator requires Iron Proxy, pause here with Ctrl+C.")
+        terminal.say()
+        terminal.say(f"Connect {ident} directly to an OpenAI-compatible model.", kind="heading")
+        terminal.say("If your administrator requires Iron Proxy, pause here with Ctrl+C.")
         connection = None
         if state == "empty":
             connection = choices()
@@ -189,7 +191,7 @@ def connect(store, ident, *, expected=None, verbose=False, admission=None):
                             "configuration_saved": True, "buzz_response_verified": False,
                             **({"adoption_active": True} if "adoption_pending" in doc else {}),
                             **({"recovery_active": True} if "recovery" in doc else {})}
-            terminal.say(RETRY[result] + " No settings changed.")
+            terminal.say(RETRY[result] + " No settings changed.", kind="warning")
             if result == "access" and connection:
                 connection = choices(connection[0], connection[1])
             elif result in ("model", "other_model") and connection:

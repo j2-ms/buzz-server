@@ -105,7 +105,7 @@ def verify(manager, check, *, full_owner, progress):
     try:
         manager.deployment.guard(None)
         manager.deployment.validate(manager.supervisor)
-        progress("Looking for your @mention in Buzz...")
+        progress("Looking for the owner's @mention in Buzz...")
         mention = _read_event(manager, check, owner)
         if isinstance(mention, str):
             return ("no_mention" if mention == "missing" else mention), None
@@ -117,7 +117,9 @@ def verify(manager, check, *, full_owner, progress):
 
         for delay in (0, 5, 10):
             if delay:
-                progress(f"Found your mention. Checking again in {delay} seconds...")
+                if delay == 5:
+                    progress("Found the owner's signed mention.", kind="success")
+                progress(f"No reply yet. Checking again in {delay} seconds...")
                 time.sleep(delay)
             reply = _read_event(manager, check, owner, mention["id"])
             if reply != "missing":
@@ -202,24 +204,28 @@ def _running(store, ident):
     recovery.guard(store, args)
     bindings = accounts.Bindings(store)
     if not os.path.lexists(bindings.path(ident)):
-        raise Error("dedicated_required", f"Use check for a dedicated agent. See buzz-server status {ident}.")
+        raise Error("dedicated_required", f"Use check for a dedicated agent. See\n  buzz-server status {ident}")
     binding = bindings.load(ident)
     doc = account_lifecycle.load(bindings, ident)
     if doc["phase"] == "deleted" or "retired" in doc:
-        raise Error("not_found", f"{ident} is no longer in service here. Check buzz-server fleet.")
+        raise Error("not_found", f"{ident} is no longer in service here. Check\n  buzz-server fleet")
     iron.guard(args, doc)
     account_lifecycle.guard_edits(doc, "check")
     if doc["phase"] != "ready" or any(key.endswith("_pending") for key in doc):
-        raise Error("account_incomplete", f"Finish the interrupted change first. Run buzz-server fleet {ident}.")
+        raise Error("account_incomplete", f"Finish the interrupted change first. Run\n  buzz-server fleet {ident}")
     manager = account_lifecycle.Lifecycle(store, binding, interactive=store.create_dirs, doc=doc)
     manager.deployment.guard(None)
     state = manager.supervisor.inspect()
     invocation = account_lifecycle.invocation(state)
     if doc["desired"] == "stopped" and state["ActiveState"] == "inactive":
-        raise Error("reply_unrecorded", f"{ident} is stopped by request. No check ran. See buzz-server status {ident}.")
+        stage = accounts.setup_hints(store, binding, doc).get("setup_pending")
+        if stage in ("connect", "admit"):
+            manager.supervisor.require_disabled(state)
+            raise Error("reply_unrecorded", accounts.continuation(ident, stage))
+        raise Error("reply_unrecorded", f"{ident} is stopped. No check ran. See\n  buzz-server status {ident}")
     if (doc["desired"] != "running" or state["ActiveState"] != "active"
             or int(state["MainPID"]) <= 1 or not invocation):
-        raise Error("reply_unrecorded", f"Check needs a running worker. Run buzz-server status {ident}.")
+        raise Error("reply_unrecorded", f"Check needs a running worker. Run\n  buzz-server status {ident}")
     note = _approved(store, binding, doc)
     worker = {"identity": doc["identity"], "revision": doc["revision"], "invocation": invocation,
               "relay_sha256": sha256(note["relay"].encode()).hexdigest() if note.get("relay") else None}
@@ -240,9 +246,10 @@ def _matches(check, worker, owner):
 def _prepare(store, ident, owner, *, fresh=False):
     with store.lock():
         _, doc, worker, note = _running(store, ident)
-        owner = owner or note.get("owner") or doc.get("enrolled_owner")
+        owner = owner or note.get("owner") or doc.get("enrolled_owner") or doc.get("selected_owner")
         if (owner is not None and (not re.fullmatch("[0-9a-f]{64}", owner) or owner == doc["identity"]
-                                   or note.get("owner", owner) != owner or doc.get("enrolled_owner", owner) != owner)):
+                                   or note.get("owner", owner) != owner or doc.get("enrolled_owner", owner) != owner
+                                   or doc.get("selected_owner", owner) != owner)):
             raise Error("owner_mismatch", f"Check the Buzz owner for {ident} before testing.")
         record = _read(store, ident)
         pending = record.get("pending", {})
@@ -256,8 +263,9 @@ def _prepare(store, ident, owner, *, fresh=False):
 def _current(store, ident, check):
     manager, doc, worker, note = _running(store, ident)
     if (_read(store, ident).get("pending") != check or not _matches(check, worker, doc.get("enrolled_owner"))
+            or doc.get("selected_owner", check["owner"]) != check["owner"]
             or note.get("owner", check["owner"]) != check["owner"]):
-        raise Error("reply_changed", f"The worker or check changed, or the code expired. Run buzz-server check {ident}.")
+        raise Error("reply_changed", f"The worker or check changed, or the code expired. Run\n  buzz-server check {ident}")
     return manager, doc
 
 
@@ -271,6 +279,25 @@ def pending(store, ident):
         return True
     except (Error, OSError, LookupError, RecursionError, TypeError, ValueError):
         return False
+
+
+def continue_check(ident):
+    return (f"Current check unfinished.\n  buzz-server check {ident}\n"
+            "Already sent it? Press c without resending.")
+
+
+def last_check(reply, *, previous=False):
+    """The last completed observation can belong to an earlier check or worker."""
+    if not reply["observed_at"]:
+        return "No reply checked yet."
+    method = ("Signed reply verified" if reply["outcome"] == "signed_reply"
+              else "You confirmed a reply in Buzz. Signatures unchecked")
+    when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(reply["observed_at"]))
+    label = "Previous check" if previous else "Last check"
+    age = " (historical)" if reply["stale"] else ""
+    return (f"{label} · {method}.\n{when}{age}\n"
+            "Only this thread was checked. A result is current for 15 minutes on the same "
+            "running worker and configuration. Ordinary conversations don't refresh it.")
 
 
 def _finish(store, ident, check, outcome, observed_at=None):
@@ -296,7 +323,7 @@ def _advice(manager, doc, since, outcome):
         return "More than one match, or too many messages. Check for duplicates before trying a new code."
     if outcome == "unverified":
         return ("I couldn't verify the signed thread. Check the owner, public key and original thread in Buzz. "
-                f"For local details, run buzz-server status {ident}.")
+                f"For local details, run\n  buzz-server status {ident}")
     signals = observations.parse(manager.status_text(), current=True)
     relay, harness = signals["relay"], signals["harness"]
     if not relay["stale"] and relay["outcome"] in {"disconnected", "connection_failed", "refused"}:
@@ -304,22 +331,21 @@ def _advice(manager, doc, since, outcome):
     if outcome == "unavailable":
         return "The relay did not return a complete result. Open the thread in Buzz to check it yourself."
     if outcome == "no_mention":
-        return ("I couldn't find your mention. Check the community, channel members and sending account. "
+        return ("I couldn't find the owner's mention. Check the community, channel members and sending account. "
                 "Pick the agent from the @ list in a new message.")
     if not harness["stale"] and (harness["observed_at"] or 0) >= since:
         if harness["outcome"] == "authorization_failed":
             if "iron" in doc:
                 return "Access was rejected. Check the provider credential at the Iron proxy. Keep direct access off."
-            next_step = (f"For a custom endpoint, run buzz-server inference connect {ident}. "
-                         f"For native Pi, run buzz-server inference configure {ident}."
-                         if doc.get("harness") == "pi" else f"Run buzz-server inference configure {ident}.")
-            return f"Access was rejected. When work is idle, run buzz-server stop {ident}. {next_step}"
+            next_step = (f"For a custom endpoint, run\n  buzz-server inference connect {ident}\n"
+                         f"For native Pi, run\n  buzz-server inference configure {ident}"
+                         if doc.get("harness") == "pi" else f"Then run\n  buzz-server inference configure {ident}")
+            return f"Access was rejected. When work is idle, run\n  buzz-server stop {ident}\n{next_step}"
         if harness["outcome"] == "failed":
-            return f"The worker reported a model or tool error during this check. Run buzz-server status {ident}."
+            return f"The worker reported a model or tool error during this check. Run\n  buzz-server status {ident}"
     if outcome == "different_reply":
         return "The agent signed a reply, but the code didn't match. Open the thread and check for an error notice."
-    return ("I found your signed mention. No answer from that key yet. "
-            f"Check again without resending, or run buzz-server status {ident} --verbose.")
+    return None
 
 
 def request(code):
@@ -327,44 +353,55 @@ def request(code):
 
 
 def _ask_owner(agent):
-    terminal.say("To verify who sent the mention, I need your Buzz public key for this check.")
+    terminal.say("I need the configured owner's public key to verify who sent the mention.")
     try:
-        owner = terminal._public_key(optional=True)
+        owner = terminal._public_key(optional=True, approved_owner=True)
     except Error as error:
         if error.code != "private_input":
             raise
-        terminal.say("This terminal can't hide your input. Check the thread in Buzz or come back later.")
+        terminal.say("This terminal can't hide your input. Check the thread in Buzz or come back later.", kind="warning")
         return None
     if owner == agent:
-        terminal.say("That's the agent's key. Choose c to try again with your own key.")
+        terminal.say("That's the agent's key. Choose c to try again with the owner's public key.", kind="warning")
         return None
     return owner
 
 
-def _handoff(ident, name, check, stage, verbose):
+def _handoff(ident, name, check, stage, verbose, *, repeat=False):
     label = f'"{name}"' if isinstance(name, str) and name and name.isprintable() and len(name) <= 100 else "the agent"
-    if stage == "resumed" and not verbose:
-        terminal.say(f"Continue checking {ident} · {check['code']}")
-        terminal.say("If you already sent this code, press c to check. Type ? for the posting steps.")
+    terminal.say()
+    if stage == "resumed" and not verbose and not repeat:
+        terminal.say(f"Continue checking {ident} · {check['code']}", kind="heading")
+        terminal.say("If you already sent this code, press c without resending. Type ? for the posting steps.")
         terminal.say("Checking uses sudo to read the mention and reply as the agent.")
         return
-    terminal.say(f"Over to Buzz. Let's hear from {ident}.")
-    if stage == "resumed":
-        terminal.say("Picking up your last check. If you already sent this code, skip to the check below.")
+    terminal.say(f"Over to Buzz. Let's hear from {ident}.", kind="heading")
+    if stage == "resumed" or repeat:
+        terminal.say("If you already sent this code, press c without resending.", kind="warning")
     elif stage == "replaced":
-        terminal.say("Your old code expired or the worker changed. Use the new code below.")
-    terminal.say(f"1. In your test channel, open Channel members. If needed, add {label}. Match the public key.")
-    terminal.say(check["identity"])
-    terminal.say("2. Sending may use model credits. From your account, start a new message, "
-                 "pick only this agent with @ and paste this line.")
+        terminal.say("Your old code expired or the worker changed. Use the new code below.", kind="warning")
+    terminal.say("Community and channel access are separate. In Buzz Desktop, open your test channel.")
+    terminal.say(f"Under Channel members, skip this step if {label} is already there with this key. "
+                 "Otherwise choose Add people and agents. Match this public key before choosing Add.")
+    terminal.say(check["identity"], literal=True)
+    terminal.say("Name missing or ambiguous? Can't add members? Ask a channel administrator to add this exact key.")
+    terminal.say()
+    terminal.say("The configured Buzz owner sends this test. If that's someone else, ask them to post it. "
+                 "Start a new message and pick only this agent with @. Sending may use model credits. Copy this line.")
     # Keep the entire clipboard line intact even on a very narrow terminal.
     terminal.say(request(check["code"]), literal=True)
-    terminal.say("3. Open the thread. Come back here to check the reply. "
-                 "Check uses sudo to read your mentions and the reply as the agent.")
+    terminal.say()
+    terminal.say("Testing after logout? Press Enter to pause. Sign out of SSH, then send the @mention in Buzz. "
+                 "Sign back in and run this within 15 minutes of getting the code")
+    terminal.say(f"  buzz-server check {ident}")
+    terminal.say("Send only once. Open the thread and press c here. "
+                 "Checking uses sudo to read the mention and reply as the agent.")
     if verbose:
         expires = time.strftime("%H:%M:%S UTC", time.gmtime(check["since"] + WINDOW))
-        terminal.say(f"The code lasts 15 minutes and expires at {expires}. "
-                     "I check both signatures, channel, thread and code. This check posts and stores no messages.")
+        terminal.say(f"The code expires at {expires}. You observe logout. I check both signatures, "
+                     "channel, thread and code. This check posts and stores no messages.")
+        terminal.say("Other ways to add this key\n"
+                     "  https://github.com/j2-ms/buzz-server/blob/main/docs/quickstart.md#add-the-agent-once")
 
 
 def guide(store, ident, *, owner=None, name=None, verbose=False):
@@ -378,7 +415,7 @@ def guide(store, ident, *, owner=None, name=None, verbose=False):
         if action in ("l", "later", ""):
             return {"id": ident, "outcome": "later", "buzz_response_verified": False}
         if action in ("?", "help"):
-            _handoff(ident, name or saved_name, check, "new", verbose)
+            _handoff(ident, name or saved_name, check, stage, verbose, repeat=True)
         elif action in ("n", "new") and allow_new:
             check, stage, saved_name = _prepare(store, ident, owner, fresh=True)
             _handoff(ident, name or saved_name, check, stage, verbose)
@@ -386,7 +423,7 @@ def guide(store, ident, *, owner=None, name=None, verbose=False):
         elif action in ("s", "saw", "seen"):
             if stage == "resumed" and not verbose:
                 terminal.say(check["identity"])
-            if terminal.confirm(f"Did that exact key reply with only {check['code']} under your new message?"):
+            if terminal.confirm(f"Did that exact key reply with only {check['code']} under the owner's new message?"):
                 return _finish(store, ident, check, "operator_confirmed")
         elif action in ("c", "check"):
             with store.lock():
@@ -404,7 +441,8 @@ def guide(store, ident, *, owner=None, name=None, verbose=False):
             except Error as error:
                 if error.code != "account_command_failed":
                     raise
-                terminal.say("No sudo authorization. Check the author and code in Buzz, then choose s or come back later.")
+                terminal.say("No sudo authorization. Check the author and code in Buzz, then choose s or come back later.",
+                             kind="warning")
                 continue
             with store.lock():
                 manager, doc = _current(store, ident, check)
@@ -413,10 +451,16 @@ def guide(store, ident, *, owner=None, name=None, verbose=False):
                 return _finish(store, ident, check, outcome, when)
             with store.lock():
                 manager, doc = _current(store, ident, check)
-            terminal.say(_advice(manager, doc, check["since"], outcome))
+            advice = _advice(manager, doc, check["since"], outcome)
+            if advice:
+                terminal.say(advice, kind="warning")
+            else:
+                terminal.say(f"No reply from {ident} yet.", kind="progress")
+                terminal.say("\n  Press c to check again without resending.\n"
+                             f"  For details, run\n  buzz-server status {ident} --verbose")
             allow_new = True
         else:
-            terminal.say("Use the letter in brackets, or press Enter to come back later.")
+            terminal.say("Use the letter in brackets, or press Enter to come back later.", kind="warning")
 
 
 def render(result, *, setup=False):
@@ -427,8 +471,7 @@ def render(result, *, setup=False):
              if result["buzz_response_verified"] else
              f"Recorded the reply you saw from {ident}. Signatures unchecked.")
     if setup:
-        return terminal.wrap(
-            f"{first}\nTo try it while signed out, first run\n  buzz-server check {ident}\n"
-            "Copy the new line and press Enter. Sign out, then send the @mention in Buzz. "
-            "Sign back in and repeat the command within 15 minutes.")
-    return terminal.wrap(f"{first}\nSee what's running with\n  buzz-server status {ident}")
+        return (f"{first}\n\nTo try it while signed out, first run\n  buzz-server check {ident}\n"
+                "Copy the new line and press Enter. Sign out, then send the @mention in Buzz. "
+                "Sign back in and repeat the command within 15 minutes of getting the code.")
+    return f"{first}\nSee what's running with\n  buzz-server status {ident}"

@@ -1,11 +1,14 @@
 """Installed setup across logins, real private prompts and a loopback model."""
 import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
+import termios
 import textwrap
 import time
 from unittest.mock import patch
@@ -24,6 +27,22 @@ import test_update_pty
 @contextlib.contextmanager
 def synthetic_host(root):
     """Only the fixture zipapp imports this. Keep manager state between launches."""
+    if os.isatty(0):
+        # Give only the disposable CLI the controlling PTY, so ^C interrupts
+        # its foreground read and cannot signal the parent test process.
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        os.tcsetpgrp(0, os.getpgrp())
+        assert os.tcgetpgrp(0) == os.getpid()
+        # A background guest runner can pass down an ignored or blocked
+        # SIGINT. Reproduce a normal foreground shell only on this test PTY.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+        settings = termios.tcgetattr(0)
+        settings[3] |= termios.ISIG | termios.ICANON
+        settings[6][termios.VINTR] = b"\x03"
+        settings[6][termios.VEOF] = b"\x04"
+        termios.tcsetattr(0, termios.TCSANOW, settings)
     fixture = test_setup.HostFixture()
     fixture.setUp()
     host = fixture.host
@@ -91,13 +110,16 @@ class SetupPtyTests(provider.Loopback):
         entry = (here.parent / "entry.py").read_text()
         (source / "entry.py").write_text(
             f"import sys\nfrom pathlib import Path\nsys.dont_write_bytecode = True\nsys.path.append({str(here)!r})\n"
+            # Enter the packaged CLI first, as the installed launcher does.
+            # The fixture imports lifecycle modules that depend on its command loader.
+            "import buzz_server.cli\n"
             f"from test_setup_pty import synthetic_host\nwith synthetic_host(Path({str(self.root)!r})):\n"
             + textwrap.indent(entry, "    "))
         release.build(source, archive, "1.0.0")
         release.install(archive, prefix, self.store.root, self.root / "systemd/user")
         self.launcher = prefix / "bin/buzz-server"
 
-    def drive(self, *args, steps=()):
+    def drive(self, *args, steps=(), expected=0):
         pending = list(steps)
         offset = 0
 
@@ -108,7 +130,7 @@ class SetupPtyTests(provider.Loopback):
                 offset = start + len(marker)
                 if callable(answer):
                     answer = answer(output)
-                os.write(fd, answer.encode() + b"\n")
+                os.write(fd, answer if isinstance(answer, bytes) else answer.encode() + b"\n")
 
         try:
             code, output = test_update_pty.UpdatePtyTests().terminal([self.launcher, *args], observe=respond)
@@ -119,7 +141,7 @@ class SetupPtyTests(provider.Loopback):
         private = ("SYNTHETIC-PRIVATE", self.events.agent[0], *self.events.owner,
                    str(self.root), "/home/fixture", "/var/lib/buzz-server")
         self.assertFalse(any(value in text for value in private), "Private input or a host path was printed")
-        self.assertEqual(code, 0, text)
+        self.assertEqual(code, expected, text)
         if pending:
             self.fail(f"Exited before the prompt {pending[0][0]!r}")
         return text
@@ -133,12 +155,15 @@ class SetupPtyTests(provider.Loopback):
         return "c"
 
     def test_setup_pause_resume_and_signed_reply(self):
+        self.enterContext(patch.dict(os.environ, TERM="xterm-256color", COLORFGBG="15;0"))
+        os.environ.pop("NO_COLOR", None)
         atomic(self.root / "trial.txt", test_setup.PROMPT.encode())
         home = self.drive()
         self.assertIn("first agent", home)
         self.assertIn("buzz-server setup", home)
         paused = self.drive("setup", steps=[
             (b"Short ID", "trial"), (b"Existing Linux account", "fixture"), (b"Name people", "Trial"),
+            (b"Your public key (", "nsec1SYNTHETIC-PRIVATE-invalid"),
             (b"Your public key (", self.events.owner[1]), (b"Community relay URL", test_setup.RELAY),
             (b"Instructions (hidden", "SYNTHETIC-PRIVATE-discarded"), (b"Create this agent?", "back"),
             (b"Change [n]ame", "i"), (b"Instructions (hidden", ""), (b"~/trial.txt", "~/trial.txt"),
@@ -150,7 +175,11 @@ class SetupPtyTests(provider.Loopback):
         self.assertIn("file 'trial.txt'", paused)
         self.assertEqual(paused.count("Sudo may ask"), 1)
         self.assertEqual(paused.count("Model ID"), 1)
-        self.assertIn("trial stays stopped", paused)
+        self.assertIn("trial is saved and stopped", paused)
+        self.assertIn("\x1b[1;33m! The provider denied access", paused)
+        self.assertIn("No settings changed", " ".join(paused.split()))
+        self.assertIn("\x1b[1;32m✓ The model answered", paused)
+        self.assertIn(self.events.agent[1], paused.splitlines())
         self.assertIn(self.events.agent[1], paused)
         admission = "https://github.com/j2-ms/buzz-server/blob/main/docs/quickstart.md#admit-the-key-and-start"
         self.assertLess(paused.index(self.events.agent[1]), paused.index(admission))
@@ -163,8 +192,15 @@ class SetupPtyTests(provider.Loopback):
         self.assertEqual(read_json(self.service.pi / "settings.json"),
                          {"defaultProvider": "buzz-server", "defaultModel": provider.MODEL})
         self.assertIn("buzz-server setup trial", self.drive())
+        interrupted = self.drive("setup", "trial", steps=[(b"[y/N]", b"\x03")], expected=1)
+        self.assertIn("trial is saved and stopped", interrupted)
+        self.assertIn("  buzz-server setup trial", interrupted.splitlines())
+        self.assertIn("No new test needed", " ".join(interrupted.split()))
+        self.assertEqual(self.counts["requests"], 2)
+        self.assertFalse(read_json(self.root / "manager.json")["active"])
         resumed = self.drive("setup", "trial", steps=[(b"[y/N]", "yes"), (b"[c]heck", self.send_reply)])
-        self.assertIn("start trial and enable it after reboot?", " ".join(resumed.split()))
+        visible = re.sub(r"\x1b\[[0-9;]*m", "", resumed)
+        self.assertIn("start trial and enable it after reboot?", " ".join(visible.split()))
         self.assertIn(self.events.agent[1], resumed)
         self.assertIn("trial answered!", resumed)
         self.assertIn("while signed out", " ".join(resumed.split()))
@@ -180,8 +216,47 @@ class SetupPtyTests(provider.Loopback):
         self.assertIn("signed reply verified", home)
         self.assertIn("buzz-server stop trial", home)
         report = self.drive("status", "trial")
-        self.assertIn("file 'trial.txt'", report)
+        self.assertIn("file 'trial.txt'", " ".join(report.split()))
         self.assertNotIn("discarded", report)
+        self.assertNotIn("SYNTHETIC", report)
+        os.environ.update(COLUMNS="80", COLORFGBG="0;15")
+        pending = self.drive("check", "trial", steps=[(b"[c]heck", "")])
+        self.assertIn("Sign out of SSH", pending)
+        self.assertIn("Reply check paused", pending)
+        self.assertRegex(pending, r"(?m)^Reply with just honey-[0-9a-f]{16}$")
+        for width, term in (("44", "dumb"), ("80", "xterm")):
+            os.environ.update(COLUMNS=width, TERM=term)
+            if term == "xterm":
+                os.environ["NO_COLOR"] = ""
+            for state in (self.drive(), self.drive("status", "trial")):
+                self.assertIn("Current check unfinished", state)
+                self.assertIn("  buzz-server check trial", state.splitlines())
+                self.assertNotIn("signed reply", state.lower())
+                self.assertNotIn("\x1b", state)
+        resumed_check = self.drive("check", "trial", steps=[(b"[c]heck", self.send_reply)])
+        self.assertIn("without resending", resumed_check)
+        self.assertIn("trial answered!", resumed_check)
+        self.assertEqual(self.counts["requests"], 2)
+
+    def test_control_c_and_eof_restart_cleanly_before_approval(self):
+        self.enterContext(patch.dict(os.environ, TERM="dumb"))
+        for interrupt in (b"\x03", b"\x04"):
+            with self.subTest(interrupt=interrupt):
+                visible = self.drive("setup", "trial", expected=1, steps=[(b"Existing Linux account", interrupt)])
+                self.assertIn("buzz-trial is an example", visible)
+                self.assertNotIn("^CError", visible)
+                self.assertIn("\nError [interrupted]", visible)
+                hidden = self.drive("setup", "trial", expected=1, steps=[
+                    (b"Existing Linux account", "fixture"), (b"Name people", "Trial"),
+                    (b"Your public key (", self.events.owner[1]), (b"Community relay URL", test_setup.RELAY),
+                    (b"Instructions (hidden", interrupt)])
+                for text in (visible, hidden):
+                    self.assertIn("Setup answers discarded", " ".join(text.split()))
+                    self.assertIn("  buzz-server setup trial", text.splitlines())
+                    self.assertNotIn("last saved step", text)
+                self.assertFalse(accounts.setup_path(self.store, "trial").exists())
+                self.assertFalse((self.root / "manager.json").exists())
+                self.assertEqual(self.counts["requests"], 0)
 
     def test_redirected_setup_refuses_before_creation(self):
         for flags in ([], ["--json"]):

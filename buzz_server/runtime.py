@@ -1,3 +1,6 @@
+from contextlib import ExitStack, contextmanager
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,7 +12,8 @@ import subprocess
 import threading
 import time
 
-from .config import ADAPTERS, bridge_options, current, require_current, sender_policy, validate_relay_transport
+from .config import (ADAPTERS, bridge_options, current, require_current, require_sender_policy,
+                     sender_policy, validate_relay_transport)
 from .errors import Error
 from . import dependencies
 from .identity import public
@@ -36,9 +40,10 @@ def tool(name, root=None):
     return executable(path)
 
 
-def help_check(path, flags):
+def help_check(path, flags, *, pass_fds=()):
     try:
-        result = subprocess.run([path, "--help"], capture_output=True, timeout=5, env={"PATH": "/usr/bin:/bin"})
+        result = subprocess.run([path, "--help"], capture_output=True, timeout=5,
+                                env={"PATH": "/usr/bin:/bin"}, pass_fds=pass_fds)
         if result.returncode or any(flag.encode() not in result.stdout for flag in flags):
             raise Error("unsupported_runtime", "Installed buzz-acp does not expose the supported headless interface. Check the documented required flags and install a compatible release.")
     except (OSError, subprocess.TimeoutExpired):
@@ -211,6 +216,86 @@ def credential_prompt():
         raise Error("invalid_config", "The managed prompt credential is unavailable or invalid.") from None
 
 
+SELECTED_REQUIREMENT = ("Selected senders require the verified Buzz Desktop v0.5.30 buzz-acp binary "
+                        "and sealed Linux files. Check the installed tools or upgrade the dedicated worker.")
+# This path cannot resolve. A caller must bind the exact rules before launch.
+SELECTED_FLAGS = ["--subscribe", "config", "--config", "/proc/self/fd/selected-required"]
+
+
+def selected_rules(settings):
+    """Narrow the pinned bridge's default mention rules to verified raw authors."""
+    require_sender_policy(settings)
+    policy = sender_policy(settings)
+    owner = settings.get("owner")
+    if policy["mode"] != "selected" or not isinstance(owner, str) or not re.fullmatch("[0-9a-f]{64}", owner):
+        raise Error("invalid_config", "Select a valid owner and sender policy.")
+    keys = [owner, *policy["allowlist"]]
+    # ACP verifies NIP-01 first, then applies the normal author gate (including
+    # the narrower DM rule), then these filters *before* queueing or steering.
+    # 'author' is event.pubkey even for a delegated workflow. No tag, name or
+    # message body is interpolated. Each expression fits ACP's 4096-byte cap.
+    rules = []
+    for offset in range(0, len(keys), 40):
+        expression = " || ".join(f'author == "{key}"' for key in keys[offset:offset + 40])
+        rules.append(f'[[rules]]\nname = "selected-{offset}"\nchannels = "all"\n'
+                     'kinds = [9, 40003, 46010, 40007]\nrequire_mention = true\nprompt_tag = "@mention"\n'
+                     f"filter = '{expression}'\n")
+    return "\n".join(rules).encode("ascii")
+
+
+@contextmanager
+def bridge(command, settings):
+    """Keep a verified executable and immutable subscription open through exec."""
+    if sender_policy(settings)["mode"] != "selected":
+        yield command, ()
+        return
+    rules = selected_rules(settings)
+    with ExitStack() as handles:
+        try:
+            if command[-len(SELECTED_FLAGS):] != SELECTED_FLAGS:
+                raise ValueError()
+            # Use the same open file for verification and execution. A path
+            # replacement while the profile is being published cannot switch it.
+            binary = os.open(command[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            handles.callback(os.close, binary)
+            info = os.fstat(binary)
+            size, digest = dependencies.SELECTED_ACP
+            if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o6022 or info.st_size != size
+                    or info.st_uid not in (0, os.getuid())):
+                raise ValueError()
+            check = hashlib.sha256()
+            while size:
+                block = os.read(binary, min(size, 131072))
+                if not block:
+                    raise ValueError()
+                size -= len(block)
+                check.update(block)
+            if check.hexdigest() != digest or os.read(binary, 1):
+                raise ValueError()
+            os.lseek(binary, 0, os.SEEK_SET)
+            fd = os.memfd_create("buzz-subscription", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+            handles.callback(os.close, fd)
+            if os.write(fd, rules) != len(rules):
+                raise ValueError()
+            os.fchmod(fd, 0o400)
+            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW |
+                        fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+            argv = [f"/proc/self/fd/{binary}", *command[1:-1], f"/proc/self/fd/{fd}"]
+            if Path(argv[-1]).read_bytes() != rules:
+                raise ValueError()
+        except (AttributeError, OSError, ValueError):
+            raise Error("unsupported_runtime", SELECTED_REQUIREMENT) from None
+        yield argv, (binary, fd)
+
+
+def check_selection(acp, settings, flags=()):
+    options = [*dependencies.ACP_FLAGS, "--subscribe", *flags]
+    if sender_policy(settings)["allowlist"]:
+        options.append("--respond-to-allowlist")
+    with bridge([acp, *SELECTED_FLAGS], settings) as (argv, descriptors):
+        help_check(argv[0], options, pass_fds=descriptors[:1])
+
+
 def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False, iron=None):
     directory = store.directory(doc["id"])
     c = doc["config"]
@@ -247,23 +332,31 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False, iron
         # An omitted --agent-args implies "acp" in the pinned bridge.
         # It normalizes an explicit empty argument to a zero-argument launch.
         adapter, arguments = ADAPTERS[kind], ""
+    require_sender_policy(c)
     policy = sender_policy(c)
-    flags = ["--system-prompt-file", "--agent-command", "--agent-args", "--model", "--permission-mode", "--respond-to", "--session-title", "--config"]
+    mode = policy["mode"]
+    selected = mode == "selected"
     extra = []
-    if policy["mode"] == "allowlist":
+    if selected:
+        mode = "allowlist" if policy["allowlist"] else "owner-only"
+    elif mode == "allowlist":
         extra.extend(("--respond-to-allowlist", ",".join(policy["allowlist"])))
     options = bridge_options(c)
     if options["session_policy"] == "thread":
         extra.extend(("--session-policy", "thread"))
     if not options["memory_enabled"]:
         extra.append("--no-memory")
-    help_check(acp, flags + [arg for arg in extra if arg.startswith("--")])
+    flags = [arg for arg in extra if arg.startswith("--")]
+    if selected:
+        check_selection(acp, c, flags)
+    else:
+        help_check(acp, [*dependencies.ACP_FLAGS, *flags])
     env, work = harness_context(store, doc, tools=tools, iron=iron)
     if snapshot and not managed_prompt:
         atomic(prompt_path, prompt)
     # Deployed workers use the packaged empty config from the read-only payload.
     acp_config = tools / "buzz-acp.toml" if tools is not None else directory / "buzz-acp.toml"
-    if snapshot and tools is None:
+    if snapshot and tools is None and not selected:
         atomic(acp_config, b"")
     env["BUZZ_PRIVATE_KEY"] = key
     env.update(authorization)
@@ -281,9 +374,16 @@ def prepare(store, doc, snapshot=True, *, tools=None, managed_prompt=False, iron
                                           "shell_environment_policy": {"exclude": ["BUZZ_PRIVATE_KEY", "BUZZ_AUTH_TAG"]}})
     command = [acp, "--relay-url", c["relay_url"], "--agent-owner", c["owner"],
                "--agent-command", adapter, "--agent-args", arguments,
-               "--system-prompt-file", str(prompt_path), "--session-title", c["profile"]["name"],
-               "--config", str(acp_config), "--respond-to", policy["mode"], "--permission-mode", "dont-ask"]
-    return command + extra, env, work
+               "--system-prompt-file", str(prompt_path), "--session-title", c["profile"]["name"]]
+    if not selected:
+        command += ["--config", str(acp_config)]
+    command += ["--respond-to", mode, "--permission-mode", "dont-ask", *extra]
+    if selected:
+        if policy["allowlist"]:
+            # Keep the selected peer list out of command lines.
+            env["BUZZ_ACP_RESPOND_TO_ALLOWLIST"] = ",".join(policy["allowlist"])
+        command += SELECTED_FLAGS
+    return command, env, work
 
 
 def event(directory, code):
@@ -292,7 +392,6 @@ def event(directory, code):
     if code not in allowed:
         raise ValueError("unknown event")
     path = directory / "events.jsonl"
-    import fcntl
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
@@ -370,7 +469,8 @@ def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False, i
         try:
             command, env, work = prepare(store, doc, tools=tools, managed_prompt=managed_prompt, iron=iron)
         except Error as error:
-            if error.code in {"identity_mismatch", "invalid_config", "invalid_attestation", "obsolete_provider", "prerequisite_missing"}:
+            if error.code in {"identity_mismatch", "invalid_config", "invalid_attestation", "obsolete_provider",
+                              "prerequisite_missing", "unsupported_runtime"}:
                 refusal = "local_setup_refused"
             elif error.code in {"iron_trust", "iron_invalid", "iron_unavailable"}:
                 refusal = "iron_unavailable"
@@ -408,8 +508,10 @@ def worker(store, ident, *, dedicated=False, tools=None, managed_prompt=False, i
             env["RUST_LOG"] = "buzz_acp=info,pool::prompt=error"
         if stopping:
             return 0
-        child = subprocess.Popen(command, env=env, cwd=work, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.PIPE if dedicated else subprocess.DEVNULL)
+        with bridge(command, config) as (argv, descriptors):
+            child = subprocess.Popen(argv, env=env, cwd=work, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE if dedicated else subprocess.DEVNULL,
+                                     pass_fds=descriptors)
         if dedicated:
             watcher = threading.Thread(target=observations.watch, args=(child.stderr,), daemon=True)
             watcher.start()

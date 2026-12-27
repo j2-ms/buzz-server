@@ -51,7 +51,8 @@ def wrap(text, *, width=None):
     lines = []
     for line in text.split("\n"):
         indent = line[:len(line) - len(line.lstrip())]
-        if len(line) <= width or line.lstrip().startswith("buzz-server "):
+        if (len(line) <= width or line.lstrip().startswith("buzz-server ")
+                or line.startswith("  ") and "/bin/buzz-server" in line):
             lines.append(line)
         else:
             lines.append(textwrap.fill(line, width, subsequent_indent=indent,
@@ -59,13 +60,55 @@ def wrap(text, *, width=None):
     return "\n".join(lines)
 
 
-def say(text="", *, literal=False):
-    print(text if literal else wrap(text), flush=True)
+# Use terminal foreground colors, never assume a background. The words and
+# spacing have to stand on their own in a plain terminal or a captured log.
+TONES = {"progress": "1;36", "success": "1;32", "warning": "1;33", "error": "1;31",
+         "question": "1", "heading": "1"}
+SYMBOLS = {"progress": ("…", "..."), "success": ("✓", "+"), "warning": ("!", "!"),
+           "error": ("×", "x"), "question": ("?", "?")}
 
 
-def progress(text):
+def styled(stream):
+    return (stream.isatty() and "NO_COLOR" not in os.environ
+            and os.environ.get("TERM", "").lower() not in {"", "dumb", "unknown"})
+
+
+def paint(text, tone="1", *, stream=None):
+    stream = sys.stdout if stream is None else stream
+    return f"\033[{tone}m{text}\033[0m" if styled(stream) else text
+
+
+def cue(text, kind, *, stream=None, width=None):
+    """Emphasize just the first result, leaving commands and keys untouched."""
+    stream = sys.stdout if stream is None else stream
+    if not styled(stream):
+        return wrap(text, width=width)
+    symbol = ""
+    if kind in SYMBOLS:
+        mark, fallback = SYMBOLS[kind]
+        try:
+            mark.encode(getattr(stream, "encoding", None) or "ascii")
+        except UnicodeError:
+            mark = fallback
+        if os.environ.get("TERM", "").lower().startswith(("linux", "vt")):
+            mark = fallback
+        symbol = mark + " "
+    # Wrap before coloring so that invisible control bytes cost no columns.
+    first, sep, rest = wrap(symbol + text, width=width).partition("\n")
+    return paint(first, TONES[kind], stream=stream) + sep + rest
+
+
+def say(text="", *, literal=False, kind=None):
+    if kind:
+        text = cue(text, kind)
+    elif not literal:
+        text = wrap(text)
+    print(text, flush=True)
+
+
+def progress(text, *, kind="progress"):
     if interactive():
-        print(wrap(text), file=sys.stderr, flush=True)
+        print(cue(text, kind, stream=sys.stderr), file=sys.stderr, flush=True)
 
 
 def _private_line(label):
@@ -82,7 +125,7 @@ def _private_line(label):
         mode[3] &= ~(termios.ECHO | termios.ECHONL)
         try:
             termios.tcsetattr(fd, termios.TCSAFLUSH, mode)
-            print(wrap(label), end=" ", flush=True)
+            print("\n" + cue(label, "question"), end=" ", flush=True)
             value = os.read(fd, 4096)
         finally:
             termios.tcsetattr(fd, termios.TCSAFLUSH, original)
@@ -105,7 +148,11 @@ def ask(label, default=None, *, hidden=False):
         if hidden:
             value = _private_line(label + suffix)
         else:
-            value = input(wrap(label + suffix) + " ")
+            # Return to Python between the terminal write and the blocking
+            # read. Ctrl+C arriving as the prompt appears must be handled
+            # before a C-level input(prompt) could block waiting for a line.
+            print("\n" + cue(label + suffix, "question"), end=" ", flush=True)
+            value = input("")
     except EOFError:
         raise KeyboardInterrupt from None
     return default if not value and default is not None else value
@@ -118,7 +165,45 @@ def confirm(label):
             return True
         if answer in ("", "n", "no"):
             return False
-        say("Enter y for yes or press Enter for no.")
+        say("Enter y for yes or press Enter for no.", kind="warning")
+
+
+def _new_answers(args):
+    if getattr(args, "setup_step", None) != "collect":
+        args.setup_step = "collect"
+        say("Setup saves your answers when you approve creation. Until then, Ctrl+C discards them.")
+
+
+def _discarded(ident):
+    command = "buzz-server setup" + (f" {ident}" if ident else "")
+    return ("Setup answers discarded. No agent created. Any installed host tools stay in place.\n"
+            f"Start again with\n  {command}")
+
+
+def interrupted_setup(args):
+    """Only describe confirmed steps. Approval and start can lose their acknowledgement."""
+    step, ident = getattr(args, "setup_step", None), args.id
+    if step == "collect":
+        return _discarded(ident)
+    if not ident:
+        return "Setup interrupted. Check saved steps with\n  buzz-server"
+    if step == "creating":
+        return accounts.continuation(ident, "creating")
+    if step in {"connect", "admit"}:
+        return "Last confirmed before the pause\n" + accounts.continuation(ident, step)
+    if step == "check":
+        return f"Reply check paused. Continue with\n  buzz-server check {ident}"
+    if step == "start":
+        return f"I couldn't confirm the start. Check {ident} before retrying\n  buzz-server status {ident}"
+    if step == "saving":
+        try:
+            store = Store(args.state_dir, create=False)
+            if accounts.pending_approval(store, ident, accounts.setup_record(store, ident)):
+                return accounts.continuation(ident, "creating")
+        except (Error, OSError, TypeError, ValueError, KeyError, RecursionError):
+            pass
+        return f"I couldn't confirm that setup was saved. Check {ident} before retrying\n  buzz-server fleet"
+    return f"Setup interrupted. Check the saved state for {ident}\n  buzz-server status {ident}"
 
 
 def _choose_id(args):
@@ -128,23 +213,26 @@ def _choose_id(args):
     report = fleet.home(args)
     pending = report["setups"]
     if not report["complete"] and not pending and report["warnings"] != ["state_missing"]:
-        raise Error("inventory_incomplete", "I couldn't check the whole fleet. Check this login and "
-                    "run buzz-server fleet before choosing an ID.")
+        raise Error("inventory_incomplete", "I couldn't check the whole fleet. Before choosing an ID, "
+                    "check this login and run\n  buzz-server fleet")
     if pending and not args.account and not args.instructions:
         for ident, step in pending.items():
-            if confirm(f"{step} {ident}?"):
+            action = {"creating": "Continue the approved setup for", "connect": "Connect a model for",
+                      "admit": "Continue before starting"}[step]
+            if confirm(f"{action} {ident}?"):
                 args.resuming = True
                 return ident
         if not report["complete"]:
-            raise Error("inventory_incomplete", "Finish the interrupted setup or check buzz-server fleet.")
+            raise Error("inventory_incomplete", "Finish the interrupted setup or check\n  buzz-server fleet")
     elif not report["complete"] and report["warnings"] != ["state_missing"]:
-        raise Error("inventory_incomplete", "Check buzz-server fleet and finish any interrupted setup first.")
+        raise Error("inventory_incomplete", "Finish any interrupted setup first. Check\n  buzz-server fleet")
     elif report["warnings"] == ["state_missing"]:
         say("No state directory here. If you already have agents, check your login before continuing.")
     if report["agents"]:
         say("Add an agent with its own Linux account, Buzz key and model access.")
     else:
-        say("Let's get a reply in Buzz. Ctrl+C pauses.")
+        say("Let's get a reply in Buzz.", kind="heading")
+    _new_answers(args)
     default = None if report["agents"] else "scout"
     if args.account:
         guess = args.account.removeprefix("buzz-")
@@ -154,7 +242,7 @@ def _choose_id(args):
         try:
             return agent_id(ask("Short ID for terminal commands", default).strip())
         except Error as exc:
-            say(str(exc))
+            say(str(exc), kind="warning")
 
 
 def _missing_tools(fresh):
@@ -185,30 +273,49 @@ def _check_host(account, *, state_dir, fresh, verbose):
     tools = pi_tools.plan(state_dir)
     if tools["blocked"] or problems:
         if not tools["ready"]:
-            problems.append(pi_tools.describe(tools, verbose=verbose))
+            problems.append(pi_tools.describe(tools, verbose=verbose, retry=False))
         raise Error("prerequisite_missing", "\n".join(problems))
     if not tools["ready"]:
         if not pi_tools.prepare(verbose=verbose, state_dir=state_dir):
             raise Error("setup_paused", "Host installation declined. No agent was started.")
     elif verbose:
-        say(pi_tools.describe(tools, verbose=True))
+        say(pi_tools.describe(tools, verbose=True), kind="success")
+    elif fresh:
+        say("Shared Pi tools already installed.", kind="success")
     if user != accounts.account(account):
         accounts.refused()
     return user
 
 
-def _public_key(*, optional=False):
+def sender_access(policy):
+    """The configured Buzz owner may be someone other than the Linux operator."""
+    count = policy["allowlist_count"]
+    keys = "key" if count == 1 else "keys"
+    who = {"owner-only": "the configured owner and their verified agents",
+           "selected": f"the configured owner plus {count} explicit {keys}",
+           "allowlist": f"the configured owner, their verified agents and {count} listed {keys}",
+           "anyone": "any eligible sender in joined channels"}
+    return f"{policy['mode']} · {who[policy['mode']]}"
+
+
+def _public_key(*, optional=False, approved_owner=False):
     from .identity import operator_public_key
-    say("Copy your public key from your Buzz profile. Keep the private key on your device.")
+    if approved_owner:
+        say("Use the owner's public key you approved independently. This can be someone else's Buzz profile. "
+            "Keep all private keys on their original devices.")
+    else:
+        say("Copy your public key from your Buzz profile. Keep the private key on your device.")
     while True:
-        label = "Your public key (npub or hex, hidden)" + (" or Enter to skip" if optional else "")
+        label = ("Owner's" if approved_owner else "Your") + " public key (npub or hex, hidden)"
+        if optional:
+            label += " or Enter to skip"
         raw = ask(label, hidden=True).strip()
         if optional and not raw:
             return None
         value = operator_public_key(raw)
         if value:
             return value
-        say("Use the full npub or 64 lowercase hex characters. Never paste an nsec.")
+        say("Use the full npub or 64 lowercase hex characters. Never paste an nsec.", kind="warning")
 
 
 def _relay():
@@ -220,7 +327,7 @@ def _relay():
                 return value
         except Error:
             pass
-        say("Use a wss:// relay address without credentials, query or fragment.")
+        say("Use a wss:// relay address without credentials, query or fragment.", kind="warning")
 
 
 def _name(ident):
@@ -228,7 +335,7 @@ def _name(ident):
         value = ask("Name people will see in Buzz", ident).strip()
         if value.isprintable() and 0 < len(value) <= 100:
             return value
-        say("Choose a name on one line, up to 100 characters.")
+        say("Choose a name on one line, up to 100 characters.", kind="warning")
 
 
 def _instructions(ident, source=None):
@@ -238,7 +345,7 @@ def _instructions(ident, source=None):
             say("What should this agent do? Type one private line, or press Enter to use a file.")
             value = ask("Instructions (hidden)", hidden=True)
             if not value:
-                source = ask(f"Private file, for example ~/{ident}.txt").strip()
+                source = ask(f"Private file (hidden), for example ~/{ident}.txt", hidden=True).strip()
                 if not source:
                     source = None
                     continue
@@ -247,12 +354,12 @@ def _instructions(ident, source=None):
                 value = read_prompt(Path(source).expanduser()).decode("utf-8")
             except (Error, ValueError, OSError, RuntimeError):
                 say("Choose a private file you own, up to 64 KiB, with UTF-8 text and Unix line endings. "
-                    "Only you should have access. You can also type one private line.")
+                    "Only you should have access. You can also type one private line.", kind="warning")
                 source = None
                 continue
         if value.strip() and config.text(value, 65536) and len(value.encode()) <= 65536:
             return value, Path(source).name if source else None
-        say("Use non-empty UTF-8 instructions up to 64 KiB.")
+        say("Use non-empty UTF-8 instructions up to 64 KiB.", kind="warning")
         source = None
 
 
@@ -293,7 +400,8 @@ def _collect(args, store, binding):
     owner, relay = _previous(store) or (_public_key(), _relay())
     prompt, filename = _instructions(binding.id, args.instructions)
     while True:
-        say(f"\nReview {binding.id} · {name} in Buzz")
+        say()
+        say(f"Review {binding.id} · {name} in Buzz", kind="heading")
         say(f"  Pi can run commands and change files as {binding.account} without asking.")
         say(f"  On {urlsplit(relay).netloc}, only you ({owner[:6]}…{owner[-4:]}) and your verified agents can direct it.")
         label = accounts.file_label(filename)
@@ -305,7 +413,7 @@ def _collect(args, store, binding):
         if args.verbose:
             say("Missing worker tools come from pinned Buzz and Goose releases on GitHub. "
                 "The system service runs as the dedicated login. No new Linux account or sudo grant.")
-        say(f"If SSH drops, resume with\n  buzz-server setup {binding.id}")
+        say(f"After approval, resume this same agent with\n  buzz-server setup {binding.id}")
         answer = ask("Create this agent? [y/N/back]").strip().lower()
         if answer in ("y", "yes"):
             return name, owner, relay, prompt, filename
@@ -322,9 +430,9 @@ def _collect(args, store, binding):
             elif field in ("instructions", "i"):
                 prompt, filename = _instructions(binding.id)
             else:
-                say("Use n for name, k for key, r for relay or i for instructions.")
+                say("Use n for name, k for key, r for relay or i for instructions.", kind="warning")
         else:
-            say("Type y to create, back to edit, or press Enter to cancel.")
+            say("Type y to create, back to edit, or press Enter to cancel.", kind="warning")
 
 
 def _guard(store, args):
@@ -340,23 +448,23 @@ def _current(bindings, args, expected=None):
     binding = bindings.load(args.id)
     doc = account_lifecycle.load(bindings, args.id)
     if doc["phase"] == "deleted":
-        raise Error("setup_unavailable", f"{args.id} was deleted. Its private data is still reserved. "
-                    "Choose a new ID and a separate Linux account with buzz-server setup.")
+        raise Error("setup_unavailable", f"{args.id} was deleted.\nIts private data is still reserved. "
+                    "Choose a new ID and a separate Linux account with\n  buzz-server setup")
     if doc["phase"] != "ready":
-        raise Error("setup_unavailable", f"{args.id} has an unfinished change. Check buzz-server fleet {args.id}.")
+        raise Error("setup_unavailable", f"{args.id} has an unfinished change. Check\n  buzz-server fleet {args.id}")
     if doc.get("harness") != "pi":
         raise Error("setup_unavailable", f"{args.id} already uses {doc.get('harness', 'goose')}. "
-                    f"Run buzz-server status {args.id} to see what it needs. "
-                    "For a new Pi agent, choose another ID with buzz-server setup.")
+                    f"See what it needs with\n  buzz-server status {args.id}\n"
+                    "For a new Pi agent, choose another ID with\n  buzz-server setup")
     account_lifecycle.guard_edits(doc, "setup")
     iron.guard(args, doc)
     if "iron" in doc:
         raise Error("iron_required", "This agent requires Iron. Keep provider access on the proxy. "
-                    f"Check buzz-server status {args.id}.")
+                    f"Check\n  buzz-server status {args.id}")
     manager = account_lifecycle.Lifecycle(bindings.store, binding, doc=doc, interactive=True)
     manager.deployment.guard(None)
     if expected is not None and (binding, doc, manager.deployment.record) != expected:
-        raise Error("setup_changed", f"{args.id} changed during setup. Review buzz-server status {args.id}.")
+        raise Error("setup_changed", f"{args.id} changed during setup. Review\n  buzz-server status {args.id}")
     return manager, doc
 
 
@@ -380,14 +488,30 @@ def _check_saved(manager, doc, record):
 def _start(store, args, snapshot, record, manager):
     from . import first_reply
     binding, doc, _ = snapshot
-    say(f"\nNext, admit {args.id} in Buzz if your community requires it.")
-    say("Give the community administrator this agent public key for regular membership.")
-    say(doc["identity"])
-    say("Instructions for the relay administrator:\n"
+    args.setup_step = "admit"
+    say()
+    say(f"{args.id} is saved and stopped.", kind="heading")
+    say("Open community? Go straight to the start question. Starting does not grant membership.")
+    say("If approval is required or you're unsure, ask the community administrator. "
+        "Replace [community name] in this request and share only the agent's public details.")
+    # Do not copy an arbitrary profile name (mentions, commands or markup)
+    # or infer a community name from its potentially private relay address.
+    label = accounts.file_label(record.get("name")) or "this agent"
+    say()
+    say(f"Please add {label} to [community name] as a regular member.\nAgent public key")
+    say(doc["identity"], literal=True)
+    say()
+    say("For the relay administrator\n"
         "  https://github.com/j2-ms/buzz-server/blob/main/docs/quickstart.md#admit-the-key-and-start")
-    say(f"Still waiting? Press Enter to stay stopped. After admission, run\n  buzz-server setup {args.id}")
+    say(f"Need the key later? Look for Buzz identity in\n  buzz-server show {args.id}")
+    say(f"Still waiting? Press Enter to exit with {args.id} stopped. After admission, run\n  buzz-server setup {args.id}")
     if not confirm(f"Ready to publish the profile, start {args.id} and enable it after reboot?"):
-        return {"message": f"{args.id} stays stopped. Continue with\n  buzz-server setup {args.id}"}
+        with store.lock():
+            manager, _ = _current(accounts.Bindings(store), args, snapshot)
+            manager.supervisor.require_disabled(manager.supervisor.inspect())
+            if accounts.setup_record(store, binding.id) != record:
+                raise Error("setup_changed", f"Setup changed while you were away. Check\n  buzz-server status {args.id}")
+        return {"message": accounts.continuation(args.id, "admit")}
     manager.commands.authenticate()
     with store.lock():
         manager, current = _current(accounts.Bindings(store), args, snapshot)
@@ -396,11 +520,13 @@ def _start(store, args, snapshot, record, manager):
                 or not _check_saved(manager, current, record)):
             raise Error("provider_changed", "The connection changed or its test expired. "
                         "Let's check the model again before starting.")
+        args.setup_step = "start"
         result = manager.start(current)
         accounts.note_setup(store, current, "done")
     if not result["runtime_started"]:
-        raise Error("start_unverified", f"I couldn't confirm local readiness. Run buzz-server status {args.id}.")
-    say(f"{args.id} is running.")
+        raise Error("start_unverified", f"I couldn't confirm local readiness. Run\n  buzz-server status {args.id}")
+    args.setup_step = "check"
+    say(f"{args.id} is running.", kind="success")
     return first_reply.guide(store, args.id, owner=record.get("owner"), name=record.get("name"), verbose=args.verbose)
 
 
@@ -414,15 +540,19 @@ def setup(args):
     store = Store(args.state_dir)
     bindings = accounts.Bindings(store)
     with store.lock():
+        accounts.guard_purge(store.root, ident)
+        accounts.guard_move(store, ident)
         _guard(store, args)
         record = accounts.setup_record(store, ident)
         creating = record and record["phase"] == "creating"
         exists = os.path.lexists(bindings.path(ident))
+        if exists or record:
+            args.setup_step = None
         if os.path.lexists(store.directory(ident)):
-            raise Error("already_exists", f"{ident} already has data under this login. Check buzz-server fleet.")
+            raise Error("already_exists", f"{ident} already has data under this login. Check\n  buzz-server fleet")
         if (exists or record) and args.instructions:
-            raise Error("already_exists", f"Continuing keeps the original instructions. Omit --instructions. "
-                        f"To change them separately, see buzz-server prompt activate --help.")
+            raise Error("already_exists", "Continuing keeps the original instructions. Omit --instructions. "
+                        "To change them separately, see\n  buzz-server prompt activate --help")
         if exists:
             selected = bindings.load(ident)
             if args.account and selected.account != args.account:
@@ -437,15 +567,17 @@ def setup(args):
             if doc["desired"] == "running":
                 report = manager.view(doc)
                 if not report["runtime_started"]:
-                    action = (f"Retry with buzz-server start {ident} or cancel with buzz-server stop {ident}."
-                              if report["service_state"] == "inactive" else f"Check buzz-server status {ident}.")
+                    action = (f"Retry with\n  buzz-server start {ident}\nOr cancel with\n  buzz-server stop {ident}"
+                              if report["service_state"] == "inactive" else f"Check\n  buzz-server status {ident}")
                     raise Error("start_unverified", f"{ident} was asked to run but isn't ready. {action}")
             else:
                 manager.supervisor.require_disabled(manager.supervisor.inspect())
     if exists and not creating and doc["desired"] == "running":
-        say(f"{ident} is already running. No settings changed.")
+        args.setup_step = "check"
+        say(f"{ident} is already running. No settings changed.", kind="heading")
         return first_reply.guide(store, ident, verbose=args.verbose)
     if creating:
+        args.setup_step = "creating"
         accounts.check_setup_worker(record)
         account = record["binding"]["account"]
         if args.account and args.account != account:
@@ -453,9 +585,12 @@ def setup(args):
     elif exists:
         account = selected.account
     else:
+        _new_answers(args)
         suggested = "buzz-" + ident if len(ident) <= 27 else None
         if not args.account:
-            say("Use the separate login your host administrator set up for this agent.")
+            say("Use the separate login your host administrator confirmed for this agent.")
+            if suggested:
+                say(f"{suggested} is an example. Press Enter only if that's the login they confirmed.")
         account = args.account or ask("Existing Linux account", suggested).strip()
     args.account = account
     user = _check_host(account, state_dir=store.root, fresh=not exists or creating, verbose=args.verbose)
@@ -467,18 +602,20 @@ def setup(args):
             adoption.unshared(bindings, binding, None)
         choices = _collect(args, store, binding)
         if choices is None:
-            return {"message": "Discarded. No agent created."}
+            return {"message": _discarded(ident)}
     elif creating:
         if binding.document() != record["binding"]:
             accounts.refused()
         if not getattr(args, "resuming", False) and not confirm(
                 f"Continue creating {ident} as {account} with the same approved instructions?"):
-            return {"message": f"Paused. Continue with buzz-server setup {ident}"}
+            return {"message": accounts.continuation(ident, "creating")}
     if not exists or creating:
         with store.lock():
             _guard(store, args)
             if not creating:
+                args.setup_step = "saving"
                 record = accounts.approve_setup(bindings, binding, *choices)
+                args.setup_step = "creating"
             manager, doc = accounts.setup_creation(bindings, binding, record, reserve=True)
             expected = doc, manager.deployment.record
         with recovery_deployment.prepare_pi(manager, doc, record) as files:
@@ -487,29 +624,34 @@ def setup(args):
                 accounts.publish_setup(bindings, binding, record, expected, files)
                 manager, doc = _current(bindings, args)
                 snapshot = (manager.binding, doc, manager.deployment.record)
-        say(f"{ident} is saved and stopped. Its Buzz key is ready.")
+        args.setup_step = "connect"
+        say(f"{ident} is saved and stopped. Its Buzz key is ready.", kind="success")
         say(f"Approved instructions · {manager.deployment.report(False)['prompt_revision']}")
         say(f"Match this revision later with\n  buzz-server status {ident}")
     else:
         revision = manager.deployment.report(False)["prompt_revision"]
         source = f"approved snapshot {revision}" if revision else "configured instructions"
-        policy = config.sender_summary(doc)["mode"]
-        say(f"{ident} is stopped. Keeping its key, {source} and {policy} access.")
+        say(f"{ident} is stopped. Keeping its key and {source}.", kind="heading")
+        say(f"Who can message · {sender_access(config.sender_summary(doc))}")
         say(f"Pi can run commands and change files as {account} without asking.")
     reuse = False
     if _recent(record, binding, doc):
         manager.commands.authenticate()
         with store.lock():
             manager, doc = _current(bindings, args, snapshot)
+            manager.supervisor.require_disabled(manager.supervisor.inspect())
             reuse = accounts.setup_record(store, ident) == record and _check_saved(manager, doc, record)
         if reuse:
-            say("This model answered in the last 15 minutes. Its settings are unchanged.")
+            say("This model answered in the last 15 minutes. Its settings are unchanged. "
+                "No new test needed.", kind="success")
         else:
-            say("The saved connection changed. Let's check the model again.")
+            say("The saved connection changed. Let's check the model again.", kind="warning")
+    elif _matches(record, binding, doc) and record["phase"] == "admit":
+        say("I couldn't confirm a test in the last 15 minutes. Review the connection before another test.", kind="warning")
     if not reuse:
         record = {}
         pi_provider.connect(store, ident, expected=snapshot, verbose=args.verbose, admission=record)
-        say("The model answered. Connection saved privately.")
+        say("The model answered. Connection saved privately.", kind="success")
         if not _recent(record, binding, doc):
             raise Error("provider_changed", "I couldn't confirm the saved connection. The agent stays stopped.")
     return _start(store, args, snapshot, record, manager)

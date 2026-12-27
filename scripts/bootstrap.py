@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-__version__ = '0.15.0'
+__version__ = '0.16.0'
 REPO = 'repos/j2-ms/buzz-server'
 ASSET = 'buzz-server.pyz'
 MAX_SIZE = 8 * 1024 * 1024
@@ -63,9 +63,24 @@ def candidate(metadata):
     return dict(version=number, id=a['id'], size=a['size'], digest=a['digest'][7:])
 
 
-def environment(home):
+def styled():
+    return ('NO_COLOR' not in os.environ and os.environ.get('TERM', '').lower() not in ('', 'dumb', 'unknown')
+            and sys.stderr.isatty() and sys.stdout.isatty())
+
+
+def progress(message):
+    if styled():
+        message = '\033[1;36m... ' + message + '\033[0m'
+    print(message, file=sys.stderr, flush=True)
+
+
+def environment(home, *, interactive=False):
     # Payload execution inherits no credentials, proxies, loader or config overrides.
-    return dict(HOME=str(home), PATH=SYSTEM_PATH, LANG='C.UTF-8')
+    result = dict(HOME=str(home), PATH=SYSTEM_PATH, LANG='C.UTF-8')
+    if interactive and styled():
+        # Pass only the decision. Never forward an ambient terminal name.
+        result['TERM'] = 'ansi'
+    return result
 
 
 def denied():
@@ -271,15 +286,15 @@ def main(argv=None):
             directory = Path(temp)
             metadata = directory / 'metadata.json'
             if interactive:
-                print('Checking the public Buzz Server release.', file=sys.stderr, flush=True)
+                progress('Checking the public Buzz Server release.')
             fetch(API_URL, metadata, 1024 * 1024)
             selected = candidate(json.loads(metadata.read_bytes()))
             artifact = directory / ASSET
             if interactive:
-                print(f"Downloading Buzz Server {selected['version']}.", file=sys.stderr, flush=True)
+                progress(f"Downloading Buzz Server {selected['version']}.")
             fetch(binary_url(selected['version']), artifact, selected['size'])
             if interactive:
-                print('Verifying the installer payload.', file=sys.stderr, flush=True)
+                progress('Verifying the installer payload.')
             verify(artifact, selected)
             command = ['/usr/bin/python3', '-I', str(artifact)]
             if args.json:
@@ -297,7 +312,7 @@ def main(argv=None):
             # decision at the consent prompt with the noninteractive deadline.
             try:
                 result = subprocess.run(command, stdin=stdin,
-                                        env=environment(Path.home()), cwd=directory,
+                                        env=environment(Path.home(), interactive=interactive), cwd=directory,
                                         timeout=None if interactive else 600)
                 if result.returncode >= 0:
                     return result.returncode

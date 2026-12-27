@@ -1,4 +1,5 @@
 """Offline release regression tests. All releases and credentials are synthetic."""
+import ast
 import io
 import json
 import os
@@ -95,6 +96,45 @@ class ReleaseTests(unittest.TestCase):
     def test_fresh_install_enables_interactive_offers(self):
         self.assertTrue(self.install()['auto_update'])
 
+    def test_permission_consent_describes_only_the_affected_people_and_default_no(self):
+        home = self.base / 'two words'
+        folder = home / '.local/bin'
+        folder.mkdir(parents=True)
+        for mode, who in ((0o775, "Other members of this folder's group"),
+                          (0o757, "Users outside this folder's group"), (0o777, "Other group members and everyone else")):
+            folder.chmod(mode)
+            for verbose in (False, True):
+                with (self.subTest(mode=mode, verbose=verbose), patch.dict(os.environ, HOME=str(home)),
+                      patch('builtins.input', return_value=''), patch('sys.stderr', new_callable=io.StringIO) as output,
+                      self.assertRaisesRegex(Error, 'Installation stopped') as failure):
+                    release.user_command(home / '.local/buzz-server-cli', installing=True,
+                                         offer_repair=True, verbose=verbose)
+                text = ' '.join(output.getvalue().split())
+                self.assertIn(who, text)
+                self.assertIn(str(folder), text)
+                self.assertIn('Press Enter to stop installation without changing permissions', text)
+                self.assertIn('ask the host administrator', text)
+                self.assertIn('[y/N]', text)
+                self.assertEqual(f"chmod g-w,o-w -- '{folder}'" in text, verbose)
+                self.assertEqual(f"{mode:04o}" in text, verbose)
+                self.assertNotIn('chmod', str(failure.exception))
+                self.assertEqual(folder.stat().st_mode & 0o777, mode)
+
+    def test_permission_consent_rejects_nonprintable_paths_and_unsafe_ancestors(self):
+        for name in ('untrusted\x1b[0m', 'shared'):
+            home = self.base / name
+            folder = home / '.local/bin'
+            folder.mkdir(parents=True)
+            folder.chmod(0o777)
+            home.chmod(0o775)
+            with (patch.dict(os.environ, HOME=str(home)), patch('builtins.input') as consent,
+                  self.assertRaises(Error) as caught):
+                release.user_command(home / '.local/buzz-server-cli', installing=True, offer_repair=True)
+            consent.assert_not_called()
+            self.assertNotIn('\x1b', str(caught.exception))
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o777)
+            self.assertEqual(home.stat().st_mode & 0o777, 0o775)
+
     def test_standard_bin_repair_revalidates_the_directory_after_consent(self):
         home = self.base / 'home'
         directory = home / '.local/bin'
@@ -154,10 +194,31 @@ class ReleaseTests(unittest.TestCase):
         expected = worker_payload.build()
         with zipfile.ZipFile(artifact) as archive:
             self.assertLessEqual(len(archive.namelist()), 64)
-            def packaged(name):
-                return archive.read('buzz_server/' + name + '.py').decode()
-            with patch.object(worker_payload, 'source', side_effect=packaged):
-                self.assertEqual(worker_payload.build(), expected)
+        # Start in a clean interpreter. Importing recovery and lifecycle
+        # directly must work without relying on cli.py to register a loader.
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                  "from buzz_server import account_lifecycle, recovery, adoption, purge, inputs; "
+                  "from buzz_server.worker_payload import build; sys.stdout.buffer.write(build())")
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c', script, str(artifact)],
+                                cwd=self.base, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, expected)
+
+    def test_bundled_commands_are_exact_sources_and_run_with_the_older_archive_limit(self):
+        with zipfile.ZipFile(self.a) as archive:
+            self.assertLessEqual(len(archive.namelist()), 64)
+            assignment = ast.parse(archive.read('buzz_server/_commands.py')).body[0]
+            self.assertEqual(assignment.targets[0].id, '_command_sources')
+            self.assertEqual(ast.literal_eval(assignment.value), {
+                'buzz_server.' + name: (self.source / 'buzz_server' / (name + '.py')).read_text()
+                for name in release.COMMAND_MODULES})
+        for command in ('adopt', 'charter', 'maintain', 'recover', 'limits', 'inputs', 'purge'):
+            with self.subTest(command=command):
+                result = subprocess.run(['/usr/bin/python3', '-I', str(self.a), command, '--help'],
+                                        cwd=self.base, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(('buzz-server ' + command).encode(), result.stdout)
+                self.assertEqual(result.stderr, b'')
 
     def test_reinstall_upgrade_preserve_payload_and_state(self):
         self.install()

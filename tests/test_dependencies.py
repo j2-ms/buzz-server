@@ -184,6 +184,20 @@ class DependencyTests(unittest.TestCase):
                     else:
                         d.supported()
 
+    def test_headless_consent_and_progress_keep_the_archive_name_in_verbose(self):
+        for verbose in (False, True):
+            with (self.subTest(verbose=verbose), patch.object(d, 'interactive', return_value=True),
+                  patch.object(d, 'paths', return_value=dict.fromkeys(d.NAMES)),
+                  patch.object(d, 'supported'), patch('builtins.input', return_value='yes'),
+                  patch.object(d, 'download', side_effect=Error('fixture', 'unavailable')),
+                  patch('sys.stderr', new_callable=io.StringIO) as output):
+                d.install(self.store, opted=False, skip=False, structured=False, verbose=verbose)
+            message = ' '.join(output.getvalue().split())
+            self.assertIn('buzz, buzz-acp, goose', message)
+            self.assertIn("Buzz Desktop won't be installed.", message)
+            self.assertIn('Downloading the buzz and buzz-acp command-line tools.', message)
+            self.assertEqual('desktop-v0.5.30' in message, verbose)
+
     def test_system_tools_reused_without_fetch(self):
         with patch.object(d, 'paths', return_value={n: '/usr/bin/' + n for n in d.NAMES}), patch.object(d, 'acquire') as acquire:
             d.install(self.store, opted=True, skip=False, structured=True)

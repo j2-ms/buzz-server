@@ -7,7 +7,7 @@ import re
 import tempfile
 import time
 
-from . import __version__, config, move
+from . import __version__, config, move, resource_limits
 from .account_deployment import digest, read_prompt
 from .errors import Error
 from .storage import agent_id, atomic, private_dir, write_json
@@ -66,7 +66,7 @@ def plan(args, binding, doc):
     candidate = config.validate(load_file(args.config))
     config.validate_relay_transport(candidate["relay_url"])
     require(candidate["harness"]["kind"] == "pi", "Supply the original Pi configuration. Recovery never changes harness.")
-    require(config.sender_policy(candidate) == config.sender_policy(doc), "Check the operator-approved sender policy.")
+    require(config.matches_senders(doc, candidate), "Check the operator-approved sender policy and owner.")
     require(config.bridge_options(candidate) == config.bridge_options(doc), "Check the session and memory settings.")
     config.preserve_options(candidate, {})
     prompt = read_prompt(candidate["prompt_file"]).decode()
@@ -75,13 +75,15 @@ def plan(args, binding, doc):
     candidate["prompt_file"] = "/user-prompt.txt"
     return {"version": 1, "cli": __version__, "id": binding.id, "source": move.destination_id(binding),
             "identity": doc["identity"], "revision": doc["revision"], "iron_required": "iron" in doc,
+            **({"limits": doc["limits"]} if "limits" in doc else {}),
             "config": candidate, "prompt": prompt, "snapshot": snapshot}
 
 
 def validate(backup, ident, *, receiving=False):
-    require(isinstance(backup, dict) and set(backup) == {
+    require(isinstance(backup, dict) and set(backup) - {"limits"} == {
         "version", "cli", "id", "source", "identity", "revision", "iron_required", "config",
         "prompt", "snapshot", "data", "attempt"})
+    require("limits" not in backup or backup["limits"] and resource_limits.valid(backup["limits"]))
     require(type(backup["version"]) is int and backup["version"] == 1 and backup["id"] == agent_id(ident)
             and digest(backup["source"], 64) and digest(backup["identity"], 64)
             and digest(backup["attempt"], 32) and type(backup["iron_required"]) is bool
@@ -106,6 +108,19 @@ def validate(backup, ident, *, receiving=False):
 
 def current_path(store, ident):
     return store.root / "recovery" / agent_id(ident) / "current.json"
+
+
+def check_completion(receipt, proof):
+    """Recheck the same peer completion evidence before any irreversible local operation."""
+    record = receipt.record
+    require(isinstance(proof, dict) and type(proof.get("version")) is int
+            and digest(proof.get("host"), 64) and digest(proof.get("reply"), 64)
+            and proof["host"] != record["host"]
+            and (receipt.source or proof["host"] == receipt.backup["source"])
+            and proof == {"version": 1, "attempt": record["attempt"], "backup": record["backup"],
+                          "role": "destination" if receipt.source else "source",
+                          "host": proof["host"], "reply": proof["reply"]},
+            "The completion receipt does not match this move. Keep this copy offline.")
 
 
 def pending(store, ident):
@@ -180,13 +195,19 @@ class Receipt:
         private_dir(path.parent, create=False)
         current = load_file(path)
         require(isinstance(current, dict) and digest(current.get("attempt"), 32))
-        folder = private_dir(path.parent / current["attempt"], create=False)
+        return cls.attempt_receipt(store, ident, current["attempt"])
+
+    @classmethod
+    def attempt_receipt(cls, store, ident, attempt):
+        """Validate a specific recorded attempt without moving the active pointer."""
+        require(digest(attempt, 32))
+        folder = private_dir(current_path(store, ident).parent / attempt, create=False)
         record = load_file(folder / "receipt.json")
         backup = validate(load_file(folder / "plan.json"), ident)
         require(isinstance(record, dict) and set(record) == {"version", "id", "attempt", "backup", "host", "account",
                 "role", "step", "created_at", "updated_at", "trial", "reply", "last_verified", "next"}
                 and record["version"] == 1 and record["id"] == ident
-                and record["attempt"] == current["attempt"] == backup["attempt"] and record["backup"] == code(backup)
+                and record["attempt"] == attempt == backup["attempt"] and record["backup"] == code(backup)
                 and record["role"] in ("source", "destination") and digest(record["host"], 64)
                 and isinstance(record["account"], str) and re.fullmatch("[a-z_][a-z0-9_-]{0,31}", record["account"])
                 and type(record["created_at"]) is int and type(record["updated_at"]) is int

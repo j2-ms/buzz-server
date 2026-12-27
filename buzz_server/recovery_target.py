@@ -326,6 +326,16 @@ def fresh_pi(fd):
 def adopt(home, path, binding, request):
     """Only the dedicated UID handles the standalone key. Never export a key or its digest."""
     ident, operation = binding["id"], request["operation"]
+    if operation == "adopt-vacant":
+        # Check for transfer copies and partial private imports without opening
+        # them. Unexpected names, links and inaccessible folders fail closed.
+        for base, name in ((".buzz-server-adopt", ident), (path.parent.parent, path.parent.name)):
+            with folder(home, base, optional=True) as parent:
+                if parent is not None and names(parent):
+                    require(names(parent) == [name], "occupied")
+                    with folder(parent, name) as child:
+                        require(not names(child), "occupied")
+        return {"vacant": True}
     identity, config = request["identity"], request["config"]
     attempt = request["attempt"]
     if operation != "adopt-preview":

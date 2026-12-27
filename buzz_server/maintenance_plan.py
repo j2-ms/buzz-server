@@ -14,7 +14,7 @@ from .storage import atomic, read_private
 KIND = "worker"
 LIMIT = 64
 UNSAFE = {"hold_unverified", "unexpected_stop", "readiness_unknown", "transition", "autostart",
-          "worker_failed", "relay_failed", "harness_failed", "authorization_failed", "login_past",
+          "worker_failed", "relay_failed", "harness_failed", "authorization_failed", "login_past", "resource_limits",
           "stop_mismatch", "stop_unverified", "configuration_incomplete", "recovery", "adoption", "shared_uid"}
 
 

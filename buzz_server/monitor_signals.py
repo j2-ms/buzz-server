@@ -25,6 +25,7 @@ REASONS = {
     "stop_unverified": "Could not verify the requested stop",
     "unexpected_stop": "Expected to run but service is down",
     "worker_failed": "Worker reported a failure",
+    "resource_limits": "Requested worker limits unconfirmed",
     "relay_failed": "Relay connection lost or refused",
     "harness_failed": "Harness reported a failure",
     "configuration_incomplete": "Agent configuration change unfinished",
@@ -130,6 +131,8 @@ def _worker(row):
             return "critical", failure
     if "stop_unverified" in reasons:
         return "unknown", "stop_unverified"
+    if "resource_limits" in reasons:
+        return ("critical" if row["desired"] == "running" else "warning"), "resource_limits"
     for warning in ("configuration_incomplete", "obsolete_config", "recovery", "adoption",
                     "transition", "readiness_unknown", "autostart"):
         if warning in reasons:

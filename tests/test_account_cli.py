@@ -52,6 +52,7 @@ class DedicatedCliTests(unittest.TestCase):
         self.startup_status = b""
         self.private_state = b"SYNTHETIC-PRIVATE-STATE"
         self.requests = []
+        self.selection_payloads = []
         self.installs = []
         self.deployment_files = {}
         self.run.side_effect = self.system_run
@@ -111,7 +112,8 @@ class DedicatedCliTests(unittest.TestCase):
             if "--property=StatusText" in argv:
                 output = self.startup_status
             else:
-                output = self.model.show(AccountSystemd.PROPERTIES) if self.model else b"LoadState=not-found\nDropInPaths=\nFragmentPath=\nActiveState=inactive\nMainPID=0\nControlGroup=\n"
+                properties = argv[-1].removeprefix("--property=").split(",")
+                output = self.model.show(properties) if self.model else FakeCommands.missing(argv[3], properties)
         elif argv[:3] == ["/usr/bin/sudo", "--", "/usr/bin/systemctl"]:
             self.assertEqual(argv[3], "--system")
             if argv[4] == "daemon-reload":
@@ -191,6 +193,13 @@ class DedicatedCliTests(unittest.TestCase):
             elif operation == "desired":
                 self.target_doc["desired"] = request["desired"]
                 result = {"applied": True}
+            elif operation == "selection-check":
+                self.assertEqual(request["identity"], self.target_doc["identity"])
+                payload = assignments["PAYLOAD"]
+                self.selection_payloads.append(Path(ast.literal_eval(payload.args[0])).name if isinstance(payload, ast.Call) else None)
+                for peer in request["sender_policy"]["allowlist"]:
+                    self.assertNotIn(peer, " ".join(argv))
+                result = {"applied": True} if getattr(self, "selection_supported", True) else {"unsupported_selection": True}
             elif operation == "principal":
                 result = {"owner": read_json(self.config)["owner"]}
             elif operation == "charter-check":
@@ -794,6 +803,105 @@ class DedicatedCliTests(unittest.TestCase):
         self.call("configure", "assistant", "--config", str(self.config))
         self.assertIsNone(self.call("worker", "rollback", "assistant")["deployment"]["selected_worker"])
 
+    def test_selected_senders_survive_restart_and_block_older_policy_workers(self):
+        created = self.create()
+        manifest = manifest_path(self.bindings, "assistant")
+        original = read_json(manifest)
+        del original["initial_selected_senders_supported"]
+        write_json(manifest, original)
+        self.call("start", "assistant")
+        settings = read_json(self.config)
+        peer = "ef" * 32
+        selection = {"mode": "selected", "allowlist": [peer]}
+        write_json(self.config, {**settings, "sender_policy": selection})
+        configure = ("configure", "assistant", "--config", str(self.config))
+        effects = list(self.model.effects)
+        self.assertEqual(self.call(*configure, success=False)["code"], "worker_upgrade_required")
+        self.assertEqual(self.model.effects, effects)
+        packages, staging = self.upgrade_fixture()
+        with packages, staging:
+            self.call("worker", "upgrade", "assistant")
+        self.selection_supported = False
+        effects = list(self.model.effects)
+        error = self.call(*configure, success=False)
+        self.assertEqual(error["code"], "unsupported_runtime")
+        self.assertIn("buzz-acp", error["message"])
+        self.assertNotIn(peer, str(error))
+        self.assertEqual(self.model.effects, effects)
+        self.assertNotIn("sender_policy_pending", read_json(manifest))
+        self.selection_supported = True
+        self.call(*configure)
+        write_json(self.config, settings)
+        retained = self.call(*configure)
+        self.assertEqual(retained["configuration"]["sender_policy"], {"mode": "selected", "allowlist_count": 1})
+        restarted = self.call("restart", "assistant")
+        self.assertEqual(restarted["identity"], created["identity"])
+        expected = {"identity": created["identity"], "desired": "running", "owner": settings["owner"],
+                    "sender_policy": selection, "revision": restarted["revision"]}
+        self.assertEqual(self.requests[-1], ("desired", expected))
+        effects = list(self.model.effects)
+        self.selection_supported = False
+        self.assertEqual(self.call("restart", "assistant", success=False)["code"], "unsupported_runtime")
+        self.selection_supported = True
+        self.assertEqual(self.call("worker", "rollback", "assistant", success=False)["code"], "sender_policy_active")
+        self.assertEqual(self.model.effects, effects)
+        self.assertFalse(self.call("status", "assistant")["deployment"]["worker_rollback_available"])
+        human = self.call("status", "assistant", structured=False)
+        self.assertIn("selected", human)
+        self.assertIn("1 explicit", human)
+        self.assertNotIn(peer, human + str(retained) + str(restarted) + str(self.call("status", "assistant")))
+        write_json(self.config, {**settings, "sender_policy": {"mode": "selected", "allowlist": []}})
+        self.assertEqual(self.call(*configure)["configuration"]["sender_policy"],
+                         {"mode": "selected", "allowlist_count": 0})
+
+    def test_selected_switch_verifies_the_candidate_and_rechecks_interrupted_rollback(self):
+        policy = {"mode": "selected", "allowlist": []}
+        write_json(self.config, {**read_json(self.config), "sender_policy": policy})
+        created = self.create()
+        self.call("start", "assistant")
+        self.assertIsNone(self.selection_payloads[-1])
+        packages, staging = self.upgrade_fixture()
+        with packages, staging:
+            upgraded = self.call("worker", "upgrade", "assistant")
+        self.assertEqual(self.selection_payloads[-1], "worker-0")
+        self.assertTrue(upgraded["deployment"]["worker_rollback_available"])
+        effects = list(self.model.effects)
+        rollback = ("worker", "rollback", "assistant")
+        self.selection_supported = False
+        self.assertEqual(self.call(*rollback, success=False)["code"], "unsupported_runtime")
+        self.assertIsNone(self.selection_payloads[-1])
+        self.assertEqual(self.model.effects, effects)
+        self.assertTrue(self.call("status", "assistant")["runtime_started"])
+        self.selection_supported = True
+        with patch("buzz_server.account_deployment.Deployment.finish", side_effect=Error("interrupted", "Synthetic")):
+            self.assertEqual(self.call(*rollback, success=False)["code"], "interrupted")
+        manifest = manifest_path(self.bindings, "assistant")
+        record = read_json(manifest)
+        del record["initial_selected_senders_supported"]
+        write_json(manifest, record)
+        self.assertEqual(self.call(*rollback, success=False)["code"], "sender_policy_active")
+        self.assertEqual(self.model.effects, effects)
+        self.call("stop", "assistant")
+        resumed = self.call("start", "assistant")
+        self.assertEqual(resumed["identity"], created["identity"])
+        self.assertEqual(resumed["deployment"]["running_worker"], upgraded["deployment"]["selected_worker"])
+        self.assertEqual(resumed["configuration"]["sender_policy"], {"mode": "selected", "allowlist_count": 0})
+
+    def test_selected_retry_without_the_optional_field_never_broadens_access(self):
+        self.create()
+        settings = read_json(self.config)
+        policy = {"mode": "selected", "allowlist": ["ef" * 32]}
+        write_json(self.config, {**settings, "sender_policy": policy})
+        configure = ("configure", "assistant", "--config", str(self.config))
+        with patch("buzz_server.account_lifecycle.Lifecycle.apply", side_effect=Error("target_report", "Synthetic")):
+            self.assertEqual(self.call(*configure, success=False)["code"], "target_report")
+        self.assertIsNone(self.call("status", "assistant")["configuration"]["sender_policy"])
+        self.assertEqual(self.call("start", "assistant", success=False)["code"], "configuration_incomplete")
+        write_json(self.config, settings)
+        self.assertEqual(self.call(*configure)["configuration"]["sender_policy"],
+                         {"mode": "selected", "allowlist_count": 1})
+        self.assertEqual(self.requests[-1][1]["config"]["sender_policy"], policy)
+
     def test_interrupted_bridge_change_reports_unconfirmed_options_until_retry(self):
         self.create()
         write_json(self.config, {**read_json(self.config), "session_policy": "thread", "memory_enabled": False})
@@ -981,6 +1089,8 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertIn("created and left stopped", output)
         self.assertIn("inference configure assistant", output)
         self.assertEqual(prompts[3:6], [prompts[3]] * 3)
+        self.assertIn("hidden", prompts[3])
+        self.assertNotIn("nsec1secret", output)
         applied = next(r for op, r in self.requests if op == "apply")
         self.assertEqual(applied["config"]["owner"], cli.operator_public_key("ab" * 32))
         self.assertEqual(applied["prompt"], "SYNTHETIC-PRIVATE-PROMPT")
@@ -1137,11 +1247,12 @@ class DedicatedCliTests(unittest.TestCase):
         self.create()
         self.model.effects.clear()
         original = self.system_run
-        for response in ({"applied": 1}, {"applied": True, "unit": "sshd.service", "operation": "start"}):
+        for response in ({"applied": 1}, {"applied": True, "unit": "sshd.service", "operation": "start"},
+                         b'{"applied":false,"applied":true}'):
             def forged(argv, **kwargs):
                 result = original(argv, **kwargs)
                 if argv[0] == "/usr/bin/sudo" and argv[1:2] == ["--non-interactive"] and argv[2].startswith("--user="):
-                    result.stdout = json.dumps(response).encode()
+                    result.stdout = response if isinstance(response, bytes) else json.dumps(response).encode()
                 return result
             self.run.side_effect = forged
             self.assertEqual(self.call("start", "assistant", success=False)["code"], "target_report")
@@ -1338,17 +1449,20 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
         self.assertNotIn("creation_id", read_json(manifest))
 
-    def test_wrong_expected_identity_preserves_interrupted_fresh_attempt(self):
-        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config))
+    def lose_apply_reply(self):
         target = Lifecycle.target
 
         def lose_reply(lifecycle, operation, *args, **kwargs):
             result = target(lifecycle, operation, *args, **kwargs)
             if operation == "apply":
-                raise Error("target_report", "Synthetic lost reply after key generation")
+                raise Error("target_report", "Synthetic lost reply after applying the definition")
             return result
 
-        with patch.object(Lifecycle, "target", lose_reply):
+        return patch.object(Lifecycle, "target", lose_reply)
+
+    def test_wrong_expected_identity_preserves_interrupted_fresh_attempt(self):
+        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config))
+        with self.lose_apply_reply():
             self.assertEqual(self.call(*create, success=False)["code"], "target_report")
         manifest = manifest_path(self.bindings, "assistant")
         before = manifest.read_bytes()
@@ -1362,9 +1476,67 @@ class DedicatedCliTests(unittest.TestCase):
         self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
         self.assertNotIn("creation_id", read_json(manifest))
 
-    def test_restore_proves_disabled_before_commit_and_before_retry(self):
-        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config),
-                  "--expect-identity", "cd" * 32)
+    def check_selected_create_retry(self, *restore):
+        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config))
+        settings = read_json(self.config)
+        policy = {"mode": "selected", "allowlist": ["ef" * 32]}
+        write_json(self.config, {**settings, "sender_policy": policy})
+        with self.lose_apply_reply():
+            self.assertEqual(self.call(*create, *restore, success=False)["code"], "target_report")
+        manifest = manifest_path(self.bindings, "assistant")
+        pending = read_json(manifest)
+        self.assertEqual(pending["phase"], "creating")
+        self.assertEqual(pending["sender_policy"], policy)
+        self.assertEqual(pending["selected_owner"], settings["owner"])
+        self.assertNotIn(b"SYNTHETIC-PRIVATE", manifest.read_bytes())
+        for change in ({"owner": "de" * 32}, {"sender_policy": {"mode": "owner-only", "allowlist": []}}):
+            write_json(self.config, {**settings, **change})
+            self.assertEqual(self.call(*create, *restore, success=False)["code"], "configuration_incomplete")
+            self.assertEqual(read_json(manifest), pending)
+        with self.assertRaisesRegex(Error, "original --config"):
+            cli.guided_harness(SimpleNamespace(id="assistant", harness=None), self.bindings)
+        write_json(self.config, settings)
+        if restore:
+            self.assertEqual(pending["identity"], "cd" * 32)
+            self.assertNotIn("creation_id", pending)
+            self.assertEqual(self.call(*create, success=False)["code"], "identity_mismatch")
+        else:
+            self.assertIsNone(pending["identity"])
+            self.assertEqual(pending["creation_id"], self.requests[-1][1]["creation_id"])
+        created = self.call(*create, *restore)
+        self.assertEqual(created["identity"], "cd" * 32)
+        self.assertEqual(created["configuration"]["sender_policy"], {"mode": "selected", "allowlist_count": 1})
+        self.assertEqual(self.requests[-1][1]["config"]["sender_policy"], policy)
+        self.assertNotIn(policy["allowlist"][0], str(created))
+        self.assertNotIn("creation_id", read_json(manifest))
+
+    def test_fresh_create_retains_selection_after_lost_apply_reply(self):
+        self.check_selected_create_retry()
+
+    def test_restore_retains_selection_after_lost_apply_reply(self):
+        self.check_selected_create_retry("--expect-identity", "cd" * 32)
+
+    def test_interrupted_conversion_preserves_selection_and_fresh_witness(self):
+        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config))
+        manifest = manifest_path(self.bindings, "assistant")
+        settings = read_json(self.config)
+        policy = {"mode": "selected", "allowlist": []}
+        with self.lose_apply_reply():
+            self.assertEqual(self.call(*create, success=False)["code"], "target_report")
+            attempt = read_json(manifest)["creation_id"]
+            write_json(self.config, {**settings, "sender_policy": policy})
+            error = self.call(*create, "--expect-identity", self.target_doc["identity"], success=False)
+            self.assertEqual(error["code"], "target_report")
+        self.assertNotIn("creation_id", self.requests[-1][1])
+        pending = read_json(manifest)
+        self.assertIsNone(pending["identity"])
+        self.assertEqual(pending["creation_id"], attempt)
+        write_json(self.config, settings)
+        self.assertEqual(self.create()["configuration"]["sender_policy"], {"mode": "selected", "allowlist_count": 0})
+        self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
+
+    def check_disabled_before_commit_and_retry(self, *restore):
+        create = ("create", "assistant", "--account", "fixture", "--config", str(self.config), *restore)
         install = AccountSystemd.install
 
         def enabled_at_commit(supervisor):
@@ -1373,14 +1545,26 @@ class DedicatedCliTests(unittest.TestCase):
 
         with patch.object(AccountSystemd, "install", enabled_at_commit):
             self.assertEqual(self.call(*create, success=False)["code"], "stop_unverified")
-        self.assertEqual(read_json(manifest_path(self.bindings, "assistant"))["phase"], "creating")
+        manifest = manifest_path(self.bindings, "assistant")
+        pending = read_json(manifest)
+        self.assertEqual(pending["phase"], "creating")
+        self.assertEqual(pending["identity"], "cd" * 32)
+        self.assertEqual("creation_id" in pending, not restore)
         self.requests.clear()
+        self.model.effects.clear()
         for active, enabled in ((True, False), (False, True)):
             self.model.active, self.model.enabled = active, enabled
             self.assertEqual(self.call(*create, success=False)["code"], "stop_unverified")
-            self.assertFalse(self.requests)
+            self.assertFalse(self.requests or self.model.effects)
+            self.assertEqual(read_json(manifest), pending)
         self.model.active = self.model.enabled = False
         self.assertEqual(self.call(*create)["service_state"], "inactive")
+
+    def test_fresh_create_proves_disabled_before_commit_and_before_retry(self):
+        self.check_disabled_before_commit_and_retry()
+
+    def test_restore_proves_disabled_before_commit_and_before_retry(self):
+        self.check_disabled_before_commit_and_retry("--expect-identity", "cd" * 32)
 
     def test_interrupted_restore_refuses_different_expected_identity(self):
         create = ("create", "assistant", "--account", "fixture", "--config", str(self.config), "--expect-identity")

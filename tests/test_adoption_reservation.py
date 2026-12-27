@@ -57,6 +57,16 @@ class ReservationTests(unittest.TestCase):
         self.refused_create(self.other, "--expect-identity", self.flow.key)
         self.assertEqual(self.host.model.effects, before)
 
+    def test_missing_receipt_after_abandonment_never_releases_an_imported_key(self):
+        with patch.object(adoption, "stage", side_effect=KeyboardInterrupt):
+            self.flow.call("stage", *self.flow.options, "--approve", self.flow.preview(), success=False)
+        self.flow.call("abandon")
+        self.flow.receipt.unlink()
+        self.refused_create(self.host.entry)
+        self.refused_create(self.other, "--expect-identity", self.flow.key)
+        self.host.call("start", self.flow.name, success=False)
+        self.assertFalse(self.host.model.effects)
+
     def test_recovery_with_the_same_key_checks_before_a_new_receipt_and_on_retry(self):
         self.reserve_only(self.host.entry)
         backup = {"version": 1, "cli": __version__, "id": "neighbor", "source": "11" * 32,

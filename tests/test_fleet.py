@@ -106,6 +106,81 @@ class FleetTests(unittest.TestCase):
         self.assertEqual((result["schema_version"], result["operation"], result["ok"]), (1, "fleet", True))
         return result["data"]
 
+    def terminal(self, *args, expected=0):
+        out, err = io.StringIO(), io.StringIO()
+        out.isatty = err.isatty = lambda: True
+        argv = ["--state-dir", str(self.store.root), "--unit-dir", str(self.units), *args]
+        with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+              patch("sys.stdin.isatty", return_value=True),
+              patch.object(cli.release, "before_command", side_effect=AssertionError("no update check")),
+              patch.object(Store, "lock", side_effect=AssertionError("no mutation lock")),
+              patch.object(Path, "mkdir", side_effect=AssertionError("no directory creation"))):
+            self.assertEqual(cli.main(argv), expected, err.getvalue())
+        self.assertEqual((out if expected else err).getvalue(), "")
+        result = (err if expected else out).getvalue()
+        self.assertNotIn("SYNTHETIC", result)
+        return result
+
+    def test_returning_operator_sees_alert_before_list_and_stops_stay_quiet(self):
+        self.local("ivy", state={**STOPPED, "ActiveState": "failed"})
+        self.local("alder", desired="stopped", state=STOPPED)
+        self.local("basil")
+        self.dedicated("scout", harness="pi")
+        for width in ("44", "80"):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=width, TERM="dumb"):
+                home = self.terminal()
+                fleet = self.terminal("fleet")
+                for report in (home, fleet):
+                    self.assertIn("1 now   0 check   0 soon", report)
+                    self.assertIn("2 running   1 stopped", report)
+                    self.assertIn("buzz-server status ivy", [line.strip() for line in report.splitlines()])
+                    self.assertNotIn("buzz-server start alder", report)
+                    self.assertNotIn("\x1b", report)
+                self.assertIn("ivy · Act now", home)
+                self.assertLess(home.index("buzz-server status ivy"), home.index("See all agents"))
+                self.assertLess(home.index("buzz-server list"), home.index("Add another agent"))
+                self.assertNotIn("1 to check", home)
+                self.assertNotIn("alder", home)
+                self.assertIn("Stopped by request", fleet)
+                self.assertIn("  buzz-server list", home.splitlines())
+        self.states["ivy"] = ACTIVE
+        quiet = self.terminal()
+        self.assertIn("scout · running", quiet)
+        self.assertIn("alder · stopped by request", quiet)
+        self.assertLess(quiet.index("buzz-server list"), quiet.index("Add another agent"))
+        self.assertNotIn("Act now", quiet)
+        atomic(self.bindings.path("unreadable"), b"SYNTHETIC-PRIVATE")
+        for home in (self.terminal(), self.terminal("--verbose")):
+            self.assertIn("Coverage incomplete", home)
+            self.assertIn("  buzz-server fleet", home.splitlines())
+            self.assertNotIn("Add another", home)
+            self.assertNotIn("buzz-server list", home)
+            self.assertNotIn("buzz-server setup", home)
+        self.assertIn("scout", self.terminal("fleet"))
+        self.run.assert_not_called()
+
+    def test_missing_status_id_has_two_copyable_commands_and_json_stays_structured(self):
+        with patch.dict(os.environ, TERM="xterm", COLUMNS="44"):
+            text = self.terminal("status", expected=1)
+            self.assertIn("  buzz-server status scout", text.splitlines())
+            self.assertIn("  buzz-server list", text.splitlines())
+            result = self.terminal("--json", "status", expected=1)
+            self.assertNotIn("\x1b", result)
+            self.assertEqual(json.loads(result)["error"]["code"], "usage")
+        self.user.assert_not_called()
+        self.system.assert_not_called()
+
+    def test_home_and_list_agree_after_retired_linux_login_disappears(self):
+        self.dedicated("gone", phase="deleted", desired="stopped")
+        self.local("scout")
+        with (patch.object(type(self.bindings), "load", side_effect=AssertionError("retired login")),
+              patch.object(Systemd, "check")):
+            self.assertIn("buzz-server list", self.terminal())
+            args = cli.parser().parse_args(["--state-dir", str(self.store.root), "--unit-dir", str(self.units),
+                                            "--json", "list"])
+            self.assertEqual([item["id"] for item in cli.execute(args)["agents"]], ["scout"])
+            self.system.assert_not_called()
+
     def test_triage_mixed_inventory_and_respect_stops(self):
         self.local("sleep", desired="stopped", state=STOPPED)
         self.local("live")

@@ -10,9 +10,46 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from acceptance_reply import TrialRelay, Store, atomic, identity, mention, profile, require, runtime, stage
+from buzz_server import adoption_source
+
+
+def observe_launch(stream, lines, ready):
+    """Keep only the startup fields in memory. Discard all child diagnostics."""
+    seen = set()
+    with stream:
+        while line := stream.readline(32768):
+            for name in (adoption_source.START, adoption_source.OWNER, adoption_source.GRANT):
+                if name.encode() in line and len(lines) < 8:
+                    lines.append((str(time.monotonic_ns() // 1000), line.rstrip().decode("utf-8")))
+                    seen.add(name)
+                    if len(seen) == 3:
+                        ready.set()
+
+
+def check_launch(bridge, lines, started, agent, scope, enabled):
+    """Real pinned executable, argv, environment and startup text. Synthetic journal envelope."""
+    pid = str(bridge.pid)
+    control = Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::")
+    state = {"MainPID": pid, "Id": "session-fixture.service", "InvocationID": secrets.token_hex(16),
+             "ExecMainStartTimestampMonotonic": started, "ControlGroup": control}
+    executable, options, complete = adoption_source.process(state)
+    require(complete)
+    fields = {"_SYSTEMD_UNIT": state["Id"], "_SYSTEMD_INVOCATION_ID": state["InvocationID"],
+              "_PID": pid, "_EXE": executable, "_BOOT_ID": adoption_source.boot_id()}
+    records = b"\n".join(json.dumps(dict(fields, MESSAGE=text, __MONOTONIC_TIMESTAMP=stamp)).encode()
+                         for stamp, text in lines)
+    with patch.object(adoption_source, "read", return_value=records):
+        observed = adoption_source.startup(state, executable)
+    summary = adoption_source.summary(observed[adoption_source.START])
+    require(summary["identity"] == agent[1])
+    launch = adoption_source.launch_settings(state, observed, summary, options, complete)
+    require(launch["session_policy"] == scope and launch["memory_enabled"] is enabled)
+    require(launch["harness"] == "goose" and launch["sender_policy"]["mode"] == "owner-only")
+    require(launch["subscription"] == "mentions" and launch["grant"] == "full")
 
 
 def exercise(root, tools, relay, agent, owner, scope, enabled):
@@ -39,10 +76,14 @@ def exercise(root, tools, relay, agent, owner, scope, enabled):
 
     memory("set", "core", marker)
     observations = home / "observations"
+    started, lines, ready = str(time.monotonic_ns() // 1000), [], threading.Event()
     with subprocess.Popen(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as bridge:
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as bridge:
         try:
-            require(relay.ready.wait(10))
+            reader = threading.Thread(target=observe_launch, args=(bridge.stderr, lines, ready), daemon=True)
+            reader.start()
+            require(relay.ready.wait(10) and ready.wait(5))
+            check_launch(bridge, lines, started, agent, scope, enabled)
             for index in range(3):
                 event = mention(tools, relay, owner, agent[1], f"Fixture turn {index}",
                                 parent=first if index == 2 else None)
@@ -63,7 +104,9 @@ def exercise(root, tools, relay, agent, owner, scope, enabled):
                 bridge.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 bridge.kill()
-    print(f"PASS {scope} sessions, injection {enabled}, explicit memory read", flush=True)
+                bridge.wait(timeout=5)
+            reader.join(timeout=3)
+    print(f"PASS observed {scope} sessions, injection {enabled}, explicit memory read and startup evidence", flush=True)
 
 
 def main():
@@ -97,5 +140,6 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         import traceback
-        lines = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.filename == __file__]
+        lines = [(Path(f.filename).name, f.lineno) for f in traceback.extract_tb(error.__traceback__)
+                 if f.filename in (__file__, adoption_source.__file__)]
         sys.exit(f"FAIL session trial ({type(error).__name__}, lines {lines}).")

@@ -7,6 +7,7 @@ import re
 import stat
 from typing import NoReturn
 
+from . import resource_limits
 from .errors import Error
 from .runtime import STARTUP_EXIT
 from .storage import atomic, read_json, write_json
@@ -14,7 +15,17 @@ from .supervisor import cgroup_empty
 
 
 def conflict() -> NoReturn:
-    raise Error("unit_conflict", "The trusted system manager or root-owned unit does not match the operator binding. No service effect was authorized. Inspect locally; keep private state.")
+    raise Error("unit_conflict", "The system manager or root-owned service files do not match the operator binding. "
+                "Keep the private state. Ask the host administrator to inspect the unit and any staging file before retrying.")
+
+
+def check_execution(execution, argv, *, extended=False):
+    """Only the manager's accounting fields may follow this exact command."""
+    flags = "flags=no-env-expand" if extended else "ignore_errors=no"
+    prefix = "{ path=/usr/bin/python3 ; argv[]=" + " ".join(argv) + " ; " + flags + " ; "
+    if (not execution.startswith(prefix) or not execution.endswith(" }")
+            or not re.fullmatch(r"start_time=[^;{}]* ; stop_time=[^;{}]* ; pid=[0-9]+ ; code=[^;{}]* ; status=[^;{}]*", execution[len(prefix):-2])):
+        conflict()
 
 
 class AccountSystemd:
@@ -23,15 +34,17 @@ class AccountSystemd:
                   "User", "Group", "ExecStart", "ExecCondition", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost",
                   "ExecReload", "Environment", "EnvironmentFiles", "PassEnvironment", "WorkingDirectory",
                   "RootDirectory", "RootImage", "NoNewPrivileges", "Type", "NotifyAccess", "ExecMainCode", "ExecMainStatus",
-                  "InvocationID")
+                  "InvocationID", "ExecStartEx", "ExecStartPreEx", "Slice", "Delegate",
+                  "MemoryMax", "MemorySwapMax", "CPUQuotaPerSecUSec", "CPUQuotaPeriodUSec", "TasksMax")
 
-    def __init__(self, commands, *, worker_slot=None, prompt_slot=None, legacy_type=None, iron=None):
+    def __init__(self, commands, *, worker_slot=None, prompt_slot=None, legacy_type=None, iron=None, limits=None):
         self.commands = commands
         self.binding = commands.binding
         self.worker_slot = worker_slot
         self.prompt_slot = prompt_slot
         self.legacy_type = legacy_type
         self.iron = iron
+        self.limits = {} if limits is None else limits
         self.source = commands.bindings.root / (self.binding.id + ".unit")
         self.journal = commands.bindings.root / (self.binding.id + ".unit-operation.json")
 
@@ -64,8 +77,8 @@ class AccountSystemd:
 
     def content(self, *, legacy=None):
         b = self.binding
-        # Every substituted value comes from the validated operator binding,
-        # with a restricted alphabet. No target config, paths or command hooks.
+        # Substitutions come from the validated operator binding and manifest.
+        # No target config, paths or command hooks.
         # Even four full start timeouts, stop timeouts and delays fit inside this window.
         legacy = self.legacy_type == "exec" if legacy is None else legacy
         limits = "StartLimitIntervalSec=0\n" if legacy else "StartLimitIntervalSec=300\nStartLimitBurst=4\n"
@@ -74,7 +87,7 @@ class AccountSystemd:
                    f"RestartPreventExitStatus={prevent}\n")
         return ("[Unit]\nDescription=Buzz Server dedicated-account agent\n" + limits +
                 "[Service]\n" + startup + "User=" + str(b.uid) + "\nGroup=" + str(b.gid) +
-                "\nExecStart=:" + " ".join(self.argv) +
+                "\n" + resource_limits.directives(self.limits) + "ExecStart=:" + " ".join(self.argv) +
                 (f"\nLoadCredential=prompt:{self.credential}" if self.credential else "") +
                 "\nWorkingDirectory=/\nEnvironment=PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=" + b.home +
                 "\nUMask=0077\nNoNewPrivileges=yes\nKillMode=control-group\nTimeoutStopSec=10\n"
@@ -100,9 +113,20 @@ class AccountSystemd:
             if missing:
                 return False
             conflict()
-        modes = {0o644} if exact else {0o600, 0o644}
+        modes = {0o644} if exact or path == self.commands.unit_path else {0o600, 0o644}
         if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_gid != 0 or stat.S_IMODE(s.st_mode) not in modes:
             conflict()
+        if s.st_nlink != 1:
+            # Only the initial no-clobber publication briefly links these
+            # two names. In particular, a replacement stage must stand alone.
+            if s.st_nlink != 2 or not self.journal.exists() or self.journal_operation() != "install":
+                conflict()
+            try:
+                other = (self.commands.stage_path if path == self.commands.unit_path else self.commands.unit_path).lstat()
+            except OSError:
+                conflict()
+            if (s.st_dev, s.st_ino) != (other.st_dev, other.st_ino):
+                conflict()
         if exact:
             current = self.content()
             legacy = self.content(legacy=True)
@@ -164,15 +188,21 @@ class AccountSystemd:
             conflict()
         # systemctl 255 omits empty structured arrays even with --all. The
         # string-array printer still emits PassEnvironment=; require it above.
-        if any(state.get(k, "") != "" for k in ("ExecCondition", "ExecStartPre", "ExecStartPost", "ExecStop",
+        if any(state.get(k, "") != "" for k in ("ExecCondition", "ExecStartPost", "ExecStop",
                                                "ExecStopPost", "ExecReload", "EnvironmentFiles")):
             conflict()
-        # Compare the manager's executable and complete argv, allowing only its
-        # runtime accounting fields after ignore_errors. No second command.
-        prefix = "{ path=/usr/bin/python3 ; argv[]=" + " ".join(self.argv) + " ; ignore_errors=no ; "
-        execution = state.get("ExecStart", "")
-        if (not execution.startswith(prefix) or not execution.endswith(" }")
-                or not re.fullmatch(r"start_time=[^;{}]* ; stop_time=[^;{}]* ; pid=[0-9]+ ; code=[^;{}]* ; status=[^;{}]*", execution[len(prefix):-2])):
+        check_execution(state.get("ExecStart", ""), self.argv)
+        # The basic property omits flags that could override User=. Always
+        # reject mismatches and require this evidence for a budgeted unit.
+        if self.limits or state.get("ExecStartEx"):
+            check_execution(state.get("ExecStartEx", ""), self.argv, extended=True)
+        if self.limits:
+            if unit_type != "notify" or not resource_limits.manager_matches(self.limits, state):
+                conflict()
+            preflight = resource_limits.check_argv(self.limits)
+            check_execution(state.get("ExecStartPre", ""), preflight)
+            check_execution(state.get("ExecStartPreEx", ""), preflight, extended=True)
+        elif state.get("ExecStartPre") or state.get("ExecStartPreEx"):
             conflict()
         if (state.get("ActiveState") not in {"active", "inactive", "failed", "activating", "deactivating", "reloading"}
                 or not state.get("MainPID", "").isdigit() or "ControlGroup" not in state
@@ -187,6 +217,20 @@ class AccountSystemd:
         with path.open("rb") as stream:
             return stream.read(len(content) + 1) == content
 
+    def selection_for_stop(self, previous):
+        """Stop a verified installation even if a separate stage conflicts."""
+        if not self.replacement_installed():
+            return previous
+        try:
+            self.inspect()
+        except Error as error:
+            if error.code != "unit_conflict":
+                raise
+            # An interrupted reload requires inspection of both definitions
+            # and a disabled, empty service before any reconciliation.
+            self.replace(previous, reload_only=True)
+        return self
+
     @staticmethod
     def require_disabled(state):
         if (state["ActiveState"] not in {"inactive", "failed"} or state["MainPID"] != "0"
@@ -194,9 +238,12 @@ class AccountSystemd:
                 or not cgroup_empty(state["ControlGroup"])):
             raise Error("stop_unverified", "The deployment switch requires an inactive, disabled unit with an empty cgroup.")
 
-    def replace(self, previous):
+    def replace(self, previous, *, reload_only=False):
         """Resume a journaled switch. Only the two expected unit definitions count."""
+        staged = self.root_file(self.commands.stage_path, missing=True)
         if self.replacement_installed():
+            if staged:
+                conflict()
             try:
                 return self.inspect()
             except Error as error:
@@ -211,12 +258,16 @@ class AccountSystemd:
                 previous.check_state(state, previous.legacy_type or "notify", reloading=True)
             self.require_disabled(state)
         else:
+            if reload_only:
+                conflict()
             self.require_disabled(previous.inspect())
-            if self.root_file(self.commands.stage_path, exact=False, missing=True):
-                self.commands.unlink_unit(stage=True)
-            atomic(self.source, self.content())
-            self.commands.stage_unit(self.source)
+            # After an interruption, reuse only the exact approved stage.
+            # Leave unknown or partial root files for administrator review.
+            if not staged:
+                atomic(self.source, self.content())
+                self.commands.stage_unit(self.source)
             self.root_file(self.commands.stage_path)
+            self.require_disabled(previous.inspect())
             self.commands.replace_unit()
         self.commands.sync(self.commands.unit_path.parent)
         self.commands.reload()
@@ -244,12 +295,11 @@ class AccountSystemd:
                 if self.root_file(self.commands.stage_path, exact=False, missing=True):
                     conflict()
                 write_json(self.journal, {"version": 1, "operation": "install"})
-            elif self.root_file(self.commands.stage_path, exact=False, missing=True):
-                # Only a journaled, root-owned regular stage may be discarded.
-                # It might contain interrupted install output; never execute it.
-                self.commands.unlink_unit(stage=True)
-            atomic(self.source, self.content())
-            self.commands.stage_unit(self.source)
+            # An install journal reserves one name. Reuse only the approved
+            # bytes, keeping any unknown or partial stage for inspection.
+            if not self.root_file(self.commands.stage_path, missing=True):
+                atomic(self.source, self.content())
+                self.commands.stage_unit(self.source)
             self.root_file(self.commands.stage_path)
             self.commands.publish_unit()
             self.root_file(self.commands.unit_path)
@@ -265,7 +315,11 @@ class AccountSystemd:
                 and cgroup_empty(state["ControlGroup"]))
 
     def control(self, operation):
-        self.inspect()
+        state = self.inspect()
+        if self.limits and operation in {"start", "enable"}:
+            resource_limits.require_available(self.limits)
+            if state["ActiveState"] == "active":
+                resource_limits.require_active(self, state)
         self.commands.control(operation)
         return self.inspect()
 

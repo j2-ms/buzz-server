@@ -114,6 +114,17 @@ class CaptureTests(unittest.TestCase):
                 self.capture()
         self.assertFalse(self.output.exists())
 
+    def test_selected_senders_bind_owner_during_capture(self):
+        self.policy["mode"] = "selected"
+        write_json(self.path, self.definition)
+        self.doc["selected_owner"] = "de" * 32
+        with self.assertRaises(Error):
+            self.capture()
+        self.assertFalse(self.output.exists())
+        self.doc["selected_owner"] = self.candidate["owner"]
+        self.capture()
+        self.assertEqual(config.load(self.output / "config.json")["sender_policy"], self.policy)
+
     def test_refuses_linked_or_nonprivate_files_and_linked_ancestor(self):
         alias = self.source.home / "alias"
         os.link(self.prompt, alias)
