@@ -15,12 +15,12 @@ import zipfile
 
 SOURCE = Path(__file__).resolve().parents[1]
 PYTHON = ["/usr/bin/python3", "-IB"]
-OLD = "0.16.0"
-COMMIT = "43c7aa2b3aa885e2d158384c40907ce7c112bf62"
+OLD = "0.17.0"
+COMMIT = "73c853d458e7209b329351164814d82f7349ab86"
 ARCHIVE = "buzz-server.pyz"
 BOOTSTRAP = "install-buzz-server.py"
-PUBLISHED = {ARCHIVE: "3d26c4d5e4cc5db5f0bf695e4a124c9e45e81133281cbff1fdfab7fa930d384f",
-             BOOTSTRAP: "35e3f71acc8bec8ac39c6b1b994ad4e428b907ff22c068b24a9feaf6fce3bee7"}
+PUBLISHED = {ARCHIVE: "b611815a2603101467b072a3f97c02b2060ebba1eb582d1c23e3cc66ac037de6",
+             BOOTSTRAP: "c785c7a15c8345048bee445fe4d52963ad3f151ac4b7a8eabd6e7cf4b3465868"}
 
 
 def offline(event, args):

@@ -8,10 +8,6 @@ Approval for one action does not authorize the others.
 Never use a GitHub draft or prerelease as a test channel for the updater.
 Keep the retired v0.10.0 Desktop candidate unpublished and preserve historical assets.
 
-For the guided Pi setup milestone, [watch a newcomer try the candidate](first-run-trial.md).
-Keep the observations separate from installed CLI tests and loopback
-checks. Repeat the trial after fixing avoidable detours.
-
 ## Build and compare offline
 
 1. Choose a numeric `X.Y.Z`. Update `__version__` in
@@ -31,7 +27,7 @@ checks. Repeat the trial after fixing avoidable detours.
 (
   set -eu
   umask 077
-  version=0.17.0
+  version=0.18.0
   stage=$(mktemp -d)
   test "$(/usr/bin/python3 -B entry.py --version)" = "$version"
   cp scripts/bootstrap.py "$stage/install-buzz-server.py"
@@ -64,6 +60,10 @@ independent approval on the exact candidate. Rebuild and recheck after changes.
 Use [CI](../.github/workflows/verify.yml) results for the same tree rather
 than repeating successful checks locally. A skipped job is not a pass.
 
+Describe verification gaps for each changed workflow in the PR and release
+notes. If only scripted checks ran, say that completing the workflow
+without help remains untested.
+
 ### Choose additional trials
 
 Choose trials by behavior, not by filename. Changing only the version in
@@ -77,7 +77,6 @@ Changing autostart needs a real reboot, not just a user-manager restart.
 | Saved state or backup format | Upgrade a disposable installation with existing state from the previous stable CLI. Check identity and retained data. For backup changes, test restore with the documented version. Record [downgrade and rollback limits](releases.md#before-upgrading). |
 | Worker, harness or service lifecycle | [Both disposable modes](testing.md#disposable-lifecycle-test). For changes to dedicated accounts, boot or rollback, run the affected [dedicated worker checks](testing.md#qualify-a-dedicated-worker-release), including signed replies after a switch or rollback. |
 | Identity, grants, moves or retirement | Test the affected [adoption](testing.md#standalone-adoption), [recovery](testing.md#dedicated-pi-recovery), [offline move](testing.md#offline-move-checks) or [retirement](testing.md#retirement-and-operator-trials) path and its failure cases. Check authority and verify only one worker can run. Test actual host isolation before relying on it. |
-| First use or operator workflow | Ask an [uncoached operator](testing.md#retirement-and-operator-trials) to reach the changed outcome. An installer smoke test alone leaves that journey untested. |
 
 Record the platform, tool versions and what was simulated. The maintainer
 may defer an additional trial for a specific v0 release only. Record
