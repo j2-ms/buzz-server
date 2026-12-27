@@ -369,7 +369,6 @@ def _ask_owner(agent):
 
 def _handoff(ident, name, check, stage, verbose, *, repeat=False):
     label = f'"{name}"' if isinstance(name, str) and name and name.isprintable() and len(name) <= 100 else "the agent"
-    terminal.say()
     if stage == "resumed" and not verbose and not repeat:
         terminal.say(f"Continue checking {ident} · {check['code']}", kind="heading")
         terminal.say("If you already sent this code, press c without resending. Type ? for the posting steps.")
@@ -380,17 +379,20 @@ def _handoff(ident, name, check, stage, verbose, *, repeat=False):
         terminal.say("If you already sent this code, press c without resending.", kind="warning")
     elif stage == "replaced":
         terminal.say("Your old code expired or the worker changed. Use the new code below.", kind="warning")
+    terminal.say("Check channel membership", kind="section")
     terminal.say("Community and channel access are separate. In Buzz Desktop, open your test channel.")
     terminal.say(f"Under Channel members, skip this step if {label} is already there with this key. "
                  "Otherwise choose Add people and agents. Match this public key before choosing Add.")
     terminal.say(check["identity"], literal=True)
     terminal.say("Name missing or ambiguous? Can't add members? Ask a channel administrator to add this exact key.")
     terminal.say()
+    terminal.say("Send one mention", kind="section")
     terminal.say("The configured Buzz owner sends this test. If that's someone else, ask them to post it. "
                  "Start a new message and pick only this agent with @. Sending may use model credits. Copy this line.")
     # Keep the entire clipboard line intact even on a very narrow terminal.
     terminal.say(request(check["code"]), literal=True)
     terminal.say()
+    terminal.say("Check the thread", kind="section")
     terminal.say("Testing after logout? Press Enter to pause. Sign out of SSH, then send the @mention in Buzz. "
                  "Sign back in and run this within 15 minutes of getting the code")
     terminal.say(f"  buzz-server check {ident}")
@@ -415,9 +417,11 @@ def guide(store, ident, *, owner=None, name=None, verbose=False):
         if action in ("l", "later", ""):
             return {"id": ident, "outcome": "later", "buzz_response_verified": False}
         if action in ("?", "help"):
+            terminal.say()
             _handoff(ident, name or saved_name, check, stage, verbose, repeat=True)
         elif action in ("n", "new") and allow_new:
             check, stage, saved_name = _prepare(store, ident, owner, fresh=True)
+            terminal.say()
             _handoff(ident, name or saved_name, check, stage, verbose)
             allow_new = False
         elif action in ("s", "saw", "seen"):

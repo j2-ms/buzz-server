@@ -243,14 +243,14 @@ def probe(path, argv, flags, home):
 def acquire(package, stage, *, show_progress=False):
     asset = stage / ('asset.deb' if package['name'] == 'buzz' else 'asset.tar.gz')
     if show_progress:
-        from .terminal import cue
+        from .terminal import notice
         tools = "buzz and buzz-acp" if package["name"] == "buzz" else "Goose"
         message = f"Downloading the {tools} command-line tools." if package["name"] == "buzz" else "Downloading Goose."
-        print(cue(message, "progress", stream=sys.stderr), file=sys.stderr, flush=True)
+        notice(message)
     download(package, asset)
     # Defense in depth before invoking even the fixed OS archive reader.
     if show_progress:
-        print(cue(f"Checking {tools} before installation.", "progress", stream=sys.stderr), file=sys.stderr, flush=True)
+        notice(f"Checking {tools} before installation.")
     verify(asset, package)
     archive = asset
     if package['name'] == 'buzz':

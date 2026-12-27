@@ -1,6 +1,7 @@
 """Signed, loopback-only pre-queue and ACP turn checks for selected senders."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -12,9 +13,11 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from acceptance_reply import Messages, TrialRelay, Store, atomic, identity, profile, require, runtime, stage, verify
+from buzz_server import cli, config, terminal
 from fixture_goose import check_closed, file_id
 
 
@@ -56,7 +59,7 @@ def running(store, doc, tools, relay):
     env["RUST_LOG"] = "buzz_acp=debug"
     relay.ready.clear()
     home = Path(env["HOME"])
-    selected = doc["config"]["sender_policy"]["mode"] == "selected"
+    selected = config.sender_policy(doc["config"])["mode"] == "selected"
     with runtime.bridge(command, doc["config"]) as argv:
         forbidden = [file_id(argv[0]), file_id(argv[-1])] if selected else []
         atomic(home / "observe-fds", json.dumps(forbidden).encode())
@@ -92,11 +95,44 @@ def count_turns(path):
     return len(lines)
 
 
-def exercise(store, doc, tools, relay, people, selected, dm, relay_key):
+def reviewed(store, tools, selected):
+    """Use only the guided CLI to change access. Reload the saved policy at every launch."""
+    before = store.load("trial")
+    previous = config.sender_policy(before["config"])
+    if selected is None:
+        require(previous["mode"] == "owner-only")
+        return before
+    policy = {"mode": "selected", "allowlist": selected}
+    if previous == policy:
+        return before  # Restart with no further edit.
+    screen, summary = io.StringIO(), io.StringIO()
+    state = {"ActiveState": "inactive", "UnitFileState": "disabled", "MainPID": "0", "ControlGroup": ""}
+    args = ["--state-dir", str(store.root), "--unit-dir", str(store.root / "units")]
+    with (patch.object(cli.Systemd, "check"), patch.object(cli.Systemd, "inspect", return_value=state),
+          patch.object(cli.Systemd, "call", side_effect=AssertionError("unexpected service action")),
+          patch.object(terminal, "interactive", return_value=True),
+          patch.object(runtime.dependencies, "resolve", side_effect=lambda name, root: str(tools / name)),
+          patch("builtins.input", side_effect=["selected", "yes"]),
+          patch.object(terminal, "_private_line", side_effect=[*selected, ""]),
+          redirect_stdout(screen), redirect_stderr(screen)):
+        require(cli.main([*args, "senders", "trial"]) == 0)
+        require(cli.main([*args, "status", "trial", "--verbose"]) == 0)
+        with redirect_stdout(summary):
+            require(cli.main([*args, "--json", "status", "trial"]) == 0)
+    report = json.loads(summary.getvalue())["data"]
+    require(report["desired"] == "stopped" and report["configuration"]["sender_policy"] == {
+        "mode": "selected", "allowlist_count": len(selected)})
+    after = store.load("trial")
+    require(after == {**before, "revision": before["revision"] + 1,
+                      "config": {**before["config"], "sender_policy": policy}})
+    require(not any(key in screen.getvalue() + summary.getvalue() for key in selected + previous["allowlist"]))
+    return after
+
+
+def exercise(store, tools, relay, people, selected, dm, relay_key):
     owner, coordinator, peer, outsider = people
     restricted = selected is not None
-    policy = {"mode": "selected" if restricted else "owner-only", "allowlist": selected or []}
-    doc["config"]["sender_policy"] = policy
+    doc = reviewed(store, tools, selected)
     with running(store, doc, tools, relay) as (child, decisions, home):
         observations = home / "observations"
         turns = count_turns(observations)
@@ -168,7 +204,8 @@ def trial(root, tools, dm):
                     "profile": {"name": "Same name", "about": "", "avatar": ""},
                     "provider": {"kind": "goose-managed"}, "session_policy": "thread",
                     "harness": {"kind": "goose", "command": str(tools / "goose")}}
-        doc = {"id": "trial", "identity": agent[1], "config": settings}
+        store.save({"id": "trial", "identity": agent[1], "config": settings,
+                    "revision": 1, "version": 1, "desired": "stopped"})
         server = threading.Thread(target=relay.serve_forever, daemon=True)
         server.start()
         try:
@@ -179,7 +216,7 @@ def trial(root, tools, dm):
                                     ("one peer after restart", [coordinator[1]]), ("no peers", []),
                                     ("no peers after restart", []), ("explicit unrelated key", [outsider[1]]),
                                     ("last of 128 selected keys", full)):
-                exercise(store, doc, tools, relay, people, selected, dm, relay_key)
+                exercise(store, tools, relay, people, selected, dm, relay_key)
                 print(f"PASS {kind} · {label} · signed gate decisions and ACP turns", flush=True)
         finally:
             relay.shutdown()

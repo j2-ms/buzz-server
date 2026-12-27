@@ -88,13 +88,12 @@ def report(versions):
 
 
 def render(report, *, verbose=False):
-    lines = [f"Found Pi {report['pi']}, pi-acp {report['pi_acp']}, Node.js {report['node']}."]
+    yield f"Found Pi {report['pi']}, pi-acp {report['pi_acp']}, Node.js {report['node']}.", "heading"
     for check in report["checks"].values():
         if "shadows" in check:
-            lines.append(f"  {check['path']} takes precedence over {check['shadows']} (not checked).")
+            yield f"{check['path']} takes precedence over {check['shadows']} (not checked).", "warning"
         elif verbose:
-            lines.append(f"  {check['path']}")
+            yield f"  {check['path']}", None
     if verbose:
-        lines.append("Checked host entry points, npm metadata and Node version. The host administrator maintains them.")
-    lines.append(WARNING if verbose else "Pi can run commands and change files as this account without asking.")
-    return "\n".join(lines)
+        yield "Checked host entry points, npm metadata and Node version. The host administrator maintains them.", None
+    yield WARNING if verbose else "Pi can run commands and change files as this account without asking.", "warning"

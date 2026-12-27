@@ -146,7 +146,12 @@ def execute(args):
         output = inputs.absolute(args.output or args.id + "-inputs")
         doc = inputs.prepare(args, output)
         if guided:
-            terminal.say("\n" + review(report(doc, output, action)) + f"\n\nNew directory\n  {output}")
+            preview = terminal.Report("Review before saving")
+            review(preview, report(doc, output, action))
+            preview.section("New directory")
+            preview.line(f"  {output}", literal=True)
+            terminal.say()
+            terminal.say(str(preview), literal=True)
             if not terminal.confirm("Save these private files?"):
                 return {"action": action, "declined": True}
         inputs.publish(doc, output)
@@ -165,34 +170,29 @@ def execute(args):
     return report(doc, source, action)
 
 
-def review(data):
+def review(summary, data):
     def setting(key, value):
         return f"{value} ({'default' if key in data['defaults'] else 'chosen'})"
 
     profile = data["profile"]
     policy = data["sender_policy"]
-    senders = policy["mode"]
-    if senders == "selected":
-        senders = f"owner plus {policy['allowlist_count']} selected keys"
-    elif policy["allowlist_count"]:
-        senders += f" ({policy['allowlist_count']} public keys)"
-    if policy["mode"] in ("owner-only", "allowlist"):
-        senders += " including same-owner agents"
+    senders = terminal.sender_access(policy)
     about = json.dumps(profile["about"], ensure_ascii=False) if profile["about"] else "none"
     origin = data["origin"]
     prompt = "local file" if origin["kind"] == "local" else f"{origin['files']} Git file(s) at {origin['commit']}"
-    return "\n".join((
-        f"Pi for {data['purpose']} · {data['id']}",
-        f"  Relay host   {data['relay_host']}",
-        f"  Owner        {data['owner']}",
-        f"  Public name  {setting('name', profile['name'])}",
-        f"  About        {setting('about', about)}",
-        f"  Avatar       {setting('avatar', profile['avatar'] or 'none')}",
-        f"  Senders      {setting('sender_policy', senders)}",
-        f"  Scope        {setting('session_policy', data['session_policy'])}",
-        f"  Auto memory  {setting('memory_enabled', 'on' if data['memory_enabled'] else 'off')}",
-        "", f"Private instructions · {prompt}, {origin['additions']} additions, {data['prompt_bytes']} bytes",
-        f"  SHA-256  {data['prompt_sha256']}", "Whole set", f"  SHA-256  {data['check']}"))
+    summary.section(f"Pi for {data['purpose']} · {data['id']}")
+    summary.field("Relay host", data["relay_host"])
+    summary.field("Owner", data["owner"])
+    summary.field("Public name", setting("name", profile["name"]))
+    summary.field("About", setting("about", about))
+    summary.field("Avatar", setting("avatar", profile["avatar"] or "none"))
+    summary.field("Senders", setting("sender_policy", senders))
+    summary.field("Scope", setting("session_policy", data["session_policy"]))
+    summary.field("Auto memory", setting("memory_enabled", "on" if data["memory_enabled"] else "off"))
+    summary.section("Private instructions")
+    summary.line(f"{prompt}, {origin['additions']} additions, {data['prompt_bytes']} bytes")
+    summary.field("Instructions SHA-256", data["prompt_sha256"])
+    summary.field("Whole set SHA-256", data["check"])
 
 
 def render(data):
@@ -201,14 +201,17 @@ def render(data):
     action = data["action"]
     title = {"prepare": "Private inputs saved", "import": "Private inputs imported",
              "verify": "Private files and checksums match", "export": "Private transfer file saved"}[action]
-    lines = [title, "  " + data.get("transfer_file", data["config_path"]), "", review(data), "",
-             "No account, identity, provider, relay, service or reply checked."]
+    summary = terminal.Report(title, "success")
+    summary.line("  " + data.get("transfer_file", data["config_path"]), literal=True)
+    review(summary, data)
+    summary.section("Next")
+    summary.line("No account, identity, provider, relay, service or reply checked.")
     if action == "export":
-        lines.append("Transfer the file privately. Confirm the whole-set SHA-256 separately. Replace FILE on arrival.")
+        summary.line("Transfer the file privately. Confirm the whole-set SHA-256 separately. Replace FILE on arrival.", "warning")
     elif data["purpose"] == "adopt":
-        lines.append("Replace REVIEW_FILE, SHA256 and PUBLIC_KEY with the independently confirmed values. "
+        summary.line("Replace REVIEW_FILE, SHA256 and PUBLIC_KEY with the independently confirmed values. "
                      "You still need adopt preview.")
     else:
-        lines.append("Replace ACCOUNT with the existing dedicated Linux login.")
-    lines.extend(["", "Next", "  " + data["next"]])
-    return "\n".join(lines)
+        summary.line("Replace ACCOUNT with the existing dedicated Linux login.")
+    summary.line("  " + data["next"], literal=True)
+    return summary

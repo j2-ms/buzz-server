@@ -174,8 +174,30 @@ class DedicatedCliTests(unittest.TestCase):
             elif operation == "apply":
                 identity = self.target_doc["identity"] if self.target_doc else getattr(self, "initial_identity", "cd" * 32)
                 self.target_doc = {"identity": identity, "revision": request["revision"], "desired": "stopped",
-                                   "profile": request["config"]["profile"]}
+                                   "profile": request["config"]["profile"], "owner": request["config"]["owner"],
+                                   "sender_policy": cli.config.sender_policy(request["config"])}
                 result = {"identity": identity, "revision": request["revision"]}
+            elif operation in {"senders-check", "senders-set"}:
+                doc = self.target_doc
+                self.assertEqual(request["identity"], doc["identity"])
+                self.assertNotIn("config", request)
+                self.assertNotIn("prompt", request)
+                for peer in request["sender_policy"]["allowlist"] + request["previous"]["allowlist"]:
+                    self.assertNotIn(peer, " ".join(argv))
+                if doc["revision"] == request["revision"]:
+                    self.assertEqual(request["sender_policy"], doc["sender_policy"])
+                else:
+                    self.assertEqual(request["revision"], doc["revision"] + 1)
+                    self.assertEqual(request["previous"], doc["sender_policy"])
+                if operation == "senders-check":
+                    result = ({"owner": doc["owner"], "configuration": "12" * 32}
+                              if getattr(self, "selection_supported", True) else {"unsupported_selection": True})
+                else:
+                    self.assertFalse(self.model.active or self.model.enabled)
+                    self.assertEqual(doc["desired"], "stopped")
+                    self.assertEqual(request["configuration"], "12" * 32)
+                    doc.update(sender_policy=request["sender_policy"], revision=request["revision"])
+                    result = {"applied": True}
             elif operation in {"profile-show", "profile-set"}:
                 self.assertEqual(request["identity"], self.target_doc["identity"])
                 if operation == "profile-show":
@@ -1111,7 +1133,8 @@ class DedicatedCliTests(unittest.TestCase):
             return answers.pop(0)
         with patch("builtins.input", side_effect=answer), patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True):
             output = self.call("create", "assistant", "--account", "fixture", "--harness", "goose", structured=False)
-        self.assertIn("Buzz identity: " + "cd" * 32, output)
+        self.assertIn("Buzz identity", output)
+        self.assertIn("cd" * 32, output.splitlines())
         self.assertIn("created and left stopped", output)
         self.assertIn("inference configure assistant", output)
         self.assertEqual(prompts[3:6], [prompts[3]] * 3)
@@ -1137,7 +1160,7 @@ class DedicatedCliTests(unittest.TestCase):
               patch("builtins.input", side_effect=["", "", "", OPERATOR_NPUB, "wss://relay.example.test", "Test instructions", "yes"])):
             output = self.call("create", "assistant", "--account", "fixture", structured=False)
         self.assertIn("Pi 1.10.0", output)
-        self.assertIn(cli.pi.WARNING, output)
+        self.assertIn(cli.pi.WARNING, " ".join(output.split()))
         self.assertEqual(self.call("status", "assistant")["configuration"]["harness"], "pi")
 
     def test_implicit_goose_retry_keeps_original_harness(self):

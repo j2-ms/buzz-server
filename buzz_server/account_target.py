@@ -221,6 +221,59 @@ def apply():
     return {"identity": doc["identity"], "revision": doc["revision"]}
 
 
+def senders(store, doc):
+    """Patch the stored definition in place. Never export or rewrite prompts."""
+    from buzz_server.config import validate
+    from buzz_server.errors import Error
+    from buzz_server.runtime import prepare
+
+    settings = doc["config"]
+    owner = settings["owner"]
+    policy = REQUEST["sender_policy"]
+    previous = REQUEST["previous"]
+    revision = REQUEST["revision"]
+    current = settings.get("sender_policy", {"mode": "owner-only", "allowlist": []})
+    saved = doc["revision"] == revision
+    require("hold" not in doc and settings["harness"]["kind"] == REQUEST["harness"]
+            and (REQUEST["owner"] == owner or REQUEST["owner"] is None and policy["mode"] != "selected")
+            and all(settings.get(k, default) == REQUEST["options"][k]
+                    for k, default in (("session_policy", "channel"), ("memory_enabled", True))))
+    require((doc["revision"] == revision - 1 and current == previous)
+            or (saved and current == policy and "configuration" in REQUEST))
+    # Bind a retry to the same configuration and grant, even if the first
+    # acknowledgement was lost after the target committed the new policy.
+    other = {k: v for k, v in settings.items() if k != "sender_policy"}
+    change = [doc["identity"], revision, previous, policy, other, doc.get("owner_auth")]
+    digest = hashlib.sha256(json.dumps(change, sort_keys=True).encode()).hexdigest()
+    require(REQUEST.get("configuration", digest) == digest)
+    if owner in policy["allowlist"]:
+        return {"owner_listed": True}
+    if policy["mode"] == "owner-only":
+        settings.pop("sender_policy", None)
+    else:
+        settings["sender_policy"] = policy
+    validate(settings)
+    if OPERATION == "senders-check":
+        # Run the selected worker's own offline checks, including the pinned
+        # bridge and sealed rules, before the operator interrupts a service.
+        try:
+            if PAYLOAD is None:
+                prepare(store, doc, snapshot=False)
+            else:
+                prepare(store, doc, snapshot=False, tools=PAYLOAD)
+        except Error as error:
+            if policy["mode"] == "selected" and error.code == "unsupported_runtime":
+                return {"unsupported_selection": True}
+            raise
+        return {"owner": owner, "configuration": digest}
+    require(doc["desired"] == "stopped" and "configuration" in REQUEST)
+    if not saved:
+        doc["revision"] = revision
+        store.save(doc)
+    require(store.load(doc["id"]) == doc)
+    return {"applied": True}
+
+
 def operation():
     assert_identity()
     if OPERATION == "install":
@@ -237,6 +290,8 @@ def operation():
             return {"applied": True}
         doc = store.load(BINDING["id"])
         require(doc["identity"] == REQUEST["identity"])
+        if OPERATION in {"senders-check", "senders-set"}:
+            return senders(store, doc)
         if ((OPERATION == "selection-check" and "revision" in REQUEST) or
                 (OPERATION == "desired" and REQUEST["desired"] == "running" and
                  ("sender_policy" in REQUEST or doc["config"].get("sender_policy", {}).get("mode") == "selected"))):

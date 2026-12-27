@@ -28,7 +28,7 @@ class ParserTests(unittest.TestCase):
                 self.assertRegex(top, rf'\b{command}\b')
         for heading in ('Get started', 'Who can reply?', 'Change an agent', 'Fix a problem', 'Maintain or recover'):
             self.assertIn(heading, top)
-        for command in ('setup', 'status scout', 'check scout', 'stop scout', 'inference connect scout', 'update'):
+        for command in ('setup', 'status scout', 'check scout', 'senders scout', 'stop scout', 'inference connect scout', 'update'):
             self.assertIn('buzz-server ' + command, top)
             parser.parse_args(command.split())
         self.assertIn('--verbose', top)
@@ -48,6 +48,7 @@ class ParserTests(unittest.TestCase):
             top = cli.parser().format_help()
             self.assertTrue(all(len(line) <= 44 for line in top.splitlines()), top)
             self.assertIn("  buzz-server status scout --verbose", top.splitlines())
+            self.assertIn("  buzz-server senders scout", top.splitlines())
             self.assertIn("  buzz-server inference connect scout", top.splitlines())
             message = cli.render("inference", {"id": "assistant", "adoption_active": True})
             self.assertIn("  buzz-server adopt status assistant", cli.terminal.wrap(message).splitlines())
@@ -162,6 +163,34 @@ class CliTests(unittest.TestCase):
                 self.assertIn("buzz-server stop agent", status)
                 self.assertNotIn("buzz-server start", status)
                 self.assertNotIn("stop_unverified", self.call("status", "agent"))
+
+    def test_guided_sender_edit_keeps_the_same_account_definition_and_other_agents_private(self):
+        from test_account_cli import OPERATOR_NPUB
+        self.c.update(owner="cd" * 32, session_policy="thread", memory_enabled=False)
+        self.write_config(self.c)
+        self.create()
+        self.call("create", "other", "--config", str(self.config_path))
+        self.config_path.unlink()
+        store = Store(self.root)
+        sibling = store.load("other")
+        original = store.load("agent")
+        key = (store.directory("agent") / "identity.key").read_bytes()
+        with (patch.object(cli.terminal, "interactive", return_value=True),
+              patch.object(cli.terminal, "ask", side_effect=["selected", OPERATOR_NPUB, "", "yes"])):
+            result = self.human("senders", "agent")
+        self.assertNotIn(OPERATOR_NPUB, result)
+        self.assertIn("stays stopped", result)
+        self.assertFalse(FakeSystemd.active or FakeSystemd.enabled)
+        policy = {"mode": "selected", "allowlist": ["ab" * 32]}
+        self.assertEqual(store.load("agent"), {**original, "revision": 2, "config": {**self.c, "sender_policy": policy}})
+        self.call("start", "agent")
+        with (patch.object(cli.terminal, "interactive", return_value=True),
+              patch.object(cli.terminal, "ask", side_effect=["owner-only", "yes"])):
+            self.assertIn("restarted", self.human("senders", "agent"))
+        self.assertTrue(FakeSystemd.active and FakeSystemd.enabled)
+        self.assertEqual(store.load("agent"), {**original, "desired": "running", "revision": 3})
+        self.assertEqual((store.directory("agent") / "identity.key").read_bytes(), key)
+        self.assertEqual(store.load("other"), sibling)
 
     def test_owner_grant_survives_profile_changes_without_changing_sender_policy(self):
         from buzz_server.identity import schnorr_sign, schnorr_verify

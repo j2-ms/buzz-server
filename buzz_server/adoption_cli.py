@@ -1,7 +1,7 @@
 """Terminal guidance and the v1 adoption result. Never render private configuration."""
 from pathlib import Path
 
-from . import config, pi
+from . import config, pi, terminal
 from .adoption_record import STEPS
 from .adoption_reply import mention
 from .recovery_cli import argument
@@ -143,14 +143,14 @@ def next_action(data, args):
                 "Independently exclude all destination copies before relying on the original. "
                 "If uncertain, keep both offline.")
     if step == "staged" or data.get("stop_requested"):
-        setup = (f"Confirm Pi stopped with buzz-server status {ident}. Review any trial work before retrying."
-                 if data.get("stop_requested") else f"If Pi needs setup, sign in and choose a model with buzz-server inference configure {ident}.")
+        setup = (f"Review any trial work before retrying. Confirm Pi stopped with\n  buzz-server status {ident}"
+                 if data.get("stop_requested") else f"If Pi needs setup, sign in and choose a model with\n  buzz-server inference configure {ident}")
         return (f"{setup}\nCheck model and relay access. Finish active turns. Stop the original worker, verify it is offline "
                 f"and independently block restarts and other copies. Then run\n  {cmd}start {ident} --source-excluded --access-ready\n"
-                f"To abandon the trial, run {cmd}exclude {ident}.")
+                f"To abandon the trial, run\n  {cmd}exclude {ident}")
     if step == "starting":
-        return (f"Keep the source offline. Check buzz-server status {ident}. Observe without starting again with\n"
-                f"  {cmd}resume {ident}\nIf startup failed, run buzz-server stop {ident} before retrying.")
+        return (f"Keep the source offline. Check\n  buzz-server status {ident}\nObserve without starting again with\n"
+                f"  {cmd}resume {ident}\nIf startup failed, stop before retrying\n  buzz-server stop {ident}")
     if step in {"trial", "returning"}:
         if args is None:
             other = "the original worker" if step == "trial" else "Pi"
@@ -158,14 +158,14 @@ def next_action(data, args):
                     f"  {cmd}resume {ident}\nIf exclusion is uncertain, keep both workers offline.")
         if step == "trial":
             first = "Keep the source offline. Pi can already answer messages."
-            action = f"To verify and enable autostart, run\n  {cmd}finish {ident}\nTo roll back, run {cmd}exclude {ident}."
+            action = f"To verify and enable autostart, run\n  {cmd}finish {ident}\nTo roll back, run\n  {cmd}exclude {ident}"
         else:
             if args.action == "rollback":
                 first = ("Keep Pi excluded. Start only the original standalone worker using its original supervisor. "
                          "If already running, leave it running.")
             else:
-                first = (f"Keep Pi excluded. If the source is still offline, run {cmd}rollback {ident} "
-                         "--destination-excluded and follow only the new instructions.\n"
+                first = (f"Keep Pi excluded. If the source is still offline, run this and follow only the new instructions\n"
+                         f"  {cmd}rollback {ident} --destination-excluded\n"
                          "Use the command below only if the original worker is already running.")
             action = f"To verify the original worker's reply, run\n  {cmd}verify-return {ident}"
         return (f"{first}\nOn the owner's device, check the relay and send once in a new thread. "
@@ -173,10 +173,10 @@ def next_action(data, args):
                 f"Wait for one reply containing only the code. {action}")
     if step == "complete":
         transfer = " and source.json" if "owner_grant" in data else ""
-        return (f"Keep the original worker excluded. Check Pi with buzz-server status {ident}.\n"
+        return (f"Keep the original worker excluded. Check Pi with\n  buzz-server status {ident}\n"
                 f"In {data['account']}'s home, secure or retire the transfer copy at ~/.buzz-server-adopt/{ident}/identity.key{transfer} "
                 "and any backups. Keep Pi's managed key intact and the original host's key available for rollback.\n"
-                f"If you need to return to the original, first run {cmd}exclude {ident}.")
+                f"If you need to return to the original, first run\n  {cmd}exclude {ident}")
     if step == "excluded":
         return ("Keep the source stopped. Review retained Pi work and independently prevent all destination copies "
                 f"from running. If exclusion is certain, run\n  {cmd}rollback {ident} --destination-excluded")
@@ -184,8 +184,8 @@ def next_action(data, args):
         return ("Keep Pi offline. Reconcile retained work privately and revoke unused access. "
                 "The dedicated account, keys, sign-ins and sessions remain.")
     if step in {"enabling", "retiring"}:
-        return f"Keep the other worker excluded. Recheck the interrupted step with {cmd}resume {ident}."
-    return f"Keep both workers offline if exclusion is uncertain. Continue with {cmd}resume {ident}."
+        return f"Keep the other worker excluded. Recheck the interrupted step with\n  {cmd}resume {ident}"
+    return f"Keep both workers offline if exclusion is uncertain. Continue with\n  {cmd}resume {ident}"
 
 
 def render(data):
@@ -196,28 +196,31 @@ def render(data):
     title = data.get("last_verified", "Preview passed · destination vacant · no reservation")
     if data.get("stop_requested"):
         title = "Stop requested · verify the service before retrying"
-    lines = [f"{data['id']} · {title}",
-             f"  Standalone {config.HARNESS_NAMES[data['source_harness']]} → Pi as {data['account']}",
-             f"  Buzz key  {data['identity']}"]
+    report = terminal.Report(f"{data['id']} · {title}", "warning" if data.get("stop_requested") else "heading")
+    report.line(f"Standalone {config.HARNESS_NAMES[data['source_harness']]} → Pi as {data['account']}")
+    report.field("Buzz key", data["identity"])
     if step == "preview":
-        policy = data["sender_policy"]
-        access = {"owner-only": "owner and verified same-owner agents",
-                  "allowlist": f"owner, verified same-owner agents and {policy['allowlist_count']} listed keys",
-                  "anyone": "any eligible sender in joined channels"}
-        lines += [f"  Owner     {data['owner']}", f"  Channel   {data['channel']}",
-                  f"  Senders   {policy['mode']} ({access[policy['mode']]})",
-                  f"  Pi sessions by {data['session_policy']} · automatic core memory injection {'on' if data['memory_enabled'] else 'off'}", "",
-                  "Matched the transferred key and source record against your key, relay, owner, profile and sender policy.",
-                  "The original prompt, files, memory, sessions, tools and credentials stay behind.",
-                  "Pi uses your new prompt and needs fresh sign-in. The live profile check happens before startup.",
-                  pi.WARNING]
+        report.field("Owner", data["owner"])
+        report.field("Channel", data["channel"])
+        report.field("Senders", terminal.sender_access(data["sender_policy"]))
+        report.line(f"Pi sessions by {data['session_policy']}")
+        report.line(f"Automatic core memory injection {'on' if data['memory_enabled'] else 'off'}")
+        report.section("What changes")
+        report.line("Matched the transferred key and source record against your key, relay, owner, profile and sender policy.")
+        report.line("The original prompt, files, memory, sessions, tools and credentials stay behind.")
+        report.line("Pi uses your new prompt and needs fresh sign-in. The live profile check happens before startup.")
+        report.line(pi.WARNING, "warning")
     if "owner_grant" in data:
-        lines += ["", data["warning"]]
+        report.line(data["warning"], "warning")
         if step == "preview":
-            lines.append("Proceed only if you trust this host, account and Pi tools with that authority.")
+            report.line("Proceed only if you trust this host, account and Pi tools with that authority.")
     if "reply_event" in data:
-        lines.append(f"  Signed reply  {data['reply_event']}")
+        report.field("Signed reply", data["reply_event"])
     if "receipt" in data:
-        lines += ["", f"  Attempt   {data['attempt']}", f"  Destination fingerprint  {data['destination'][:16]}",
-                  "Last recorded on this host. Check the service and other copies separately."]
-    return "\n".join([*lines, "", data["next"]])
+        report.section("Receipt")
+        report.field("Attempt", data["attempt"])
+        report.field("Destination fingerprint", data["destination"][:16])
+        report.line("Last recorded on this host. Check the service and other copies separately.")
+    report.section("Next steps")
+    report.line(data["next"])
+    return report

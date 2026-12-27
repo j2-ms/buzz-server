@@ -7,7 +7,6 @@ import re
 import shutil
 import struct
 import stat
-import sys
 import tempfile
 import time
 
@@ -18,6 +17,7 @@ from .account_commands import Commands
 from .account_deployment import Deployment, SUFFIX as DEPLOYMENT_SUFFIX
 from .account_supervisor import AccountSystemd
 from .supervisor import service_warnings
+from .terminal import notice
 from .errors import Error
 from .runtime import SELECTED_REQUIREMENT, STARTUP_EXIT, check_harness
 from .storage import _unique_keys, read_json, read_private, write_json
@@ -43,6 +43,11 @@ EXIT_STAGE[str(STARTUP_EXIT["local_setup_refused"])] = "local_setup"
 
 def render_startup(data):
     report = data["startup"]
+    # A failed unit can remain in that state after a verified stop. Its
+    # previous failure is not a request to retry or to bypass a pending edit.
+    if data["desired"] == "stopped" and data["service_state"] == "failed" and report["failure_stage"]:
+        yield f"Previous startup failure [{report['failure_stage']}] (historical).", None
+        return
     profile = {
         "confirmed": "Profile publication confirmed.",
         "unconfirmed": "Profile publication unconfirmed.",
@@ -50,42 +55,48 @@ def render_startup(data):
     }
     runtime = ("Local runtime process observed." if data["runtime_started"]
                else "Local runtime readiness unobserved.")
-    lines = [profile[report["profile"]], runtime]
+    yield profile[report["profile"]], "warning" if report["profile"] == "unconfirmed" else None
+    yield runtime, None
     if report["failure_stage"]:
         stage = report["failure_stage"]
-        lines.append(f"Startup stage [{stage}]. {STARTUP_ACTIONS[stage]}")
+        yield f"Startup stage [{stage}]. {STARTUP_ACTIONS[stage]}", "warning"
         if stage in {"local_setup", "local_runtime"} and (data.get("configuration", {}).get("sender_policy") or {}).get("mode") == "selected":
-            lines.append(SELECTED_REQUIREMENT)
+            yield SELECTED_REQUIREMENT, None
     if report["retry"] == "pending":
-        lines.append(f"Systemd is retrying within its startup limit. Run buzz-server stop {data['id']} to cancel.")
+        yield f"Systemd is retrying within its startup limit. To cancel, run\n  buzz-server stop {data['id']}", "progress"
     elif report["retry"] == "ended":
-        lines.append(f"Automatic retries ended. After correction, run buzz-server start {data['id']}.")
+        yield f"Automatic retries ended. After correction, run\n  buzz-server start {data['id']}", None
     elif report["retry"] == "waiting":
-        lines.append("The local readiness check has yet to complete.")
+        yield "The local readiness check has yet to complete.", "progress"
     elif report["retry"] == "unobserved" and data["desired"] == "running":
-        lines.append("The installed worker does not report local readiness.")
-    return lines
+        yield "The installed worker does not report local readiness.", "warning"
 
 
 def render_diagnostics(status):
-    lines = []
-    for stage, entry in status.items():
+    """Leave historical observations neutral, including past failures."""
+    for stage in ("worker", "relay", "harness"):
+        entry = status[stage]
         outcome = entry["outcome"].replace("_", " ")
         when = entry["observed_at"]
         if when is None:
-            lines.append(f"No {stage} observation available." if outcome == "unknown"
-                         else f"{stage.capitalize()}: {outcome}.")
+            yield (f"No {stage} observation available." if outcome == "unknown"
+                   else f"{stage.capitalize()}: {outcome}."), None
         else:
             stamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(when))
             age = ", historical" if entry["stale"] else ""
-            lines.append(f"{stage.capitalize()}: {outcome} ({stamp}{age}).")
+            tone = None
+            if not entry["stale"]:
+                if entry["outcome"] in {"ready", "connected", "admitted"}:
+                    tone = "ready"
+                elif entry["outcome"] in {"disconnected", "connection_failed", "refused", "failed", "authorization_failed"}:
+                    tone = "warning"
+            yield f"{stage.capitalize()}: {outcome} ({stamp}{age}).", tone
     relay = status["relay"]
     if relay["outcome"] in {"disconnected", "connection_failed", "refused"} and not relay["stale"]:
-        lines.append("Check relay connectivity and admission for this agent.")
+        yield "Check relay connectivity and admission for this agent.", None
     harness = status["harness"]
     if harness["outcome"] != "unknown" and not harness["stale"]:
-        lines.append("Check the harness and provider setup. For expired access, stop the agent before renewing authorization.")
-    return lines
+        yield "Check the harness and provider setup. For expired access, stop the agent before renewing authorization.", None
 
 
 def invocation(state):
@@ -123,9 +134,28 @@ def guard_edits(doc, op):
         raise Error("configuration_incomplete", "Retry profile set from the operator terminal with the same profile or supply a complete configuration.")
     if doc.get("owner_change_pending") and op not in {"owner", "stop", "delete", "show", "status"}:
         raise Error("enrollment_incomplete", "Retry owner enroll or run owner clear before starting or changing the worker.")
-    # Permit grant repair while stopped, keeping the policy retry mandatory before start.
-    if doc.get("sender_policy_pending") and op not in {"configure", "owner", "stop", "delete", "show", "status"}:
+    pending = doc.get("sender_policy_pending")
+    if isinstance(pending, dict):
+        if op not in {"senders", "stop", "delete", "show", "status"}:
+            raise Error("configuration_incomplete", "Finish the approved sender change before starting or editing.\n"
+                        f"  buzz-server senders {doc['id']}")
+    # Older full configuration changes still require the original file.
+    elif pending and op not in {"configure", "owner", "stop", "delete", "show", "status"}:
         raise Error("configuration_incomplete", f"Retry the original buzz-server configure {doc['id']} --config PATH command before starting or changing the worker.")
+
+
+def valid_sender_edit(doc):
+    pending = doc.get("sender_policy_pending", True)
+    if pending is True:
+        return True
+    return (isinstance(pending, dict) and set(pending) == {"owner", "sender_policy", "configuration", "previous_desired"}
+            and pending["previous_desired"] in ("running", "stopped")
+            and doc.get("desired") == "stopped" and type(doc.get("revision")) is int and doc["revision"] > 1
+            and not {"owner_change_pending", "profile_change_pending", "iron_pending"}.intersection(doc)
+            and all(isinstance(pending[k], str) and re.fullmatch("[0-9a-f]{64}", pending[k])
+                    for k in ("owner", "configuration"))
+            and all(doc.get(k, pending["owner"]) == pending["owner"] for k in ("selected_owner", "enrolled_owner"))
+            and config.valid_sender_policy(pending["sender_policy"], owner=pending["owner"]))
 
 
 def load(bindings, ident):
@@ -184,7 +214,7 @@ def load(bindings, ident):
                                                       or not re.fullmatch("[0-9a-f]{64}", value["profile_change_pending"]))
             or "enrolled_owner" in value and (not isinstance(value["enrolled_owner"], str)
                                               or not re.fullmatch("[0-9a-f]{64}", value["enrolled_owner"]))
-            or value.get("sender_policy_pending", True) is not True
+            or not valid_sender_edit(value)
             or "reply_observation" in value and not valid_reply_observation(value["reply_observation"])
             or type(value["version"]) is not int or value["version"] != 1 or value["id"] != ident
             or value["phase"] not in {"creating", "ready", "deleting", "unit_removed", "deleted"}
@@ -241,7 +271,8 @@ class Lifecycle:
 
     def target(self, operation, request=None, *, stdin=None, terminal=False, selection=None):
         if operation not in {"install", "apply", "desired", "status", "inference", "delete", "principal", "enroll",
-                             "profile-show", "profile-set", "charter-check", "selection-check"}:
+                             "profile-show", "profile-set", "charter-check", "selection-check",
+                             "senders-check", "senders-set"}:
             raise ValueError("unknown target operation")
         # Private prompts/configuration travel on stdin, never process argv.
         request_source = repr(request or {}) if terminal or operation == "install" else "json.loads(sys.stdin.buffer.read(524289))"
@@ -263,11 +294,11 @@ class Lifecycle:
             data = json.loads(result, object_pairs_hook=_unique_keys)
             if not isinstance(data, dict):
                 raise ValueError()
-            if (operation in {"apply", "selection-check"} and request and
+            if (operation in {"apply", "selection-check", "senders-check"} and request and
                     config.sender_policy(request.get("config", request))["mode"] == "selected"
                     and set(data) == {"unsupported_selection"} and data["unsupported_selection"] is True):
                 raise Error("unsupported_runtime", SELECTED_REQUIREMENT)
-            if operation in {"install", "desired", "delete", "enroll", "profile-set", "selection-check"}:
+            if operation in {"install", "desired", "delete", "enroll", "profile-set", "selection-check", "senders-set"}:
                 field = "installed" if operation == "install" else "applied"
                 if set(data) != {field} or data[field] is not True:
                     raise ValueError()
@@ -310,7 +341,7 @@ class Lifecycle:
                             shutil.copyfileobj(source, destination, 65536)
                 if missing:
                     if not structured:
-                        print("Acquiring missing pinned dedicated-worker tools: " + ", ".join(missing) + ".", file=sys.stderr)
+                        notice("Acquiring missing pinned dedicated-worker tools: " + ", ".join(missing) + ".")
                     acquired = sub / "acquired"
                     acquired.mkdir(mode=0o700)
                     if not structured and dependencies.interactive():
@@ -482,7 +513,10 @@ class Lifecycle:
         kind = doc.get("harness", "goose")
         prompt_source = "approved_snapshot" if deployment["prompt_revision"] else "agent_configuration"
         options = {**config.bridge_options(doc), "sender_policy": config.sender_summary(doc)}
-        if doc.get("sender_policy_pending"):
+        guided_edit = isinstance(doc.get("sender_policy_pending"), dict)
+        if guided_edit:
+            options["sender_policy"] = None
+        elif doc.get("sender_policy_pending"):
             options = dict.fromkeys(options)
         return {"id": doc["id"], "identity": doc["identity"], "revision": doc["revision"],
                 "desired": doc["desired"], "service_state": state["ActiveState"], "service_result": state.get("Result", "unknown"),
@@ -503,6 +537,7 @@ class Lifecycle:
                 "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
                 **({"resource_limits": verified_limits or resource_limits.report(self.supervisor, state)}
                    if self.supervisor.limits or resource_limits.resource_exit(state) else {}),
+                **({"senders_pending": True} if guidance and guided_edit else {}),
                 **(service_warnings(doc, state) if guidance else {}),
                 **({"iron": iron.report(doc, state)} if "iron" in doc else {})}
 
@@ -758,7 +793,7 @@ class Lifecycle:
             self.commands.authenticate()
             self.stop(doc)
             note_setup(self.bindings.store, doc, "done")
-            return self.view(doc)
+            return self.view(doc, guidance=not getattr(args, "json", True))
         if op == "configure":
             candidate, prompt = self.configuration(doc, args.config)
             if "enrolled_owner" in doc and doc["enrolled_owner"] != candidate["owner"]:

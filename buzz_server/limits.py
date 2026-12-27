@@ -2,7 +2,7 @@
 import os
 import re
 
-from . import hold, resource_limits as resources
+from . import hold, resource_limits as resources, terminal
 from .account_supervisor import AccountSystemd, conflict
 from .errors import Error
 from .storage import agent_id
@@ -186,37 +186,41 @@ def alerts(data, *, verbose=False, show_command=True):
 
 def render(data, *, verbose=False):
     if "pending" in data:
-        return (f"{data['id']} · Interrupted change\nPrevious request · {summary(data['previous'])}\n"
-                f"Pending request · {summary(data['pending'])}\n"
-                f"Installation unconfirmed. Finish the change with\n  {data['next']}")
+        report = terminal.Report(f"{data['id']} · Interrupted change", "warning")
+        report.field("Previous request", summary(data["previous"]))
+        report.field("Pending request", summary(data["pending"]))
+        report.line(f"Installation unconfirmed. Finish the change with\n  {data['next']}")
+        return report
     info = data["resource_limits"]
     ident = data["id"]
-    lines = [f"{ident} · {data['service_state']}"]
+    report = terminal.Report(f"{ident} · {data['service_state']}")
     if "changed" in data:
-        lines.append("Limits saved. The agent stays stopped." if data["changed"] else "Limits unchanged.")
+        report.line("Limits saved. The agent stays stopped." if data["changed"] else "Limits unchanged.")
     rows = []
     for key, name in resources.NAMES.items():
         requested = display(key, info["requested"][key]) if key in info["requested"] else "default"
         effective = display(key, info["effective"].get(key)) if data["service_state"] == "active" else "—"
         rows.append((name if name == "CPU" else name.capitalize(), requested, effective))
     width = max(13, max(len(requested) for _, requested, _ in rows) + 2)
-    lines += ["", f"{'':8}{'Requested':<{width}}Effective"]
-    lines.extend(f"{name:<8}{requested:<{width}}{effective}" for name, requested, effective in rows)
-    lines.append("")
+    report.section(f"{'':8}{'Requested':<{width}}Effective")
+    for name, requested, effective in rows:
+        report.line(f"{name:<8}{requested:<{width}}{effective}")
+    report.line("")
+    for warning in alerts(data, show_command=False):
+        report.line(warning, "warning")
     if info["enforcement"] == "verified":
-        lines.append("Requested limits verified for the worker and its children.")
+        report.line("Requested limits verified for the worker and its children.", "ready")
     if info["unit"] != info["effective"] or (verbose and info["unit"]):
-        lines.append("Service cgroup · " + summary(info["unit"]))
-        lines.append("Parent limits can lower the effective ceiling. Capacity is shared.")
+        report.field("Service cgroup", summary(info["unit"]))
+        report.line("Parent limits can lower the effective ceiling. Capacity is shared.")
     if info["unavailable"]:
-        lines.append("Unavailable or unreadable · " + ", ".join(resources.NAMES[k] for k in info["unavailable"]))
-    lines.extend(alerts(data, show_command=False))
+        report.field("Unavailable or unreadable", ", ".join(resources.NAMES[k] for k in info["unavailable"]))
     if info["enforcement"] in {"mismatch", "unverified", "unavailable"}:
         if data["service_state"] == "active":
-            lines.append(f"To stop this agent and disable automatic starts, run\n  buzz-server stop {ident}")
-        lines.append("Ask the host administrator to check cgroup v2 before starting.")
+            report.line(f"To stop this agent and disable automatic starts, run\n  buzz-server stop {ident}")
+        report.line("Ask the host administrator to check cgroup v2 before starting.")
     elif data["service_state"] != "active":
-        lines.append(f"Check live limits after the next start\n  buzz-server limits show {ident}")
+        report.line(f"Check live limits after the next start\n  buzz-server limits show {ident}")
     if verbose:
-        lines.append("100% is one CPU. Tasks include threads. Swap is separate from memory.")
-    return "\n".join(lines)
+        report.line("100% is one CPU. Tasks include threads. Swap is separate from memory.")
+    return report

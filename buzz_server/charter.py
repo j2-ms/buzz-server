@@ -11,6 +11,7 @@ from .account_deployment import digest
 from .errors import Error
 from .rollout import Rollout, require
 from .storage import Store, atomic, private_dir
+from .terminal import notice
 
 
 KIND = "charter"
@@ -169,7 +170,7 @@ class Charter:
 
     def _progress(self, message):
         if not self.args.json and sys.stderr.isatty():
-            print(message, file=sys.stderr, flush=True)
+            notice(message)
 
     def _recheck(self):
         self._approval()

@@ -33,12 +33,12 @@ def render(data):
     ident = data["id"]
     if "hold" not in data:
         return (f"{ident} released. The service is installed, stopped and disabled.\n"
-                f"When ready, run buzz-server start {ident}.")
+                f"When ready, run\n  buzz-server start {ident}")
     return (f"{ident} is on hold. No processes remain in the service cgroup.\n"
             "The unit is removed. Managed starts and restarts are blocked.\n"
             "The account, keys, sign-ins, private data and external access remain. "
             "Processes outside the service were not checked.\n"
-            f"To restore the service without starting it, run buzz-server release {ident}.")
+            f"To restore the service without starting it, run\n  buzz-server release {ident}")
 
 
 def unverified(doc):

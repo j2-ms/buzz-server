@@ -72,8 +72,10 @@ buzz-server setup
 
    **Want only your own key or one coordinator to wake Scout?** The default
    also admits verified agents you own. Press Enter to leave Scout stopped,
-   [configure selected senders](quickstart.md#sender-policy) and confirm the
-   key count in `buzz-server status scout` before resuming.
+   then run `buzz-server senders scout`. Choose [`selected`](quickstart.md#sender-policy).
+   Paste the coordinator's public key, or press Enter without adding any
+   keys for just the owner. Confirm the key count in `buzz-server status scout`
+   before resuming with `buzz-server setup scout`.
 
    **Sharing the host?** To [set resource limits](limits.md) before the
    first start, press Enter here. Agree on a budget with the administrator,

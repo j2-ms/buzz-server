@@ -5,6 +5,7 @@ import shlex
 from .recovery_deployment import add_route_options
 from .recovery_record import STEPS
 from .storage import agent_id
+from .terminal import Report
 
 
 def register(commands, parser):
@@ -112,7 +113,7 @@ def next_action(data, args=None):
     if step == "saved":
         return ("Keep the source excluded. Transfer the two backups separately over authenticated encrypted channels.\n"
                 f"On the clean host, run\n  {cmd}rehearse {ident} --account ACCOUNT --backup operator.json --check {data['check']}\n"
-                f"After successful cutover, see {cmd}retire --help to close the rollback window.")
+                f"After successful cutover, see how to close the rollback window\n  {cmd}retire --help")
     if step == "rehearsed":
         route = (" --proxy URL --destination HOST --ca FILE --egress-restricted --iron-authorized"
                  if data["iron_required"] else "")
@@ -121,14 +122,15 @@ def next_action(data, args=None):
     if step in ("restored", "rolled_back"):
         other = "source" if step == "restored" else "destination"
         setup = ("Check fresh Iron authorization and direct egress restrictions. Keep provider credentials on Iron."
-                 if data["iron_required"] else f"Check Pi access and model selection with buzz-server inference configure {ident}.")
+                 if data["iron_required"] else f"Check Pi access and model selection with\n  buzz-server inference configure {ident}")
         return (f"{setup}\nAfter excluding the {other} and all other copies, run\n"
                 f"  {cmd}start {ident} --{other}-excluded --access-ready")
     if step == "starting":
-        return (f"Check buzz-server status {ident}. To observe without starting again, run {cmd}resume {ident}.\n"
-                f"If startup failed, run buzz-server stop {ident} before retrying recover start.")
+        return (f"Check the service\n  buzz-server status {ident}\n"
+                f"To observe without starting again, run\n  {cmd}resume {ident}\n"
+                f"If startup failed, stop before retrying recover start\n  buzz-server stop {ident}")
     if step == "trial":
-        route = (f"\nAfter matching the fresh request in Iron, run buzz-server iron verify {ident} --confirm {data['invocation']}."
+        route = (f"\nAfter matching the fresh request in Iron, run\n  buzz-server iron verify {ident} --confirm {data['invocation']}"
                  if data["iron_required"] else "")
         return (f"As the owner, mention only this agent in Buzz and send\n  Reply in this thread with only this code {data['challenge']}\n"
                 f"Wait for the reply.{route}\nTo check the signed thread and enable autostart, run\n  {cmd}finish {ident}")
@@ -140,10 +142,10 @@ def next_action(data, args=None):
                 f"On the held host, run\n  {cmd}retire {ident} --proof complete.json --confirm-complete")
     if step == "retired":
         return ("Keep this copy offline. Secure retained keys, sessions and backups and review external access.\n"
-                f"To remove it from management while retaining private data, run buzz-server delete {ident}.")
+                f"To remove it from management while retaining private data, run\n  buzz-server delete {ident}")
     if step == "returned":
-        return f"Keep all backups offline. When ready, run buzz-server start {ident}."
-    return f"Keep both copies offline. Continue the interrupted step with {cmd}resume {ident}."
+        return f"Keep all backups offline. When ready, run\n  buzz-server start {ident}"
+    return f"Keep both copies offline. Continue the interrupted step with\n  {cmd}resume {ident}"
 
 
 def render(data):
@@ -151,32 +153,40 @@ def render(data):
     if step == "checked":
         return (f"{ident} · Destination available under {data['account']} · Pi prerequisites checked\n"
                 "No reservation made. Keep this account empty. Check transfer, fencing and rollback access.\n"
-                f"On the source, run buzz-server recover capture {ident} --output review")
+                f"On the source, run\n  buzz-server recover capture {ident} --output review")
     if step == "captured":
         return (f"{ident} · Review the private config.json and prompt.txt before approving them.\n"
-                f"Next, run {data['next']}")
+                f"Next, run\n  {data['next']}")
     title = data.get("last_verified") or {"preview": "Ready for backup · no downtime yet",
                                         "rehearsed": "Rehearsal passed · nothing installed"}[step]
     counts = data["state"]
     details = ["Pi", "Iron required" if data["iron_required"] else "direct provider setup",
                "approved snapshot" if data["approved_snapshot"] else "configured prompt"]
-    lines = [f"{ident} · {title}", f"  {' · '.join(details)}", f"  Buzz key  {data['identity']}",
-             f"  {counts['files']:,} files · {counts['sessions']:,} Pi sessions · {counts['bytes']:,} bytes"]
+    report = Report(f"{ident} · {title}")
+    report.line(" · ".join(details))
+    report.field("Buzz key", data["identity"])
+    report.line(f"{counts['files']:,} files · {counts['sessions']:,} Pi sessions · {counts['bytes']:,} bytes")
     if "requested_limits" in data:
         from .limits import summary
-        lines.append("  Requested limits · " + summary(data["requested_limits"]))
+        report.field("Requested limits", summary(data["requested_limits"]))
     if step == "preview":
-        lines.extend(["", "Includes the Buzz identity, configuration, visible work and supported Pi sessions.",
-                      "Excludes hidden work, sign-ins, settings, extensions and other harness state.",
-                      "Review work and sessions for secrets. Backup stops the agent and blocks managed restarts."])
+        report.section("Backup contents")
+        report.line("Includes the Buzz identity, configuration, visible work and supported Pi sessions.")
+        report.line("Excludes hidden work, sign-ins, settings, extensions and other harness state.")
+        report.line("Review work and sessions for secrets. Backup stops the agent and blocks managed restarts.", "warning")
     if step == "saved":
-        lines += ["", "Operator  " + argument(data["operator_backup"]), "Agent     " + data["agent_backup"],
-                  "Keep identity.key under the dedicated account. Both backups are private and unencrypted."]
+        report.section("Backups")
+        report.field("Operator", argument(data["operator_backup"]), literal=True)
+        report.field("Agent", data["agent_backup"], literal=True)
+        report.line("Keep identity.key under the dedicated account. Both backups are private and unencrypted.", "warning")
     if step == "excluded":
-        lines += ["", "Proof  " + argument(data["proof"]), "The account, keys, sessions, work and external access remain."]
+        report.field("Proof", argument(data["proof"]), literal=True)
+        report.line("The account, keys, sessions, work and external access remain.")
     if step == "complete":
-        lines.append("  Signed reply  " + data["reply_event"])
-        lines.append("  Proof  " + argument(data["proof"]))
+        report.field("Signed reply", data["reply_event"])
+        report.field("Proof", argument(data["proof"]), literal=True)
     if "receipt" in data:
-        lines += ["", f"Last recorded on this {data['role']}. Check live state separately with buzz-server status {ident}."]
-    return "\n".join([*lines, "", data["next"]])
+        report.line(f"Last recorded on this {data['role']}. Check live state separately with\n  buzz-server status {ident}")
+    report.section("Next steps")
+    report.line(data["next"])
+    return report

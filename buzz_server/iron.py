@@ -189,9 +189,9 @@ def render(data):
     if token := route["invocation"]:
         if not route["verified"]:
             lines.extend(["Match a fresh Pi request to an Iron audit entry showing credential injection.",
-                          f"Once confirmed, run buzz-server iron verify {ident} --confirm {token}"])
+                          f"Once confirmed, run\n  buzz-server iron verify {ident} --confirm {token}"])
     elif data["service_state"] == "inactive":
-        lines.append(f"After checking network policy, run buzz-server start {ident}.")
+        lines.append(f"After checking network policy, run\n  buzz-server start {ident}")
     else:
-        lines.append(f"Check worker readiness with buzz-server status {ident}.")
+        lines.append(f"Check worker readiness with\n  buzz-server status {ident}")
     return "\n".join(lines)

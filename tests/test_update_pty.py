@@ -127,9 +127,10 @@ class UpdatePtyTests(unittest.TestCase):
                 self.assertEqual([json.loads(x) for x in (base / 'dispatch').read_text().splitlines()], [[expected, argv]])
                 self.assertEqual(release.manifest(prefix)['version'], expected)
                 self.assertEqual(output.count(b'[y/N]'), 0 if scenario in ('json', 'noTTY') else 1)
-                warning = b'Update not applied; continuing with Buzz Server 1.0.0. Run buzz-server update to retry.'
+                warning = b'Update not applied. Continuing with Buzz Server 1.0.0.'
                 self.assertEqual(output.count(warning), int(scenario == 'failure'))
                 if scenario == 'failure':
+                    self.assertIn(b'  buzz-server update', output.splitlines())
                     self.assertLess(output.index(warning), output.index(b'"dispatched": "scout"'))
                     self.assertNotIn(b'Activating Buzz Server', output)
                 if scenario == 'accept':

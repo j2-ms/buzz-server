@@ -14,6 +14,7 @@ from . import fleet, monitor_timer
 from .errors import Error
 from .monitor_transport import endpoint
 from .storage import agent_id, atomic, private_dir, read_private
+from .terminal import notice
 
 
 LIMIT = 160 * 1024
@@ -79,13 +80,13 @@ def from_file(path):
 
 def wizard(args):
     def ask(label):
-        print(label, file=sys.stderr, end=" ", flush=True)
+        notice(label, kind="question")
         line = sys.stdin.readline()
         if not line:
             raise Error("usage", "Setup cancelled. No monitoring settings changed.")
         return line.strip()
 
-    print("Choose the names receivers may see. Leave an agent blank to skip it.", file=sys.stderr)
+    notice("Choose the names receivers may see. Leave an agent blank to skip it.", kind="heading")
     args.host = alias(ask("Public name for this host?"))
     args.through = args.deadlines = args.id = None
     args.attention = False

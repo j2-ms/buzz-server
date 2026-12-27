@@ -277,7 +277,9 @@ before changing session or memory settings.
 
 An older worker may lack support for [selected senders](quickstart.md#sender-policy).
 Upgrade the worker while it is stopped before applying that policy. A
-worker rollback must preserve the configured restriction. Keep the
+worker rollback must preserve the configured restriction. Finish any
+interrupted `buzz-server senders ID` edit before changing CLI versions.
+Older releases cannot interpret this pending change. Keep the
 current CLI to manage [resource limits](limits.md), adoption and
 [permanent local removal](purge.md) records. Downgrading the CLI cannot
 restore files removed with `purge`.

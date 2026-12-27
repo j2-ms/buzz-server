@@ -1,12 +1,14 @@
 """Color and spacing are additional cues. Copy lines stay machine-readable."""
 import contextlib
 import io
+import json
 import os
 import re
+import shlex
 import unittest
 from unittest.mock import patch
 
-from buzz_server import cli, terminal
+from buzz_server import cli, first_reply, terminal
 
 
 class Screen(io.StringIO):
@@ -41,6 +43,248 @@ class TerminalTests(unittest.TestCase):
                     for row in visible.splitlines()[:-3]:
                         self.assertLessEqual(len(row), columns)
                     self.assertEqual(formatted.splitlines()[-3:], [line, long_command, custom])
+
+    def test_wrapped_thread_warning_has_one_mark_and_resets_before_the_command(self):
+        warning = first_reply._advice(None, {"id": "hollis"}, 0, "unverified")
+        prose, command = warning.split("\n")
+        for width in (44, 80):
+            message = terminal.cue(warning, "warning", width=width)
+            highlighted, rest = message.split("\x1b[0m")
+            self.assertTrue(highlighted.startswith("\x1b[1;33m! "))
+            self.assertGreater(len(highlighted.splitlines()), 1)
+            self.assertTrue(all(line.startswith("  ") and len(line) <= width for line in highlighted.splitlines()[1:]))
+            self.assertEqual(" ".join(highlighted.removeprefix("\x1b[1;33m! ").split()), prose)
+            self.assertEqual(rest, "\n" + command)
+            self.assertEqual(command, "  buzz-server status hollis")
+            with patch.dict(os.environ, NO_COLOR=""):
+                self.assertEqual(terminal.cue(warning, "warning", width=width), terminal.wrap(warning, width=width))
+
+    def test_plain_sender_choices_align_continuations_with_the_explanation(self):
+        with patch.dict(os.environ, COLUMNS="44", TERM="dumb"):
+            terminal.choices({"selected": "Owner plus the keys you enter. Enter none for just the owner.",
+                              "owner-only": "Owner and all verified same-owner agents."})
+        rows = self.out.getvalue().splitlines()
+        self.assertEqual(rows[0].index("Owner"), rows[1].index("Enter none"))
+        self.assertTrue(all(len(row) <= 44 for row in rows))
+
+    def test_guides_start_at_the_shell_prompt_and_keep_gaps_between_steps(self):
+        for stage, heading in (("new", "Over to Buzz."), ("resumed", "Continue checking")):
+            with self.subTest(stage=stage), terminal.session(verbose=False):
+                self.out.seek(0)
+                self.out.truncate()
+                first_reply._handoff("hollis", None, {"code": "honey-" + "d" * 16, "identity": "ab" * 32}, stage, False)
+                self.assertTrue(self.out.getvalue().startswith("\x1b[1m" + heading))
+                if stage == "new":
+                    self.assertIn("\n\n\x1b[1;36mSend one mention", self.out.getvalue())
+                    self.assertIn("ab" * 32, self.out.getvalue().splitlines())
+                    self.assertIn("Reply with just honey-" + "d" * 16, self.out.getvalue().splitlines())
+
+    def test_verbose_status_sections_current_failures_and_plain_copy_lines(self):
+        worker = {"version": "1.0.0", "tools": {"buzz": {"version": "0.5.30"}}}
+        unknown = {"observed_at": None, "stale": False, "outcome": "unknown"}
+        signals = {"worker": {**unknown, "outcome": "ready", "observed_at": 12},
+                   "relay": {**unknown, "outcome": "refused", "observed_at": 13},
+                   "harness": {**unknown, "outcome": "authorization_failed", "observed_at": 10, "stale": True},
+                   "reply": {**unknown, "outcome": "signed_reply", "observed_at": 11, "stale": True}}
+        data = {"id": "hollis", "identity": "ab" * 32, "desired": "running", "service_state": "active",
+                "service_account": {"name": "buzz-hollis"}, "runtime_started": True, "check_pending": True,
+                "buzz_response_verified": False, "diagnostics": signals,
+                "startup": {"profile": "confirmed", "failure_stage": None, "retry": None},
+                "deployment": {"selected_worker": worker, "running_worker": worker, "prompt_revision": "cf" * 16},
+                "configuration": {"harness": "pi", "sender_policy": {"mode": "selected", "allowlist_count": 1},
+                                  "memory_enabled": False, "session_policy": "thread"}}
+        for columns in (44, 80):
+            with self.subTest(columns=columns), patch.dict(os.environ, COLUMNS=str(columns)):
+                for operation in ("status", "show"):
+                    text = cli.render(operation, data, verbose=True)
+                    for name in ("Service", "Worker observations", "Buzz reply", "Identity and access",
+                                 "Worker versions", "Instructions and sessions"):
+                        self.assertIn(f"\n\n\x1b[1;36m{name}\x1b[0m\n", text)
+                    self.assertIn("\x1b[1;32mWorker: ready", text)
+                    self.assertIn("\x1b[1;33m! Relay: refused", text)
+                    self.assertNotIn("! Harness:", text)
+                    self.assertIn("\x1b[1;33m! Pi can run", text)
+                    self.assertNotIn("✓", text)
+                    self.assertLess(text.index("Current check unfinished"), text.index("Previous check"))
+                    self.assertIn(data["identity"], text.splitlines())
+                    for command in ("check", "senders"):
+                        self.assertIn(f"  buzz-server {command} hollis", text.splitlines())
+                    visible = re.sub(r"\x1b\[[0-9;]*m", "", text)
+                    for line in visible.splitlines():
+                        if line != data["identity"]:
+                            self.assertLessEqual(len(line), columns, line)
+                for settings in ({"NO_COLOR": ""}, {"TERM": "dumb"}):
+                    with patch.dict(os.environ, settings):
+                        plain = cli.render("status", data, verbose=True)
+                        self.assertNotIn("\x1b", plain)
+                        self.assertIn("\n\nIdentity and access\n", plain)
+                        self.assertIn("  buzz-server senders hollis", plain.splitlines())
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertNotIn("\x1b", cli.render("status", data, verbose=True))
+
+    def test_failed_unit_after_a_stop_does_not_suggest_starting_during_a_sender_edit(self):
+        unknown = {"observed_at": None, "stale": True, "outcome": "unknown"}
+        data = {"id": "hollis", "identity": "ab" * 32, "desired": "stopped", "service_state": "failed",
+                "service_account": {"name": "buzz-hollis"}, "runtime_started": False, "senders_pending": True,
+                "diagnostics": dict.fromkeys(("worker", "relay", "harness", "reply"), unknown),
+                "buzz_response_verified": False, "startup": {"profile": "unconfirmed", "retry": "ended",
+                                                            "failure_stage": "profile_refused"},
+                "configuration": {"harness": "pi", "sender_policy": None,
+                                  "memory_enabled": False, "session_policy": "thread"}}
+        for command in ("status", "show"):
+            text = cli.render(command, data, verbose=True)
+            self.assertIn("Previous startup failure [profile_refused]", text)
+            self.assertNotIn("! Startup", text)
+            self.assertEqual([s for s in text.splitlines() if s.startswith("  buzz-server ")],
+                             ["  buzz-server senders hollis"])
+            unconfirmed = cli.render(command, {**data, "stop_unverified": True}, verbose=True)
+            self.assertEqual([s for s in unconfirmed.splitlines() if s.startswith("  buzz-server ")],
+                             ["  buzz-server stop hollis"])
+
+    def test_private_reviews_keep_keys_checksums_paths_and_commands_on_their_own_lines(self):
+        inputs = {"action": "verify", "id": "hollis", "purpose": "create",
+                  "config_path": "/tmp/example with spaces/private/input set/config.json",
+                  "profile": {"name": "Hollis", "about": "", "avatar": ""},
+                  "owner": "ab" * 32, "relay_host": "relay.example.test",
+                  "sender_policy": {"mode": "selected", "allowlist_count": 1},
+                  "session_policy": "thread", "memory_enabled": False, "defaults": [],
+                  "origin": {"kind": "local", "additions": 0}, "prompt_bytes": 10,
+                  "prompt_sha256": "01" * 32, "check": "02" * 32,
+                  "next": "buzz-server create hollis --account ACCOUNT --config 'path with spaces'"}
+        removal = {"step": "preview", "changed": False, "host": "fixture", "account": "buzz-hollis", "uid": 1001,
+                   "id": "hollis", "identity": "cd" * 32, "selected": {"key": 1}, "remaining": {"key": 1},
+                   "retained": ["Work files"], "outside_verification": ["Community messages"],
+                   "next": "buzz-server purge remove hollis --confirm-key " + "cd" * 32}
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                review = cli.render("inputs", inputs)
+                self.assertIn("\x1b[1;36mPrivate instructions\x1b[0m", review)
+                for field in ("owner", "prompt_sha256", "check"):
+                    self.assertIn(inputs[field], review.splitlines())
+                for field in ("config_path", "next"):
+                    self.assertIn("  " + inputs[field], review.splitlines())
+                preview = cli.render("purge", removal)
+                self.assertIn(removal["identity"], preview.splitlines())
+                self.assertIn("  " + removal["next"], preview.splitlines())
+                warning = preview.split("\x1b[1;33m! ")[-1].split("\x1b[0m")[0]
+                self.assertIn("Compare the full public key with a trusted record.", " ".join(warning.split()))
+
+    def test_terminal_does_not_style_literal_examples_or_profile_data(self):
+        for command, data in (("charter", {"action": "example", "manifest": {"text": "a long line " * 10}}),
+                              ("profile", {"profile": {"name": "untrusted\ntext"}}),
+                              ("account-plan", {"changes_applied": False})):
+            message = cli.render(command, data)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(message, cli.render(command, data))
+
+    def test_quoted_recovery_paths_and_json_fallback_are_literal_at_any_width(self):
+        directory = "/home/fixture/this operator's private recovery folder/a very long backup path with spaces"
+        data = {"id": "hollis", "identity": "ab" * 32, "last_verified": "Stopped",
+                "state": {"files": 3, "sessions": 1, "bytes": 4096}, "iron_required": False,
+                "approved_snapshot": False, "agent_backup": "~/.buzz-server-recovery/" + "cd" * 16,
+                "reply_event": "01" * 32, "next": "Keep the source offline."}
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                for step, label, name in (("saved", "operator_backup", "operator.json"),
+                                          ("excluded", "proof", "excluded.json"),
+                                          ("complete", "proof", "complete.json")):
+                    path = directory + "/" + name
+                    record = {**data, "step": step, label: path}
+                    rendered = cli.render("recover", record)
+                    self.assertIn(shlex.quote(path), rendered.splitlines())
+                    self.assertEqual(cli.render("unformatted", record), json.dumps(record, indent=2))
+        self.assertIsNone(cli.render("setup", {"message": None, "private": "SYNTHETIC-PRIVATE"}))
+
+    def test_help_highlights_only_group_headings_and_keeps_examples_plain(self):
+        parser = cli.parser()
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                with contextlib.redirect_stdout(Screen()) as out:
+                    parser.print_help()
+                formatted = out.getvalue()
+                self.assertTrue(formatted.startswith("usage: buzz-server "))
+                self.assertIn("\x1b[1;36mChange an agent\x1b[0m", formatted)
+                self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", formatted), parser.format_help())
+                captured = io.StringIO()
+                parser.print_help(file=captured)
+                self.assertEqual(captured.getvalue(), parser.format_help())
+
+    def test_doctor_and_limits_emphasize_the_warning_and_preserve_the_next_command(self):
+        doctor = {"service_account": {"name": "buzz-hollis"},
+                  "pi": {"pi": "1.10.0", "pi_acp": "0.0.36", "node": "24.10.0",
+                         "checks": {}, "account_access_checked": False}}
+        limits = {"id": "hollis", "service_state": "active",
+                  "resource_limits": {"requested": {"tasks": 16}, "unit": {"tasks": 32},
+                                      "effective": {"tasks": 32}, "unavailable": [],
+                                      "enforcement": "mismatch", "last_exit": None}}
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                report = cli.render("doctor", doctor, verbose=True)
+                self.assertIn("\x1b[1;33m! Pi can run shell commands", report)
+                self.assertIn("sandbox.\x1b[0m", report)
+                self.assertIn("  buzz-server doctor --account buzz-hollis --harness pi --check-access",
+                              report.splitlines())
+                table = cli.render("limits", limits)
+                self.assertIn("\x1b[1;36m        Requested", table)
+                self.assertIn("\x1b[1;33m! Resource limits differ", table)
+                self.assertIn("  buzz-server stop hollis", table.splitlines())
+
+    def test_source_review_identifies_unsupported_sender_modes_and_never_wraps_a_key(self):
+        data = {"step": "inspect", "id": "hollis", "blocked": ["sender_policy"], "identity": "cd" * 32,
+                "source_harness": "pi", "subscription": "mentions", "session_policy": "thread",
+                "memory_enabled": False, "sender_policy": {"mode": "nobody", "allowlist_count": 0},
+                "evidence": {"sender_policy": "unsupported"}, "extra_rules": [],
+                "declarations": {"state": "unknown"}, "signature_verified": False,
+                "grant_metadata": "absent", "prepared": False, "source_checked": False,
+                "next": "Review the source privately."}
+        with patch.dict(os.environ, COLUMNS="44"):
+            report = cli.render("adopt", data)
+            self.assertIn("\x1b[1;33m! hollis", report)
+            self.assertIn(data["identity"], report.splitlines())
+            self.assertIn("nobody", report)
+            self.assertIn("\x1b[1;36mLaunch evidence\x1b[0m", report)
+            self.assertIn("\x1b[1mUnsupported:\x1b[0m sender policy", report)
+            value = "a long unit declaration with spaces that would wrap in an ordinary paragraph"
+            data["declarations"] = {"state": "observed", "environment": {"EXAMPLE": value}, "unset": ["EXAMPLE"]}
+            lines = cli.render("adopt", data).splitlines()
+            self.assertIn("  EXAMPLE=" + value, lines)
+            self.assertIn("    Also listed in UnsetEnvironment", lines)
+
+    def test_long_sign_in_rows_and_recovery_instructions_keep_actions_together(self):
+        from buzz_server import recovery_cli
+        agent = {"id": "hollis", "identity": "ab" * 32, "account": "buzz-hollis", "step": "exited",
+                 "prior": "running", "service": "stopped", "harness": "goose", "deadline": "2027-01-01T12:00:00Z",
+                 "reason": None, "restart_available": True}
+        plan = {"action": "renew", "step": "status", "plan": "ab" * 10, "through": "2027-01-02",
+                "agents": [agent], "done": 0, "total": 1}
+        challenge = "reply-" + "ab" * 16
+        action = recovery_cli.next_action({"id": "hollis", "step": "trial", "challenge": challenge,
+                                           "iron_required": True, "invocation": "cd" * 16})
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                text = cli.render("maintain", plan)
+                self.assertIn("\x1b[1msetup exited\x1b[0m", text.splitlines())
+                self.assertIn(agent["identity"], text.splitlines())
+                self.assertIn("  buzz-server maintain renew confirm " + plan["plan"] +
+                              " hollis --verified --next YYYY-MM-DD", text.splitlines())
+                for line in action.splitlines():
+                    if line.startswith("  "):
+                        self.assertIn(line, terminal.wrap(action).splitlines())
+                owner_command = f"  buzz messages send --mention {agent['identity']} --content '{challenge}'"
+                self.assertEqual(terminal.cue(owner_command, "warning"), owner_command)
+                preview = cli.render("monitor", {"action": "enable", "timer": "active"})
+                self.assertIn("  buzz-server monitor status", preview.splitlines())
+
+    def test_stderr_notices_keep_prompts_and_copy_lines_on_their_stream(self):
+        terminal.notice("Apply this change? [y/N]", kind="question")
+        self.assertEqual(self.err.getvalue(), "\x1b[1m? Apply this change? [y/N]\x1b[0m ")
+        terminal.notice("Retry with\n  buzz-server update", kind="warning")
+        self.assertTrue(self.err.getvalue().endswith("\x1b[1;33m! Retry with\x1b[0m\n  buzz-server update\n"))
+        self.assertEqual(self.out.getvalue(), "")
+        with contextlib.redirect_stderr(io.StringIO()) as capture:
+            terminal.notice("Keep this original line." * 5)
+            terminal.progress("An interactive progress update.")
+        self.assertEqual(capture.getvalue(), "Keep this original line." * 5 + "\n")
 
     def test_distinct_progress_success_warning_error_and_question_with_ascii_fallback(self):
         terminal.progress("Found your signed mention.", kind="success")

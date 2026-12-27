@@ -3,11 +3,10 @@ import argparse
 from datetime import date
 import os
 import re
-import sys
 import time
 from types import SimpleNamespace
 
-from . import account_lifecycle, config, dependencies, fleet, identity, recovery_record, rollout
+from . import account_lifecycle, config, dependencies, fleet, identity, recovery_record, rollout, terminal
 from .account_commands import PAYLOAD_MODES
 from .account_deployment import digest
 from .accounts import Bindings
@@ -22,7 +21,7 @@ ACTIVE = ("stopping", "signing_in", "exited", "starting", "recording")
 REASONS = {
     "iron_required": "Renew on the Iron proxy host. Keep direct access blocked.",
     "shared_uid": "Check the shared dedicated account with the host administrator.",
-    "active_attempt": "Resolve the existing sign-in first. Check buzz-server maintain renew status.",
+    "active_attempt": "Resolve the existing sign-in first. Check\n  buzz-server maintain renew status",
     "worker_upgrade_required": "Unversioned worker. Use the single-agent sign-in procedure or review a worker upgrade.",
     "unavailable": "Check agent status, account, holds and interrupted operations before making a new plan.",
     "changed": "The agent or its service changed. Review current state before continuing.",
@@ -346,10 +345,10 @@ def _sign_in(store, args, queue, before, entry):
     # ours. A later confirmation may edit the reminder but cannot restart.
     result["setup"] = "unknown"
     queue.mark(ident, "signing_in", result=result)
-    print(f"{ident} is stopped. Complete private {config.HARNESS_NAMES[target.current['harness']]} setup. "
-          "The reminder stays until you confirm access.", file=sys.stderr, flush=True)
+    terminal.notice(f"{ident} is stopped. Complete private {config.HARNESS_NAMES[target.current['harness']]} setup. "
+                    "The reminder stays until you confirm access.", kind="heading")
     if target.current["harness"] == "pi":
-        print("Use /login, /model and /quit in Pi.", file=sys.stderr, flush=True)
+        terminal.notice("Use /login, /model and /quit in Pi.", kind="section")
     try:
         target.setup()
     except (Error, OSError, KeyboardInterrupt):
@@ -518,45 +517,55 @@ def render(data):
             state = "unreadable" if item["pending"] is None else f"{len(item['pending'])} outstanding"
             when = fleet.stamp(item["created"]) if item["created"] else ""
             lines.append(f"  {item['plan']}   {state}   {when}")
-        lines.append("Run buzz-server maintain renew status PLAN or start with buzz-server maintain renew preview.")
+        lines.append("Open a saved queue with\n  buzz-server maintain renew status PLAN\n"
+                     "Or start with\n  buzz-server maintain renew preview")
         return "\n".join(lines)
     plan = data["plan"]
-    lines = [f"Sign-ins through {data['through']} UTC" + (f" · {plan} · {data['done']}/{data['total']} complete" if plan else "")]
+    report = terminal.Report(f"Sign-ins through {data['through']} UTC")
+    if plan:
+        report.field("Queue", f"{plan} · {data['done']}/{data['total']} complete")
     if not data["agents"]:
-        return lines[0] + "\nNothing to show for this selection."
+        report.line("Nothing to show for this selection.")
+        return report
     for row in data["agents"]:
         status = {"untouched": "queued", "signing_in": "setup outcome unknown", "exited": "setup exited",
                   "recording": "saving reminder", "done": "confirmed"}.get(row["step"], row["step"])
         service = row["service"] or "unknown"
         if row["prior"] and row["prior"] != service:
             service = f"{row['prior']} → {service}"
-        lines.append(f"  {row['id']}   {row['deadline']}   {row['harness'] or 'unknown'}   {service}   {status}")
+        report.section(row["id"])
+        report.line(status, "warning" if row["step"] == "signing_in" else "ready" if row["step"] == "done" else "heading")
+        report.field("Service", f"{service} · {row['harness'] or 'unknown'}")
+        report.field("Reminder", row["deadline"] or "unknown")
         if row["identity"]:
-            lines.append(f"    {row['account'] or 'operator login'}   {row['identity']}")
+            report.field("Account", row["account"] or "operator login")
+            report.field("Buzz identity", row["identity"])
         if row["reason"]:
-            lines.append("    " + REASONS[row["reason"]])
+            report.line(REASONS[row["reason"]], "warning")
         if row["step"] == "done":
-            lines.append("    Next reminder " + (row["next"] or "cleared"))
-    lines.append("Reminders are operator supplied. No provider check or Buzz reply is implied.")
+            report.field("Next reminder", row["next"] or "cleared")
+    report.line("")
+    report.line("Reminders are operator supplied. No provider check or Buzz reply is implied.")
     if not plan:
         selection = " ".join(row["id"] for row in data["agents"])
-        return "\n".join([*lines, "To save this selection without stopping services, run",
-                         f"  buzz-server maintain renew plan {selection} --through {data['through']}"])
+        report.line("To save this selection without stopping services, run\n"
+                    f"  buzz-server maintain renew plan {selection} --through {data['through']}")
+        return report
     pending = next((row for row in data["agents"] if row["step"] in ACTIVE), None)
     row = pending or next((r for r in data["agents"] if r["step"] == "untouched" and not r["reason"]), None)
     if row and not row["reason"]:
         suffix = f"{plan} {row['id']}"
         if row["step"] in ("signing_in", "exited"):
-            lines += ["Verify the native session has ended and access works. Use --clear instead of --next to remove a reminder.",
-                      f"  buzz-server maintain renew confirm {suffix} --verified --next YYYY-MM-DD"]
+            report.line("Verify the native session has ended and access works. Use --clear instead of --next to remove a reminder.\n"
+                        f"  buzz-server maintain renew confirm {suffix} --verified --next YYYY-MM-DD")
             if row["restart_available"]:
-                lines.append("Add --restart --idle to restore the previous running state after checking for active turns.")
+                report.line("Add --restart --idle to restore the previous running state after checking for active turns.")
             if row["step"] == "signing_in":
-                lines += ["If uncertain, leave the agent stopped and the reminder in place.",
-                          f"  buzz-server maintain renew defer {suffix}"]
+                report.line("If uncertain, leave the agent stopped and the reminder in place.\n"
+                            f"  buzz-server maintain renew defer {suffix}")
         else:
             idle = row["prior"] == "running" and row["step"] in ("untouched", "stopping")
             if idle:
-                lines.append("Only after checking this agent has finished active turns and may stop, run")
-            lines.append(f"  buzz-server maintain renew resume {suffix}" + (" --idle" if idle else ""))
-    return "\n".join(lines)
+                report.line("Only after checking this agent has finished active turns and may stop, run", "warning")
+            report.line(f"  buzz-server maintain renew resume {suffix}" + (" --idle" if idle else ""))
+    return report

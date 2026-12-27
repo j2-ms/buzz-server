@@ -93,7 +93,7 @@ def _check_hint(plan, row):
 def _next(data):
     if "plan" not in data:
         if any(row["step"] == "blocked" for row in data["agents"]):
-            return "Resolve blocked agents with buzz-server fleet and buzz-server status ID. Preview again."
+            return "Resolve blocked agents, then preview again. Inspect with\n  buzz-server fleet\n  buzz-server status ID"
         if not any(row["affected"] for row in data["agents"]):
             return "All selected agents already have these instructions. No restart needed."
         if not data["pilots"]:
@@ -112,7 +112,7 @@ def _next(data):
         return "Recheck the private manifest, branch and local files before continuing. Offline rollback remains available."
     if any(row["installation"] == "drift" or row["service"] not in ("running", "stopped") and row["step"] != "applying"
            for row in rows.values()):
-        return "Inspect changed or unavailable agents with buzz-server fleet before continuing."
+        return "Before continuing, inspect changed or unavailable agents with\n  buzz-server fleet"
     if test["step"] == "untouched":
         return (f"To inspect the pinned text privately, run\n  buzz-server charter review {plan} {pilot}\n"
                 f"After {pilot} finishes active turns, run\n  buzz-server charter pilot {plan} --idle")
@@ -150,9 +150,9 @@ def render(data):
             counts = ", ".join(f"{count} {step}" for step, count in Counter(item["steps"]).items())
             lines.append(f"  {item['plan']}  {when}  {counts}")
         if data["plans"]:
-            lines.append("Inspect a plan with buzz-server charter status PLAN.")
+            lines.append("Inspect a plan with\n  buzz-server charter status PLAN")
         else:
-            lines.append("No plans yet. Begin with buzz-server charter example.")
+            lines.append("No plans yet. Begin with\n  buzz-server charter example")
         return "\n".join(lines)
 
     plan = data.get("plan")
