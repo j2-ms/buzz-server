@@ -455,8 +455,11 @@ buzz-server status worker
 
 The agent keeps its identity. Omitting the field keeps the previous policy
 on reconfiguration. Status shows the mode and selected key count, including
-zero. For automation, see `configuration.sender_policy.mode` and
-`configuration.sender_policy.allowlist_count` in `buzz-server --json status worker`.
+zero. For automation, see `data.configuration.sender_policy.mode` and
+`data.configuration.sender_policy.allowlist_count` in `buzz-server --json status worker`.
+If an interrupted dedicated edit leaves access unconfirmed, keep the worker
+stopped. Retry the same `configure` command with the original file, even if
+you only changed the instructions. Check status again before starting.
 
 Add both agents to a shared channel and have the coordinator mention the worker.
 Buzz ACP checks the signed event's author before queueing a turn, including for

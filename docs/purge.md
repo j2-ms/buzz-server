@@ -105,6 +105,9 @@ before reporting completion. The account and ID stay reserved. The receipt
 keeps the public key, selection and opaque file identifiers without storing
 file contents or a list of workspace names. If you set `--state-dir` or
 `--unit-dir`, keep those global options before `purge` on every invocation.
+The printed command includes custom paths with shell quoting. For a path
+that cannot be displayed safely, replace `[same launcher and directory options]`
+with the exact command you used up to `purge`.
 
 **After an interruption**, keep the worker offline. Run
 `buzz-server purge preview assistant` again. Check the verified absences,
@@ -126,12 +129,22 @@ its data and exclusion evidence intact.
 
 For a dedicated Goose agent, Buzz Server checks for a local key creation
 record or a verified [move release](move.md#return-to-desktop-after-failure).
-For an older Desktop move, keep the original ticket and challenge and
-complete the release step before repeating the preview. Editing or removing
-`work/recovery-note.txt` cannot establish where the key came from. If a
-manual restore or an older installation has neither record, leave the key
-intact and ask the backup administrator to check the original records.
-Never fabricate a creation record or a ticket.
+The operator's record must match the service account's original creation
+file for that public key and creation attempt. A file in the service
+account alone cannot establish where the key came from.
+
+- **Older dedicated Goose agents and manual restores** may have no matching
+  operator record. Upgrading or reconfiguring an agent cannot add missing
+  proof. Leave the key intact and ask the backup administrator to check the
+  original records. Never fabricate a creation record or a ticket.
+- **An older Desktop move** needs the original ticket and challenge.
+  Complete the release step before repeating the preview. Editing or removing
+  `work/recovery-note.txt` cannot establish release.
+
+A pending transfer for the same public key can block removal even under a
+different ID. A stale readiness file after an abrupt shutdown can also
+prevent verification. Keep the files and ask the host administrator to
+reconcile the service and receipts before trying again.
 
 The fixed selection is bounded to 512 entries and 16 directory levels.
 Private regular files must be owned by the service user with one link and

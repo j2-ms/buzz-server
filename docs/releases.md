@@ -282,6 +282,12 @@ current CLI to manage [resource limits](limits.md), adoption and
 [permanent local removal](purge.md) records. Downgrading the CLI cannot
 restore files removed with `purge`.
 
+New dedicated Goose identities retain matching creation evidence in both
+accounts. Older local Goose identities without that operator record are
+ineligible for permanent removal. Upgrading cannot recreate the original
+proof. An imported Desktop identity requires the original
+[move release](move.md#return-to-desktop-after-failure).
+
 [Prepared Pi inputs](inputs.md) reserve the file name `buzz-inputs.json`
 and prompt names of the form `prompt-<64 lowercase hex digits>.txt`.
 Keep manual configurations separate. If a manual prompt already has

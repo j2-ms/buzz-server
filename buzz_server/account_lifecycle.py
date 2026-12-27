@@ -130,7 +130,7 @@ def guard_edits(doc, op):
 
 def load(bindings, ident):
     value = read_json(manifest_path(bindings, ident))
-    optional = {*config.BRIDGE_DEFAULTS, "initial_bridge_options_supported", "creation_id",
+    optional = {*config.BRIDGE_DEFAULTS, "initial_bridge_options_supported", "creation_id", "goose_creation",
                 "harness", "sender_policy", "initial_sender_policy_supported", "sender_policy_pending", "reply_observation",
                 "initial_selected_senders_supported", "selected_owner",
                 "initial_enrollment_supported", "initial_owner_lifetime_supported", "owner_change_pending",
@@ -159,6 +159,9 @@ def load(bindings, ident):
             or "creation_id" in value and (value.get("phase") != "creating"
                                            or not isinstance(value["creation_id"], str)
                                            or not re.fullmatch("[0-9a-f]{32}", value["creation_id"]))
+            or "goose_creation" in value and (value["phase"] == "creating" or value.get("harness", "goose") != "goose"
+                                              or not isinstance(value["goose_creation"], str)
+                                              or not re.fullmatch("[0-9a-f]{64}", value["goose_creation"]))
             or not isinstance(value.get("harness", "goose"), str)
             or value.get("harness", "goose") not in config.HARNESS_NAMES
             or not config.valid_bridge_options(value)
@@ -411,7 +414,12 @@ class Lifecycle:
         self.supervisor.install()
         state = self.supervisor.inspect()
         self.supervisor.require_disabled(state)
-        doc.pop("creation_id", None)
+        attempt = doc.pop("creation_id", None)
+        if attempt and doc.get("harness", "goose") == "goose":
+            # Mirror account_target.creation_marker only for a fresh create.
+            # The target can attest to the file later without sending its bytes.
+            marker = hashlib.sha256((attempt + ":" + doc["identity"]).encode("ascii")).digest()
+            doc["goose_creation"] = hashlib.sha256(marker).hexdigest()
         doc["phase"] = "ready"
         self.save(doc)
         return {**self.view(doc, state), "tools_acquired": acquired}
@@ -722,15 +730,16 @@ class Lifecycle:
             running = doc["desired"] == "running"
             self.stop(doc)
             doc["revision"] += 1
-            # A complete replacement explicitly supersedes the profile edit.
-            # If apply fails, require a full retry but allow grant repair.
-            if (doc.pop("profile_change_pending", None) or not config.matches_senders(doc, candidate)
+            # Selected starts check the target revision even when only the
+            # prompt changed. Require a retry until the target confirms it.
+            selected = config.sender_policy(candidate)["mode"] == "selected"
+            if (doc.pop("profile_change_pending", None) or selected or not config.matches_senders(doc, candidate)
                     or config.bridge_options(candidate) != config.bridge_options(doc)):
                 doc["sender_policy_pending"] = True
                 # An old client can retry a lost acknowledgement without the
                 # optional policy field. Preserve the requested restriction,
                 # while showing no effective policy until apply succeeds.
-                if config.sender_policy(candidate)["mode"] == "selected":
+                if selected:
                     doc.update(sender_policy=candidate["sender_policy"], selected_owner=candidate["owner"])
             self.save(doc)
             self.apply(doc, candidate, prompt)

@@ -2,6 +2,7 @@
 import ast
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -902,6 +903,31 @@ class DedicatedCliTests(unittest.TestCase):
                          {"mode": "selected", "allowlist_count": 1})
         self.assertEqual(self.requests[-1][1]["config"]["sender_policy"], policy)
 
+    def test_interrupted_prompt_edit_with_unchanged_selected_senders_requires_retry(self):
+        settings = read_json(self.config)
+        policy = {"mode": "selected", "allowlist": ["ef" * 32]}
+        write_json(self.config, {**settings, "sender_policy": policy})
+        original = self.create()
+        write_json(self.config, settings)  # Keep the existing policy by omission.
+        atomic(self.prompt, b"SYNTHETIC-PRIVATE-REPLACEMENT")
+        configure = ("configure", "assistant", "--config", str(self.config))
+        with patch.object(Lifecycle, "apply", side_effect=Error("target_report", "Synthetic interrupted apply")):
+            self.assertEqual(self.call(*configure, success=False)["code"], "target_report")
+        pending = self.call("status", "assistant")
+        self.assertGreater(pending["revision"], self.target_doc["revision"])
+        self.assertIsNone(pending["configuration"]["sender_policy"])
+        self.assertIn("buzz-server configure assistant", self.call("status", "assistant", structured=False))
+        self.run.reset_mock()
+        for command in (("start", "assistant"), ("restart", "assistant"), ("worker", "upgrade", "assistant")):
+            self.assertEqual(self.call(*command, success=False)["code"], "configuration_incomplete")
+        self.run.assert_not_called()
+        self.call(*configure)
+        started = self.call("start", "assistant")
+        self.assertEqual(started["identity"], original["identity"])
+        self.assertEqual(started["configuration"]["sender_policy"], {"mode": "selected", "allowlist_count": 1})
+        self.assertEqual(self.requests[-1][1]["sender_policy"], policy)
+        self.assertEqual(self.requests[-1][1]["revision"], self.target_doc["revision"])
+
     def test_interrupted_bridge_change_reports_unconfirmed_options_until_retry(self):
         self.create()
         write_json(self.config, {**read_json(self.config), "session_policy": "thread", "memory_enabled": False})
@@ -1448,6 +1474,16 @@ class DedicatedCliTests(unittest.TestCase):
         self.create()
         self.assertEqual(self.requests[-1][1]["creation_id"], attempt)
         self.assertNotIn("creation_id", read_json(manifest))
+        marker = hashlib.sha256((attempt + ":" + self.target_doc["identity"]).encode()).digest()
+        self.assertEqual(read_json(manifest)["goose_creation"], hashlib.sha256(marker).hexdigest())
+
+    def test_explicit_restore_never_creates_local_goose_proof(self):
+        self.call("create", "assistant", "--account", "fixture", "--config", str(self.config),
+                  "--expect-identity", "cd" * 32)
+        manifest = manifest_path(self.bindings, "assistant")
+        self.assertNotIn("goose_creation", read_json(manifest))
+        write_json(manifest, {**read_json(manifest), "goose_creation": "invalid"})
+        self.assertEqual(self.call("status", "assistant", success=False)["code"], "unsafe_state")
 
     def lose_apply_reply(self):
         target = Lifecycle.target

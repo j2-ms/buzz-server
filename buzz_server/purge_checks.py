@@ -95,8 +95,40 @@ def protect_references(local_files, owner, *paths):
                 "before repeating the preview.")
 
 
+def move_note(path):
+    private_file(path)
+    note = read_json(path)
+    require(isinstance(note, dict) and set(note) == {"version", "id", "host", "identity", "ticket", "released"}
+            and type(note["version"]) is int and note["version"] == 1 and note["id"] == path.stem
+            and type(note["released"]) is bool
+            and all(re.fullmatch("[0-9a-f]{64}", note[field]) for field in ("host", "identity", "ticket")), TRANSFER)
+    return note
+
+
+def recovery_attempts(store, ident, *, require_current):
+    """A destination may have published an attempt just before losing the pointer write."""
+    path = recovery_record.current_path(store, ident)
+    if absent(path.parent):
+        return
+    current = None
+    if require_current or not absent(path):
+        private_file(path)
+        pointer = read_json(path)
+        require(isinstance(pointer, dict) and set(pointer) == {"attempt"}
+                and re.fullmatch("[a-f0-9]{32}", pointer["attempt"]), TRANSFER)
+        current = pointer["attempt"]
+    for attempt in entries(path.parent, 64):
+        if attempt == "current.json":
+            continue
+        require(re.fullmatch("[a-f0-9]{32}", attempt), TRANSFER)
+        yield recovery_record.Receipt.attempt_receipt(store, ident, attempt)
+        if attempt == current:
+            current = None
+    require(current is None, TRANSFER)
+
+
 def no_competing_claims(store, bindings, ident, identity, local_files, unit_dir):
-    """Check peer claims without reading another agent's key, instructions or work files."""
+    """Check operator records and referenced file metadata, never peer signing keys or work files."""
     if local_files:
         for directory in (*dependencies.SYSTEM_PATH.split(os.pathsep), store.root / "tools/bin"):
             protect_references(local_files, "A shared tool", *(Path(directory) / name for name in dependencies.NAMES))
@@ -129,25 +161,28 @@ def no_competing_claims(store, bindings, ident, identity, local_files, unit_dir)
                 if receipt.reserved:
                     protect_references(local_files, f"The adoption of {receipt.plan['id']}",
                                        receipt.plan["config"]["prompt_file"])
+    # Both destination flows reserve the identity before the first agent
+    # manifest exists. A different ID alone cannot rule out a shared key.
+    moves = store.root / "moves"
+    if not absent(moves):
+        for name in entries(moves):
+            if name.endswith(".json") and name != ident + ".json":
+                note = move_note(moves / name)
+                require(note["released"] or note["identity"] != identity, TRANSFER)
+    recovery = store.root / "recovery"
+    if not absent(recovery):
+        for other in entries(recovery):
+            if other != ident:
+                for receipt in recovery_attempts(store, other, require_current=False):
+                    require(receipt.step in recovery_record.FINAL or receipt.backup["identity"] != identity, TRANSFER)
 
 
 def recoveries(store, binding, identity):
     """Check the current pointer and orphaned preparations from interrupted moves."""
-    path = recovery_record.current_path(store, binding.id)
-    if absent(path.parent):
-        return {}
-    private_file(path)
-    current = recovery_record.Receipt.load(store, binding.id)
-    require(current.step in recovery_record.FINAL, TRANSFER)
     destinations = {}
-    seen = set()
-    for attempt in entries(path.parent, 64):
-        if attempt == "current.json":
-            continue
-        require(re.fullmatch("[a-f0-9]{32}", attempt), TRANSFER)
-        receipt = recovery_record.Receipt.attempt_receipt(store, binding.id, attempt)
-        seen.add(attempt)
+    for receipt in recovery_attempts(store, binding.id, require_current=True):
         record = receipt.record
+        attempt = record["attempt"]
         require(receipt.step in recovery_record.FINAL and type(record["version"]) is int
                 and record["account"] == binding.account and record["host"] == move.destination_id(binding)
                 and receipt.backup["identity"] == identity, TRANSFER)
@@ -159,7 +194,7 @@ def recoveries(store, binding, identity):
             recovery_record.check_completion(receipt, recovery_record.load_file(receipt.folder / "accepted.json"))
         if not receipt.source:
             destinations[attempt] = files.fingerprint({"version": 1, "attempt": attempt, **receipt.backup["data"]})
-    require(current.record["attempt"] in seen and len(destinations) <= 1, TRANSFER)
+    require(len(destinations) <= 1, TRANSFER)
     return destinations
 
 
@@ -183,12 +218,9 @@ def transfers(store, bindings, binding, doc):
     path = store.root / "moves" / (ident + ".json")
     moved = not absent(path)
     if moved:
-        private_file(path)
-        note = read_json(path)
-        require(set(note) == {"version", "id", "host", "identity", "ticket", "released"}
-                and type(note["version"]) is int and note["version"] == 1 and note["id"] == ident
-                and note["host"] == move.destination_id(binding) and note["identity"] == identity
-                and re.fullmatch("[0-9a-f]{64}", note["ticket"]) and note["released"] is True, TRANSFER)
+        note = move_note(path)
+        require(note["host"] == move.destination_id(binding) and note["identity"] == identity
+                and note["released"], TRANSFER)
     return adoption, destinations, moved
 
 
@@ -284,9 +316,12 @@ class Authority:
             # An older Desktop move left no operator receipt and its editable
             # recovery note may be gone. Require affirmative evidence instead.
             if self.doc.get("harness", "goose") == "goose":
-                require(moved or sample["creation"],
-                        "I couldn't verify a locally created Goose key or a released move. Keep the key intact. "
-                        "For a Desktop move, check the original ticket and move release in docs/purge.md.")
+                expected = self.doc.get("goose_creation")
+                require((moved and not expected and not sample["creation"]) or
+                        (not moved and expected and sample["creation"] == expected),
+                        "I couldn't match the dedicated Goose key to its original creation record or a released move. "
+                        "Keep the key intact. Older local keys may lack this proof. For a Desktop move, check "
+                        "the original ticket and move release in docs/purge.md.")
 
 
 @contextmanager

@@ -1305,8 +1305,9 @@ def main(argv=None):
                 message = ("Interrupted. If the prepared directory exists, check it before retrying. "
                            "Existing files won't be replaced.\n  buzz-server inputs verify DIR")
         if operation == "purge":
+            from . import purge
             message = ("Local removal interrupted. Keep the agent offline. Check what remains with\n"
-                       f"  buzz-server purge preview {args.id}")
+                       f"  {purge.command(args, 'preview')}")
         if operation == "setup":
             message = terminal.interrupted_setup(args)
         if operation == "check":

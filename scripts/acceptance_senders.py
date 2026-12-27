@@ -165,9 +165,13 @@ def trial(root, tools, dm):
         server = threading.Thread(target=relay.serve_forever, daemon=True)
         server.start()
         try:
+            # Reach the final subscription rule with a real signed request.
+            # A parser error or a truncated list must fail the trial.
+            full = [identity.generate()[1] for _ in range(127)] + [coordinator[1]]
             for label, selected in (("usual peers", None), ("one peer", [coordinator[1]]),
                                     ("one peer after restart", [coordinator[1]]), ("no peers", []),
-                                    ("no peers after restart", []), ("explicit unrelated key", [outsider[1]])):
+                                    ("no peers after restart", []), ("explicit unrelated key", [outsider[1]]),
+                                    ("last of 128 selected keys", full)):
                 exercise(store, doc, tools, relay, people, selected, dm, relay_key)
                 print(f"PASS {kind} · {label} · signed gate decisions and ACP turns", flush=True)
         finally:

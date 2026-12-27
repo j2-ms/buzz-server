@@ -1,9 +1,11 @@
 """Only synthetic identities, ordinary temporary files and fake managers. No sudo or service actions."""
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -92,6 +94,8 @@ class SameAccountRemoval(Removal, unittest.TestCase):
         self.assertTrue(plan["host"] and plan["account"])
         text = self.host.human("purge", "preview", self.ident)
         self.assertIn(plan["next"], text)
+        self.assertIn("Left alone if present", text)
+        self.assertIn("Separately saved ownership proofs", text)
         self.assertIn(plan["identity"], text)
         self.assertNotIn(original, text + json.dumps(plan))
         self.assertFalse(self.record.exists())
@@ -113,6 +117,31 @@ class SameAccountRemoval(Removal, unittest.TestCase):
         self.assertEqual(self.host.call("start", "replacement")["identity"], replacement["identity"])
         self.assertEqual(identity.public((self.store.directory("replacement") / "identity.key").read_text()),
                          replacement["identity"])
+
+    def test_confirmation_and_retry_keep_the_custom_launcher_and_quoted_paths(self):
+        self.retire()
+        self.host.units = self.host.base / "other's $unit directory"
+        prefix = self.host.base / "an install 'with spaces'"
+        expected = [str(prefix / "bin/buzz-server"), "--state-dir", str(self.host.root),
+                    "--unit-dir", str(self.host.units), "purge"]
+        # Check the installed prefix while keeping the synthetic installation
+        # lock and manifest out of this CLI fixture.
+        with patch.object(purge.release, "location", side_effect=[None, prefix]):
+            plan = self.preview("--include-sessions")
+        self.assertEqual(shlex.split(plan["next"]), [*expected, "remove", self.ident, "--confirm-key",
+                                                       plan["identity"], "--review", plan["review"], "--include-sessions"])
+        with patch.object(purge.release, "location", side_effect=[None, prefix]):
+            error = self.remove({**plan, "review": "b" * 24}, "--include-sessions", success=False)
+        self.assertEqual(shlex.split(error["message"].splitlines()[-1]), [*expected, "preview", self.ident])
+        self.assertTrue(self.key.exists())
+
+    def test_unprintable_path_never_injects_text_into_the_confirmation(self):
+        self.retire()
+        self.host.units = self.host.base / "hidden\nunexpected"
+        plan = self.preview()
+        self.assertNotIn("unexpected", plan["next"])
+        self.assertIn("[same launcher and directory options]", plan["next"])
+        self.assertEqual(len(plan["next"].splitlines()), 1)
 
     def test_unretired_or_running_service_and_malformed_confirmation_never_authorize(self):
         self.host.call("start", self.ident)
@@ -188,6 +217,9 @@ class SameAccountRemoval(Removal, unittest.TestCase):
             failure = self.remove(plan, *flags, success=False)
         self.assertEqual(failure["code"], "purge_incomplete")
         self.assertIn("purge preview agent", failure["message"])
+        self.assertEqual(shlex.split(failure["message"].splitlines()[-1]), ["buzz-server",
+                         "--state-dir", str(self.host.root), "--unit-dir", str(self.host.units),
+                         "purge", "preview", self.ident])
         self.assertFalse(self.key.exists())
         self.assertTrue(self.prompt.exists() and self.work.exists())
         retry = self.preview()
@@ -256,6 +288,50 @@ class SameAccountRemoval(Removal, unittest.TestCase):
         self.assertEqual(self.preview("--include-work", success=False)["code"], "purge_refused")
         self.assertEqual(self.remove(self.preview())["step"], "complete")
         self.assertTrue(self.work.exists())
+
+    def test_peer_move_claim_before_manifest_blocks_only_the_same_key_until_release(self):
+        self.retire()
+        plan = self.preview()
+        unrelated = {"id": "other", "identity": "cd" * 32, "destination": "aa" * 32}
+        move.note_transfer(self.store, unrelated, purge_target.encode(unrelated), released=False)
+        self.assertEqual(self.preview()["review"], plan["review"])
+        claim = {"id": "moving", "identity": plan["identity"], "destination": "bb" * 32}
+        raw = purge_target.encode(claim)
+        move.note_transfer(self.store, claim, raw, released=False)
+        for failure in (self.preview(success=False), self.remove(plan, success=False)):
+            self.assertEqual(failure["code"], "purge_refused")
+            self.assertIn("transfer", failure["message"])
+        self.assertTrue(self.key.exists())
+        self.assertFalse(self.record.exists())
+        move.note_transfer(self.store, claim, raw, released=True)
+        self.assertEqual(self.remove(plan)["step"], "complete")
+        self.assertFalse(read_json(self.store.root / "moves/other.json")["released"])
+        self.assertTrue(read_json(self.store.root / "moves/moving.json")["released"])
+
+    def test_peer_recovery_before_manifest_blocks_matching_key_even_after_lost_pointer(self):
+        self.retire()
+        plan = self.preview()
+
+        def reserve(ident, key):
+            config = {**self.host.c, "prompt_file": "/user-prompt.txt", "provider": {"kind": "pi-managed"},
+                      "harness": {"kind": "pi", "command": "/usr/local/bin/pi-acp"}}
+            backup = {"version": 1, "cli": "0.1.0", "id": ident, "source": "12" * 32, "identity": key,
+                      "revision": 1, "iron_required": False, "attempt": "34" * 16, "config": config,
+                      "prompt": self.host.prompt.read_text(), "snapshot": None,
+                      "data": {"files": 1, "bytes": 64, "sessions": 0, "digest": "56" * 32}}
+            binding = SimpleNamespace(id=ident, account="fixture-" + ident)
+            with patch.object(move, "destination_id", return_value="78" * 32):
+                return recovery_record.Receipt.new(self.store, binding, backup, source=False)
+
+        other = reserve("other", "ab" * 32)
+        self.assertEqual(self.preview()["review"], plan["review"])
+        receipt = reserve("restoring", plan["identity"])
+        self.assertEqual(self.preview(success=False)["code"], "purge_refused")
+        receipt.current.unlink()
+        self.assertEqual(self.remove(plan, success=False)["code"], "purge_refused")
+        self.assertTrue(self.key.exists() and other.current.exists())
+        self.assertTrue((receipt.folder / "receipt.json").exists())
+        self.assertFalse(self.record.exists())
 
     def test_legacy_credentials_and_pending_adoption_inputs_are_protected_without_reading_them(self):
         self.synthetic_files()
@@ -330,6 +406,8 @@ class DedicatedRemoval(Removal, unittest.TestCase):
         key, self.public = identity.generate()
         self.host.initial_identity = self.public
         self.host.create()
+        attempt, = [req["creation_id"] for op, req in self.host.requests if op == "apply"]
+        marker = hashlib.sha256((attempt + ":" + self.public).encode("ascii")).digest()
         self.assertTrue(self.host.call("delete", self.ident)["data_retained"])
         self.store = self.host.store
         self.binding = self.host.bindings.load(self.ident)
@@ -346,7 +424,7 @@ class DedicatedRemoval(Removal, unittest.TestCase):
         with self.target.lock():
             self.agent = private_dir(self.target.directory(self.ident))
             self.key = write(self.agent, "identity.key", key.encode())
-            write(self.agent, ".creation", b"x" * 32)
+            self.witness = write(self.agent, ".creation", marker)
             self.synthetic_files()
         self.host.run.side_effect = self.system
         self.enterContext(patch.object(purge_checks, "machine", return_value="12" * 16))
@@ -419,11 +497,26 @@ class DedicatedRemoval(Removal, unittest.TestCase):
         self.preview(success=False)
         self.assertFalse(self.calls)
         write_json(path, {**note, "released": True})
-        self.assertEqual(self.preview()["step"], "preview")
+        self.preview(success=False)  # A move conflicts with a verified local create.
         self.assertTrue(self.key.exists())
 
+    def forget_creation(self):
+        path = account_lifecycle.manifest_path(self.host.bindings, self.ident)
+        doc = read_json(path)
+        self.assertEqual(doc.pop("goose_creation"), hashlib.sha256(self.witness.read_bytes()).hexdigest())
+        write_json(path, doc)
+
+    def test_legacy_dedicated_key_cannot_use_unverifiable_or_stray_marker(self):
+        self.forget_creation()
+        self.assertIn("Older local keys", self.preview(success=False)["message"])
+        atomic(self.witness, b"x" * 32)
+        self.preview(success=False)
+        self.assertTrue(self.key.exists())
+        self.assertNotIn("remove", self.calls)
+
     def test_legacy_goose_move_requires_release_even_when_its_work_note_is_gone(self):
-        (self.agent / ".creation").unlink()
+        self.forget_creation()
+        self.witness.unlink()
         self.note.unlink()
         self.assertIn("move release", self.preview(success=False)["message"])
         self.assertTrue(self.key.exists())
@@ -438,15 +531,18 @@ class DedicatedRemoval(Removal, unittest.TestCase):
 
     def test_fresh_goose_witness_is_private_and_bound_to_the_review(self):
         plan = self.preview()  # Ordinary work can include a recovery note.
-        witness = self.agent / ".creation"
-        atomic(witness, b"short")
+        original = self.witness.read_bytes()
+        atomic(self.witness, b"short")
         self.preview(success=False)
-        atomic(witness, b"y" * 32)
+        atomic(self.witness, b"y" * 32)
+        self.preview(success=False)  # A fresh preview cannot legitimize unrelated marker bytes.
+        self.assertEqual(self.remove(plan, success=False)["code"], "purge_refused")
+        atomic(self.witness, original)
         self.assertEqual(self.remove(plan, success=False)["code"], "purge_refused")
         self.assertTrue(self.key.exists())
         self.assertNotIn("remove", self.calls)
         self.assertEqual(self.remove(self.preview())["step"], "complete")
-        self.assertTrue(witness.exists() and self.note.exists())
+        self.assertTrue(self.witness.exists() and self.note.exists())
 
     def test_no_journal_or_adoption_marker_with_missing_receipt_fails_closed(self):
         marker = write(self.data, ".adoption.json", purge_target.encode({"version": 1, "attempt": "01" * 16}) + b"\n")

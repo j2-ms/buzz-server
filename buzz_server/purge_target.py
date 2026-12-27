@@ -278,8 +278,10 @@ def operate(state, root, ident, work, sessions, *, expected=None, check, data=No
             if metadata(agent, ".creation") is not None:
                 with opened(agent, ".creation") as fd:
                     created = os.fstat(fd)
-                    require(created.st_size == 32)
-                    result["creation"] = token(agent, (".creation",), created)
+                    raw = os.read(fd, 33)
+                    require(created.st_size == len(raw) == 32 and created.st_ctime_ns == os.fstat(fd).st_ctime_ns)
+                    result["creation"] = sha256(raw).hexdigest()
+                    result["anchor"] = fingerprint([result["anchor"], token(agent, (".creation",), created)])
         if expected is not None:
             require(encode(expected) == encode(result))
             selected.remove(state, ident, check)

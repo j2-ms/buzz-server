@@ -2,10 +2,12 @@
 import ast
 import json
 import os
+from pathlib import Path
 import re
+import shlex
 import subprocess
 
-from . import purge_target as files, worker_payload
+from . import purge_target as files, release, worker_payload
 from .errors import Error
 from .purge_checks import UNSAFE, absent, authorized, private_file, require
 from .storage import agent_id, private_dir, read_json, write_json
@@ -16,7 +18,7 @@ LABELS = {"key": "Local signing key", "prompts": "Private prompt copies",
 KEEP = ("Account, reserved agent ID and removal evidence",
         "Managed sign-in files, shared tools and deployment rollback copies",
         "Unselected files, hidden work and external instructions",
-        "Local ownership proofs and saved transfer records")
+        "Separately saved ownership proofs and transfer records")
 UNKNOWN = ("Relay profile, message history, published ownership proofs and external grants",
            "Transfers, archives, backups, other hosts and unmanaged copies",
            "Physical erasure from storage")
@@ -161,7 +163,24 @@ def review(record):
     return files.fingerprint({k: v for k, v in record.items() if k != "phase"})[:24]
 
 
-def report(authority, record, current, step, changed=False):
+def command(args, action):
+    """Keep a copied confirmation or retry bound to the same installation."""
+    home = Path.home().absolute()
+    prefix = release.location()
+    argv = [str(prefix / "bin/buzz-server") if prefix else "buzz-server"]
+    for flag, path, default, variable in (
+        ("--state-dir", args.state_dir, home / ".local/share/buzz-server", "XDG_DATA_HOME"),
+        ("--unit-dir", args.unit_dir, home / ".config/systemd/user", "XDG_CONFIG_HOME"),
+    ):
+        absolute = Path(path).absolute()
+        if absolute != default or variable in os.environ:
+            argv.extend([flag, str(absolute)])
+    if not all(item.isprintable() for item in argv):
+        return f"[same launcher and directory options] purge {action} {args.id}"
+    return shlex.join([*argv, "purge", action, args.id])
+
+
+def report(args, authority, record, current, step, changed=False):
     original = record["original"]
     choices = record["choices"]
     ident = authority.ident
@@ -177,7 +196,7 @@ def report(authority, record, current, step, changed=False):
             "retained": [*KEEP, *(LABELS[k] for k, enabled in choices.items() if not enabled)],
             "outside_verification": list(UNKNOWN)}
     if step != "complete":
-        data["next"] = f"buzz-server purge remove {ident} --confirm-key {identity} --review {code}{options}"
+        data["next"] = f"{command(args, 'remove')} --confirm-key {identity} --review {code}{options}"
     return data
 
 
@@ -189,7 +208,7 @@ def run(args, authority):
         if not remove and not any(choices.values()):
             choices = prior["choices"]
         require(choices == prior["choices"], "This ID already has a removal record. Review the original choices with\n"
-                f"  buzz-server purge preview {args.id}")
+                f"  {command(args, 'preview')}")
     if remove and authority.identity:
         require(args.confirm_key == [authority.identity], "The full public key does not match the retired identity.")
     if authority.manager:
@@ -205,14 +224,14 @@ def run(args, authority):
     if remove:
         require(args.confirm_key == [original["identity"]], "The full public key does not match the retired identity.")
         require(args.review == [review(record)], "The preview no longer matches this host, account or file selection. Run\n"
-                f"  buzz-server purge preview {args.id}")
+                f"  {command(args, 'preview')}")
     if record["phase"] == "complete":
         require(not any(current["files"].values()))
         authority.recheck()
-        return report(authority, record, current, "complete")
+        return report(args, authority, record, current, "complete")
     if not remove:
         authority.recheck()
-        return report(authority, record, current, "incomplete" if prior else "preview")
+        return report(args, authority, record, current, "incomplete" if prior else "preview")
 
     authority.recheck()
     if not prior:
@@ -221,7 +240,7 @@ def run(args, authority):
         except (Error, files.Refused, OSError):
             raise Error("purge_refused", "I couldn't confirm the private removal record. This attempt removed no "
                         "files. Check the operator's state directory and run\n"
-                        f"  buzz-server purge preview {args.id}") from None
+                        f"  {command(args, 'preview')}") from None
     try:
         authority.recheck()
         authority.confirm(current, original["identity"])
@@ -236,8 +255,8 @@ def run(args, authority):
     except (Exception, KeyboardInterrupt):
         raise Error("purge_incomplete", "Removal may be partial. Keep the agent offline and preserve the record. "
                     "Check which reviewed files remain and retry the same selection with\n"
-                    f"  buzz-server purge preview {args.id}") from None
-    return report(authority, record, after, "complete", changed)
+                    f"  {command(args, 'preview')}") from None
+    return report(args, authority, record, after, "complete", changed)
 
 
 def execute(args):
@@ -269,7 +288,7 @@ def render(data):
             detail = (f"{total} selected" if data["step"] == "preview" else
                       f"{data['verified_absent'][kind]} absent, {data['remaining'][kind]} remaining")
             lines.append(f"  {LABELS[kind]} · {detail}")
-    lines.extend(["", "Kept here", *("  " + line for line in data["retained"]),
+    lines.extend(["", "Left alone if present", *("  " + line for line in data["retained"]),
                   "", "Outside this local check", *("  " + line for line in data["outside_verification"])])
     if "next" in data:
         if data["remaining"].get("work"):

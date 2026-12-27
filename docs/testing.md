@@ -39,6 +39,8 @@ owner, two agents with verified grants from that owner, and an unrelated
 key. It must admit both same-owner agents under the original policy.
 Select one, then none, restarting between checks. Confirm that listing
 an unrelated key for a channel preserves the separate upstream DM rule.
+Repeat with the coordinator last in a full list of 128 selected keys so
+the signed request must reach the final subscription rule.
 Each denial requires a pre-queue decision and an unchanged number of ACP
 `session/prompt` calls. An allowed request must reach the synthetic
 adapter with its fresh marker. The relay and adapter are local fixtures.
