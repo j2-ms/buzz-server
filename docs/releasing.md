@@ -60,6 +60,10 @@ independent approval on the exact candidate. Rebuild and recheck after changes.
 Use [CI](../.github/workflows/verify.yml) results for the same tree rather
 than repeating successful checks locally. A skipped job is not a pass.
 
+Describe verification gaps for each changed workflow in the PR and release
+notes. If only scripted checks ran, say that completing the workflow
+without help remains untested.
+
 ### Choose additional trials
 
 Choose trials by behavior, not by filename. Changing only the version in
