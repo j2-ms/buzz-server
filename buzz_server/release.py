@@ -22,6 +22,7 @@ import zipfile
 from .errors import Error
 from .storage import Store, agent_id, atomic, private_dir, read_json, read_private, write_json
 from .supervisor import Systemd
+from .terminal import notice
 
 RETIRED_UNIT = 'buzz-remote-agents.service'
 ASSET = 'buzz-server.pyz'
@@ -660,7 +661,7 @@ def latest(directory, current):
 
 def download(directory, selected, *, show_progress=False):
     if show_progress:
-        print(f"Downloading and verifying Buzz Server {selected['version']}...", file=sys.stderr, flush=True)
+        notice(f"Downloading and verifying Buzz Server {selected['version']}...")
     target = directory / ASSET
     fetch(binary_url(selected['version']), target, selected['size'])
     verify_download(target, selected)
@@ -687,14 +688,14 @@ def update(prefix, *, show_progress=False):
     with tempfile.TemporaryDirectory(prefix='buzz-update-') as temp:
         directory = Path(temp)
         if show_progress:
-            print('Checking for a newer stable Buzz Server release...', file=sys.stderr, flush=True)
+            notice('Checking for a newer stable Buzz Server release...')
         selected = latest(directory, m['version'])
         if selected is None:
             return {'version': m['version'], 'updated': False}
         selected = dict(selected)
         target = download(directory, selected, show_progress=show_progress)
         if show_progress:
-            print(f"Activating Buzz Server {selected['version']}...", file=sys.stderr, flush=True)
+            notice(f"Activating Buzz Server {selected['version']}...")
         with locked(prefix):
             current = manifest(prefix)
             inventory(prefix, current)
@@ -775,12 +776,12 @@ def before_command(prefix, operation, structured, tty, state, units, argv, now=N
                 return
             # Keep the vetted identity independent of mutable metadata/caller objects.
             selected = dict(selected)
-            print('Buzz Server ' + selected['version'] + ' is available. Update before this command? [y/N] ', end='', file=sys.stderr, flush=True)
+            notice(f"Buzz Server {selected['version']} is available. Update before this command? [y/N]", kind="question")
             if sys.stdin.readline().strip().lower() not in ('y', 'yes'):
                 return
             approved_from = m['version']
             target = download(directory, selected, show_progress=True)
-            print(f"Activating Buzz Server {selected['version']}...", file=sys.stderr, flush=True)
+            notice(f"Activating Buzz Server {selected['version']}...")
             with locked(prefix, wait=0):
                 current = manifest(prefix)
                 inventory(prefix, current)
@@ -803,12 +804,12 @@ def before_command(prefix, operation, structured, tty, state, units, argv, now=N
         if committed:
             raise
         if approved_from is not None:
-            print('Update not applied; continuing with Buzz Server ' + approved_from +
-                  '. Run buzz-server update to retry.', file=sys.stderr)
+            notice(f"Update not applied. Continuing with Buzz Server {approved_from}. To retry, run\n"
+                   "  buzz-server update", kind="warning")
         return
     if path is not None:
-        print(f"Updated Buzz Server from {approved_from} to {selected['version']}. Workers were not restarted.",
-              file=sys.stderr, flush=True)
+        notice(f"Updated Buzz Server from {approved_from} to {selected['version']}. Workers were not restarted.",
+               kind="success")
         # Keep exec errors outside best-effort update handling: never dispatch old
         # code after committing activation and failing to hand off the command.
         os.execv('/usr/bin/python3', ['/usr/bin/python3', '-I', str(path), *argv])

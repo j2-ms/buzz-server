@@ -158,24 +158,29 @@ def stamp(value):
 
 
 def render(data):
-    from .terminal import paint
+    from .terminal import cue, paint, wrap
     terminal = sys.stdout.isatty()
     width = min(92, max(36, shutil.get_terminal_size().columns)) if terminal else 80
 
     action = data["action"]
     if action == "login":
         value = "cleared" if data["result"] == "clear" else data["result"]
-        return f"{data['id']}  Login observation {value}. Check the effect with buzz-server monitor preview."
+        return cue(f"{data['id']} · Login observation {value}.\nCheck the effect with\n  buzz-server monitor preview",
+                   "heading", width=width)
     if action == "disable":
-        return "Monitoring timer removed. Settings and incident history kept. Confirm your previous checker is still reporting."
+        return cue("Monitoring timer removed. Settings and incident history kept.\n"
+                   "Confirm your previous checker is still reporting.", "heading", width=width)
     if action == "enable":
-        return (f"Monitoring {TIMER[data['timer']]}.\n"
-                "Check buzz-server monitor status and confirm a heartbeat at your receiver before signing off.")
+        return cue(f"Monitoring {TIMER[data['timer']]}.\nBefore signing off, confirm a heartbeat "
+                   "at your receiver and check\n  buzz-server monitor status", "heading", width=width)
 
     lines = []
     if action == "status":
-        lines += [paint(data["host"]) + f"  ·  Collector {STATE[data['collector']]}",
-                  f"Timer          {TIMER[data['timer']]}", f"Last scan      {stamp(data['last']['scan'])}"]
+        lines += [cue(data["host"], "heading", width=width),
+                  cue(f"Collector      {STATE[data['collector']]}",
+                      "ready" if data["collector"] == "recent" else "warning", width=width),
+                  wrap(f"Timer          {TIMER[data['timer']]}", width=width),
+                  f"Last scan      {stamp(data['last']['scan'])}"]
         if data["last"]["coverage"] and data["collector"] in ("delivery_failed", "stale"):
             lines.append("Coverage       " + signals.REASONS[data["last"]["coverage"]])
         if data["kuma"]:
@@ -183,12 +188,13 @@ def render(data):
     else:
         sent = action == "send"
         heading = "Check complete" if sent else "Preview only · nothing sent"
-        lines.append(paint(data["host"]) + f"  ·  {heading}  ·  {stamp(data['signals'][0]['observed_at'])}")
+        lines.append(cue(f"{data['host']} · {heading}", "heading", width=width))
+        lines.append(stamp(data['signals'][0]['observed_at']))
         tones = {"ok": "1;32", "warning": "1;33", "critical": "1;31", "unknown": "1;36", "unsupported": "2"}
         previous = ""
         for item in data["signals"]:
             if item["agent"] != previous:
-                lines.append("\n" + paint(item["agent"] or "Host"))
+                lines.append("\n" + cue(item["agent"] or "Host", "section", width=width))
                 previous = item["agent"]
             state = paint(f"{item['status']:<12}", tones[item["status"]])
             reason = signals.REASONS[item["reason"]]
@@ -207,20 +213,24 @@ def render(data):
     counts = data["incidents"]
     lines.append(f"Incidents      {counts['open']} open")
     if any(item["signal"] == "login" for item in data.get("open_signals", [])):
-        lines.append("After checking access, update any due reminder and run buzz-server monitor login ID verified.")
+        lines.append(wrap("After checking access, update any due reminder and run\n  buzz-server monitor login ID verified", width=width))
     if any(item["signal"] == "worker" for item in data.get("open_signals", [])):
-        lines.append("Inspect affected workers with buzz-server fleet --attention.")
+        lines.append("Inspect affected workers with\n  buzz-server fleet --attention")
     has_webhook = data["webhook"] if action == "status" else data["webhook"] is not None
     if has_webhook:
         lines.append(f"Delivery       {counts['pending']} queued · {counts['exhausted']} exhausted · {counts['deferred']} deferred")
     if counts["exhausted"] or counts["deferred"]:
-        lines.append("Check the webhook receiver now. Compare missed transitions with buzz-server fleet.")
+        lines.append(cue("Check the webhook receiver now. Compare missed transitions with\n  buzz-server fleet",
+                         "warning", width=width))
     if action in ("setup", "preview"):
-        lines += ["", "Inspect payloads with buzz-server --json monitor preview.",
-                  "Try buzz-server monitor send once. Schedule with buzz-server monitor enable."]
+        lines += ["", cue("Next steps", "section", width=width),
+                  "Inspect payloads locally\n  buzz-server --json monitor preview",
+                  "Try one delivery\n  buzz-server monitor send",
+                  "Schedule recurring checks\n  buzz-server monitor enable"]
     elif action == "status":
         if data["collector"] != "recent" or data["timer"] != "active":
-            lines.append("Check the receiver and timer before relying on alerts. Try buzz-server monitor send.")
+            lines.append(cue("Check the receiver and timer before relying on alerts. Try one delivery\n"
+                             "  buzz-server monitor send", "warning", width=width))
         else:
-            lines.append("See current signals with buzz-server monitor preview.")
+            lines.append("See current signals with\n  buzz-server monitor preview")
     return "\n".join(lines)

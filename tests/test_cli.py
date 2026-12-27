@@ -28,7 +28,7 @@ class ParserTests(unittest.TestCase):
                 self.assertRegex(top, rf'\b{command}\b')
         for heading in ('Get started', 'Who can reply?', 'Change an agent', 'Fix a problem', 'Maintain or recover'):
             self.assertIn(heading, top)
-        for command in ('setup', 'status scout', 'check scout', 'stop scout', 'inference connect scout', 'update'):
+        for command in ('setup', 'status scout', 'check scout', 'senders scout', 'stop scout', 'inference connect scout', 'update'):
             self.assertIn('buzz-server ' + command, top)
             parser.parse_args(command.split())
         self.assertIn('--verbose', top)
@@ -48,6 +48,7 @@ class ParserTests(unittest.TestCase):
             top = cli.parser().format_help()
             self.assertTrue(all(len(line) <= 44 for line in top.splitlines()), top)
             self.assertIn("  buzz-server status scout --verbose", top.splitlines())
+            self.assertIn("  buzz-server senders scout", top.splitlines())
             self.assertIn("  buzz-server inference connect scout", top.splitlines())
             message = cli.render("inference", {"id": "assistant", "adoption_active": True})
             self.assertIn("  buzz-server adopt status assistant", cli.terminal.wrap(message).splitlines())

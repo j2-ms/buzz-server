@@ -7,6 +7,7 @@ from .account_deployment import digest
 from .errors import Error
 from .rollout import Rollout, require
 from .storage import Store, private_dir
+from .terminal import notice
 
 
 def _needs_check(journal, ident, observed):
@@ -143,7 +144,7 @@ class Upgrade:
         authorize()
         if not self.args.json and sys.stderr.isatty():
             message = "Checking the prior bundle and restoring offline" if restore else "Verifying and switching worker"
-            print(f"{ident} · {message} · plan {self.journal.id}", file=sys.stderr, flush=True)
+            notice(f"{ident} · {message} · plan {self.journal.id}")
         operation = worker.rollback if restore else worker.apply
         current = self._call(operation, ident, authorize=authorize)
         return _receipt(self.journal, ident, current)

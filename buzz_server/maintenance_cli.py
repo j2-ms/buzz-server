@@ -3,7 +3,7 @@ import argparse
 from collections import Counter
 import sys
 
-from . import maintenance_renew
+from . import maintenance_renew, terminal
 from .rollout import plan_id
 from .storage import agent_id
 
@@ -67,7 +67,7 @@ def execute(args):
         return maintenance_renew.execute(args)
     from . import maintenance
     if not args.json and sys.stderr.isatty() and args.action in ("preview", "plan"):
-        print("Checking local workers and rollback files. No services will change.", file=sys.stderr, flush=True)
+        terminal.notice("Checking local workers and rollback files. No services will change.")
     return maintenance.execute(args)
 
 
@@ -98,16 +98,16 @@ def _preview(data):
         lines.append(f"  {ident}   " + " · ".join(notes))
         if row.get("identity"):
             lines.append(f"    {row['account']}   {row['identity']}")
-        hint = {"iron_unverified": f"Check the baseline traffic with buzz-server iron verify {ident}.",
+        hint = {"iron_unverified": f"Check the baseline traffic with\n  buzz-server iron verify {ident}",
                 "cli_owned": "Same-account workers follow the operator CLI.",
                 "worker_upgrade_required": "Review the single-agent procedure in docs/service-accounts.md.",
-                "login_past": "Check the reminder with buzz-server maintain renew preview.",
-                "sign_in_pending": "Finish or defer this sign-in with buzz-server maintain renew.",
+                "login_past": "Check the reminder with\n  buzz-server maintain renew preview",
+                "sign_in_pending": "Find this sign-in to finish or defer it\n  buzz-server maintain renew status",
                 "external_unqualified": "Check this external harness separately with the host administrator."}.get(row["reason"])
         if hint:
             lines.append("    " + hint)
     if not data["agents"]:
-        lines.append("No managed agents found. Check buzz-server fleet.")
+        lines.append("No managed agents found. Check\n  buzz-server fleet")
     codes = data["approval"]
     if codes:
         lines += ["Choose a running pilot from " + ", ".join(data["pilots"]),
@@ -120,7 +120,7 @@ def _preview(data):
     elif ids:
         lines.append("Choose up to 64 agents including a running pilot. Protected selections require a running Iron pilot.")
     if any(r["reason"] for r in data["agents"]):
-        lines.append("Deferred agents stay outside the plan. Use buzz-server fleet ID to investigate.")
+        lines.append("Deferred agents stay outside the plan. Investigate with\n  buzz-server fleet ID")
     return "\n".join(lines)
 
 
@@ -133,7 +133,8 @@ def render(data):
         lines = ["Worker plans · newest first"]
         for item in data["plans"]:
             lines.append(f"  {item['plan']}   {item['state']}   pilot {item['pilot'] or 'unknown'}")
-        return "\n".join(lines + ["Run buzz-server maintain status PLAN or start with buzz-server maintain preview."])
+        return "\n".join(lines + ["Open a plan with\n  buzz-server maintain status PLAN\n"
+                                  "Or start with\n  buzz-server maintain preview"])
     lines = [f"Worker plan {data['plan']} · {data['state']} · approval {data['approval']}",
              f"Target {data['version']} · SHA-256 {data['candidate'][:16]}…",
              f"Pilot {data['pilot']} · {data['total']} planned · {data['outstanding']} need attention"]

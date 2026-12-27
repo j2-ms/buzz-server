@@ -387,7 +387,7 @@ def guided_harness(args, bindings):
         except Error as error:
             raise Error(error.code, f"{error} For bundled Goose, run buzz-server create {args.id} "
                         f"--account {args.account} --harness goose.") from None
-        print(f"Using Pi {report['pi']} with pi-acp {report['pi_acp']} and Node.js {report['node']}.")
+        terminal.say(f"Using Pi {report['pi']} with pi-acp {report['pi_acp']} and Node.js {report['node']}.", kind="ready")
     return kind
 
 
@@ -511,7 +511,7 @@ def execute(args):
     if doctor_progress:
         check = ("account, systemd and Pi" if args.harness and not args.verbose else
                  "dedicated account layout" if args.account else "systemd user manager")
-        print(terminal.cue(f"Checking the {check}...", "progress", stream=sys.stderr), file=sys.stderr, flush=True)
+        terminal.notice(f"Checking the {check}...")
     inspect_only = (args.operation in {"list", "status", "show", "logs", "doctor"}
                     or args.operation == "limits" and args.limits_operation == "show")
     store = Store(args.state_dir, create=not inspect_only, allow_missing=True)
@@ -536,8 +536,7 @@ def execute(args):
         from .account_process import system_manager_available
         entry = account(args.account, diagnose=True)
         if doctor_progress and (not args.harness or args.verbose):
-            print(terminal.cue("Checking the systemd system manager...", "progress", stream=sys.stderr),
-                  file=sys.stderr, flush=True)
+            terminal.notice("Checking the systemd system manager...")
         if not system_manager_available():
             raise Error("supervisor_unavailable", "Cannot reach the system service manager. "
                         "Ask the host administrator to inspect systemctl --system locally.")
@@ -644,8 +643,7 @@ def execute(args):
         supervisor.check()
         if args.operation == "doctor":
             if doctor_progress:
-                print(terminal.cue("Checking local Buzz, buzz-acp, Goose and OpenSSL interfaces...", "progress",
-                                   stream=sys.stderr), file=sys.stderr, flush=True)
+                terminal.notice("Checking local Buzz, buzz-acp, Goose and OpenSSL interfaces...")
             from .runtime import tool, executable
             buzz = tool("buzz", store.root)
             acp = tool("buzz-acp", store.root)
@@ -936,8 +934,7 @@ def service_summary(operation, data):
         if data.get("check_pending"):
             report.line(first_reply.continue_check(ident), "progress")
         if startup["failure_stage"] or not data["runtime_started"]:
-            for line, kind_of_message in render_startup(data):
-                report.line(line, kind_of_message)
+            report.rows(render_startup(data))
             if startup["profile"] == "unconfirmed":
                 report.line(data["identity"])
             if service == "inactive" and not startup["failure_stage"]:
@@ -1031,8 +1028,7 @@ def service_details(operation, data, *, verbose):
             report.line(line)
     if operation != "create":
         if "startup" in data:
-            for line, tone in render_startup(data):
-                report.line(line, tone)
+            report.rows(render_startup(data))
         else:
             report.line("Local runtime process observed." if data["runtime_started"]
                         else "Local runtime readiness unverified.")
@@ -1045,8 +1041,7 @@ def service_details(operation, data, *, verbose):
     if "startup" in data and operation in {"status", "show", "diagnostics"}:
         signals = data["diagnostics"]
         report.section("Worker observations")
-        for line, tone in render_diagnostics(signals):
-            report.line(line, tone)
+        report.rows(render_diagnostics(signals))
         reply = signals["reply"]
         pending = data.get("check_pending")
         if verbose or operation == "diagnostics" or not (reply["stale"] or pending):
@@ -1387,9 +1382,9 @@ def main(argv=None):
                     print()
                 print(message)
             if operation in ("doctor", "status") and os.path.lexists(Path(args.unit_dir) / release.RETIRED_UNIT):
-                print(f"Warning: {release.RETIRED_UNIT} is still installed and may keep restarting. "
-                      "Follow https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#already-upgraded",
-                      file=sys.stderr)
+                terminal.notice(f"Warning: {release.RETIRED_UNIT} is still installed and may keep restarting. "
+                                "Follow\n  https://github.com/j2-ms/buzz-server/blob/main/docs/desktop.md#already-upgraded",
+                                kind="warning")
         return 0
     except KeyboardInterrupt:
         code, message = "interrupted", "Interrupted. Check the current state with\n  buzz-server fleet"

@@ -119,6 +119,42 @@ class TerminalTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(message, cli.render(command, data))
 
+    def test_long_sign_in_rows_and_recovery_instructions_keep_actions_together(self):
+        from buzz_server import recovery_cli
+        agent = {"id": "hollis", "identity": "ab" * 32, "account": "buzz-hollis", "step": "exited",
+                 "prior": "running", "service": "stopped", "harness": "goose", "deadline": "2027-01-01T12:00:00Z",
+                 "reason": None, "restart_available": True}
+        plan = {"action": "renew", "step": "status", "plan": "ab" * 10, "through": "2027-01-02",
+                "agents": [agent], "done": 0, "total": 1}
+        challenge = "reply-" + "ab" * 16
+        action = recovery_cli.next_action({"id": "hollis", "step": "trial", "challenge": challenge,
+                                           "iron_required": True, "invocation": "cd" * 16})
+        for width in (44, 80):
+            with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
+                text = cli.render("maintain", plan)
+                self.assertIn("\x1b[1msetup exited\x1b[0m", text.splitlines())
+                self.assertIn(agent["identity"], text.splitlines())
+                self.assertIn("  buzz-server maintain renew confirm " + plan["plan"] +
+                              " hollis --verified --next YYYY-MM-DD", text.splitlines())
+                for line in action.splitlines():
+                    if line.startswith("  "):
+                        self.assertIn(line, terminal.wrap(action).splitlines())
+                owner_command = f"  buzz messages send --mention {agent['identity']} --content '{challenge}'"
+                self.assertEqual(terminal.cue(owner_command, "warning"), owner_command)
+                preview = cli.render("monitor", {"action": "enable", "timer": "active"})
+                self.assertIn("  buzz-server monitor status", preview.splitlines())
+
+    def test_stderr_notices_keep_prompts_and_copy_lines_on_their_stream(self):
+        terminal.notice("Apply this change? [y/N]", kind="question")
+        self.assertEqual(self.err.getvalue(), "\x1b[1m? Apply this change? [y/N]\x1b[0m ")
+        terminal.notice("Retry with\n  buzz-server update", kind="warning")
+        self.assertTrue(self.err.getvalue().endswith("\x1b[1;33m! Retry with\x1b[0m\n  buzz-server update\n"))
+        self.assertEqual(self.out.getvalue(), "")
+        with contextlib.redirect_stderr(io.StringIO()) as capture:
+            terminal.notice("Keep this original line." * 5)
+            terminal.progress("An interactive progress update.")
+        self.assertEqual(capture.getvalue(), "Keep this original line." * 5 + "\n")
+
     def test_distinct_progress_success_warning_error_and_question_with_ascii_fallback(self):
         terminal.progress("Found your signed mention.", kind="success")
         terminal.progress("No reply yet.")

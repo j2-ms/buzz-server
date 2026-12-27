@@ -53,7 +53,8 @@ def columns():
 
 
 def copy_line(line):
-    return (line.lstrip().startswith(("buzz-server ", "buzz ", "https://", "sha256sum "))
+    return (line.lstrip().startswith(("buzz-server ", "buzz messages send ", "https://", "sha256sum ",
+                                      "Reply in this thread with only this code "))
             or line.startswith("  ") and "/bin/buzz-server" in line
             or re.fullmatch(r"\s*[0-9a-f]{64}", line) is not None)
 
@@ -134,6 +135,10 @@ class Report:
         self.lines.append("")
         self.line(title, "section")
 
+    def rows(self, messages):
+        for text, kind in messages:
+            self.line(text, kind)
+
     def field(self, label, value):
         if not self.terminal:
             self.lines.append(f"{label}: {value}")
@@ -157,10 +162,17 @@ def say(text="", *, literal=False, kind=None):
     print(text, flush=True)
 
 
+def notice(text, *, kind="progress"):
+    """Write to stderr when requested by a command, preserving plain redirected output."""
+    if sys.stderr.isatty():
+        _started.set(True)
+        text = cue(text, kind, stream=sys.stderr)
+    print(text, end=" " if kind == "question" else "\n", file=sys.stderr, flush=True)
+
+
 def progress(text, *, kind="progress"):
     if interactive():
-        _started.set(True)
-        print(cue(text, kind, stream=sys.stderr), file=sys.stderr, flush=True)
+        notice(text, kind=kind)
 
 
 def _question(label):

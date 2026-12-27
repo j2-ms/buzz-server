@@ -7,7 +7,6 @@ import re
 import shutil
 import struct
 import stat
-import sys
 import tempfile
 import time
 
@@ -18,6 +17,7 @@ from .account_commands import Commands
 from .account_deployment import Deployment, SUFFIX as DEPLOYMENT_SUFFIX
 from .account_supervisor import AccountSystemd
 from .supervisor import service_warnings
+from .terminal import notice
 from .errors import Error
 from .runtime import SELECTED_REQUIREMENT, STARTUP_EXIT, check_harness
 from .storage import _unique_keys, read_json, read_private, write_json
@@ -335,7 +335,7 @@ class Lifecycle:
                             shutil.copyfileobj(source, destination, 65536)
                 if missing:
                     if not structured:
-                        print("Acquiring missing pinned dedicated-worker tools: " + ", ".join(missing) + ".", file=sys.stderr)
+                        notice("Acquiring missing pinned dedicated-worker tools: " + ", ".join(missing) + ".")
                     acquired = sub / "acquired"
                     acquired.mkdir(mode=0o700)
                     if not structured and dependencies.interactive():
