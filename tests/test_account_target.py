@@ -23,7 +23,9 @@ class TargetFileTests(unittest.TestCase):
         self.binding = {"version": 1, "id": "assistant", "account": "synthetic",
                         "uid": os.getuid(), "gid": os.getgid(), "home": str(self.home),
                         "data": str(self.data), "service": "buzz-server-account-fixture-assistant.service"}
-        script = b"#!/usr/bin/python3\nprint('--system-prompt-file --agent-command --agent-args --model --permission-mode --respond-to --session-title --config')\n"
+        script = (b"#!/usr/bin/python3\nprint('--system-prompt-file --agent-command --agent-args --model "
+                  b"--permission-mode --respond-to --session-title --config --respond-to-allowlist "
+                  b"--session-policy --no-memory')\n")
         self.files = {"worker.pyz": worker_payload.build(), "buzz": script, "buzz-acp": script, "goose": script}
         header = {n: {"size": len(v), "sha256": hashlib.sha256(v).hexdigest()} for n, v in self.files.items()}
         raw = json.dumps(header).encode()
@@ -98,6 +100,57 @@ class TargetFileTests(unittest.TestCase):
         self.invoke("desired", {"identity": identity, "desired": "running"}, success=False)
         self.assertEqual(self.invoke("selection-check", start), {"unsupported_selection": True})
         self.assertEqual(store.load("assistant")["desired"], "stopped")
+
+    def test_sender_patch_binds_owner_revision_and_grant_without_rewriting_fallback(self):
+        from buzz_server.identity import schnorr_sign
+        from buzz_server.profile import owner_digest
+        self.invoke("install", raw=self.bundle)
+        owner_key = "0" * 63 + "1"
+        owner = public(owner_key)
+        identity = self.apply(owner=owner)["identity"]
+        grant = ["auth", owner, "", schnorr_sign(owner_key, owner_digest(identity, "")).hex()]
+        self.invoke("enroll", {"identity": identity, "owner": owner, "revision": 2, "owner_auth": grant})
+        store = Store(self.data / "state")
+        agent = store.directory("assistant")
+        original = store.load("assistant")
+        options = {"session_policy": "thread", "memory_enabled": False}
+        original["config"].update(options)
+        store.save(original)
+        work = agent / "work" / "sample"
+        atomic(work, b"Synthetic retained work")
+        private = {path: (path.stat().st_ino, path.read_bytes()) for path in
+                   (agent / "identity.key", agent / "user-prompt.txt", work)}
+        peer = "ef" * 32
+        policy = {"mode": "allowlist", "allowlist": [peer]}
+        request = {"identity": identity, "owner": owner, "revision": 3, "harness": "goose",
+                   "previous": {"mode": "owner-only", "allowlist": []}, "sender_policy": policy, "options": options}
+        selected = {**request, "sender_policy": {"mode": "selected", "allowlist": [peer]}}
+        self.assertEqual(self.invoke("senders-check", selected), {"unsupported_selection": True})
+        for bad in ({"owner": peer}, {"identity": peer}, {"revision": 5}, {"harness": "pi"},
+                    {"options": {**options, "memory_enabled": True}}, {"previous": policy}):
+            self.invoke("senders-check", {**request, **bad}, success=False)
+        proof = self.invoke("senders-check", request)
+        self.assertEqual(set(proof), {"owner", "configuration"})
+        self.assertEqual(proof["owner"], owner)
+        self.assertEqual(store.load("assistant"), original)
+        commit = {**request, **proof}
+        for change in ({"desired": "running"}, {"owner_auth": grant[:-1]},
+                       {"config": {**original["config"], "relay_url": "wss://changed.example.test"}}):
+            store.save({**original, **change})
+            self.invoke("senders-set", commit, success=False)
+            self.assertEqual(store.load("assistant"), {**original, **change})
+        store.save(original)
+        self.invoke("senders-set", request, success=False)
+        self.invoke("senders-set", {**commit, "sender_policy": {"mode": "anyone", "allowlist": []}}, success=False)
+        self.assertEqual(store.load("assistant"), original)
+        for _ in range(2):  # Retry before or after losing the acknowledgement.
+            self.assertEqual(self.invoke("senders-check", commit), proof)
+            self.assertEqual(self.invoke("senders-set", commit), {"applied": True})
+        self.assertEqual(store.load("assistant"), {**original, "revision": 3,
+                         "config": {**original["config"], "sender_policy": policy}})
+        self.invoke("senders-set", {**commit, "sender_policy": {"mode": "anyone", "allowlist": []}}, success=False)
+        for path, expected in private.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), expected)
 
     def test_ordinary_create_cannot_adopt_staged_move_identity(self):
         self.invoke("install", raw=self.bundle)

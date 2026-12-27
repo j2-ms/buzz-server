@@ -6,7 +6,7 @@ import re
 import unittest
 from unittest.mock import patch
 
-from buzz_server import cli, terminal
+from buzz_server import cli, first_reply, terminal
 
 
 class Screen(io.StringIO):
@@ -41,6 +41,83 @@ class TerminalTests(unittest.TestCase):
                     for row in visible.splitlines()[:-3]:
                         self.assertLessEqual(len(row), columns)
                     self.assertEqual(formatted.splitlines()[-3:], [line, long_command, custom])
+
+    def test_wrapped_thread_warning_has_one_mark_and_resets_before_the_command(self):
+        warning = first_reply._advice(None, {"id": "hollis"}, 0, "unverified")
+        prose, command = warning.split("\n")
+        for width in (44, 80):
+            message = terminal.cue(warning, "warning", width=width)
+            highlighted, rest = message.split("\x1b[0m")
+            self.assertTrue(highlighted.startswith("\x1b[1;33m! "))
+            self.assertGreater(len(highlighted.splitlines()), 1)
+            self.assertEqual(" ".join(highlighted.removeprefix("\x1b[1;33m! ").split()), prose)
+            self.assertEqual(rest, "\n" + command)
+            self.assertEqual(command, "  buzz-server status hollis")
+            with patch.dict(os.environ, NO_COLOR=""):
+                self.assertEqual(terminal.cue(warning, "warning", width=width), terminal.wrap(warning, width=width))
+
+    def test_guides_start_at_the_shell_prompt_and_keep_gaps_between_steps(self):
+        for stage, heading in (("new", "Over to Buzz."), ("resumed", "Continue checking")):
+            with self.subTest(stage=stage), terminal.session(verbose=False):
+                self.out.seek(0)
+                self.out.truncate()
+                first_reply._handoff("hollis", None, {"code": "honey-" + "d" * 16, "identity": "ab" * 32}, stage, False)
+                self.assertTrue(self.out.getvalue().startswith("\x1b[1m" + heading))
+                if stage == "new":
+                    self.assertIn("\n\n\x1b[1;36mSend one mention", self.out.getvalue())
+                    self.assertIn("ab" * 32, self.out.getvalue().splitlines())
+                    self.assertIn("Reply with just honey-" + "d" * 16, self.out.getvalue().splitlines())
+
+    def test_verbose_status_sections_current_failures_and_plain_copy_lines(self):
+        worker = {"version": "1.0.0", "tools": {"buzz": {"version": "0.5.30"}}}
+        unknown = {"observed_at": None, "stale": False, "outcome": "unknown"}
+        signals = {"worker": {**unknown, "outcome": "ready", "observed_at": 12},
+                   "relay": {**unknown, "outcome": "refused", "observed_at": 13},
+                   "harness": {**unknown, "outcome": "authorization_failed", "observed_at": 10, "stale": True},
+                   "reply": {**unknown, "outcome": "signed_reply", "observed_at": 11, "stale": True}}
+        data = {"id": "hollis", "identity": "ab" * 32, "desired": "running", "service_state": "active",
+                "service_account": {"name": "buzz-hollis"}, "runtime_started": True, "check_pending": True,
+                "buzz_response_verified": False, "diagnostics": signals,
+                "startup": {"profile": "confirmed", "failure_stage": None, "retry": None},
+                "deployment": {"selected_worker": worker, "running_worker": worker, "prompt_revision": "cf" * 16},
+                "configuration": {"harness": "pi", "sender_policy": {"mode": "selected", "allowlist_count": 1},
+                                  "memory_enabled": False, "session_policy": "thread"}}
+        for columns in (44, 80):
+            with self.subTest(columns=columns), patch.dict(os.environ, COLUMNS=str(columns)):
+                for operation in ("status", "show"):
+                    text = cli.render(operation, data, verbose=True)
+                    for name in ("Service", "Worker observations", "Buzz reply", "Identity and access",
+                                 "Worker versions", "Instructions and sessions"):
+                        self.assertIn(f"\n\n\x1b[1;36m{name}\x1b[0m\n", text)
+                    self.assertIn("\x1b[1;32mWorker: ready", text)
+                    self.assertIn("\x1b[1;33m! Relay: refused", text)
+                    self.assertNotIn("! Harness:", text)
+                    self.assertIn("\x1b[1;33m! Pi can run", text)
+                    self.assertNotIn("✓", text)
+                    self.assertLess(text.index("Current check unfinished"), text.index("Previous check"))
+                    self.assertIn(data["identity"], text.splitlines())
+                    for command in ("check", "senders"):
+                        self.assertIn(f"  buzz-server {command} hollis", text.splitlines())
+                    visible = re.sub(r"\x1b\[[0-9;]*m", "", text)
+                    for line in visible.splitlines():
+                        if line != data["identity"]:
+                            self.assertLessEqual(len(line), columns, line)
+                for settings in ({"NO_COLOR": ""}, {"TERM": "dumb"}):
+                    with patch.dict(os.environ, settings):
+                        plain = cli.render("status", data, verbose=True)
+                        self.assertNotIn("\x1b", plain)
+                        self.assertIn("\n\nIdentity and access\n", plain)
+                        self.assertIn("  buzz-server senders hollis", plain.splitlines())
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertNotIn("\x1b", cli.render("status", data, verbose=True))
+
+    def test_terminal_does_not_style_literal_examples_or_profile_data(self):
+        for command, data in (("charter", {"action": "example", "manifest": {"text": "a long line " * 10}}),
+                              ("profile", {"profile": {"name": "untrusted\ntext"}}),
+                              ("account-plan", {"changes_applied": False})):
+            message = cli.render(command, data)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(message, cli.render(command, data))
 
     def test_distinct_progress_success_warning_error_and_question_with_ascii_fallback(self):
         terminal.progress("Found your signed mention.", kind="success")

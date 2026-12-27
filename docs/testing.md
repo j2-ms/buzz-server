@@ -35,6 +35,14 @@ only loopback, one CPU, 1 GiB and at most 128 tasks, with
 timeout 180s /usr/bin/python3 -IB scripts/acceptance_senders.py --disposable --tools "$tools"
 ```
 
+The [installed terminal journey](../tests/test_setup_pty.py) exercises hidden
+public-key prompts on a stopped Pi setup. The [setup tests](../tests/test_setup.py)
+exercise restart, cancellation, incompatible workers and lost acknowledgements
+with a synthetic dedicated account and system manager. [Target file tests](../tests/test_account_target.py)
+check the grant, other settings, identity and fallback on disk.
+
+The signed trial drives `senders` with a simulated user manager and terminal,
+then reloads the on-disk definition for each bridge launch.
 The pinned bridge receives signed mentions and thread replies from the
 owner, two agents with verified grants from that owner, and an unrelated
 key. It must admit both same-owner agents under the original policy.

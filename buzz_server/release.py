@@ -33,7 +33,7 @@ DAY = 86400
 # accept at most 64 members. Keep the plain Python sources intact, including
 # relative imports, instead of rewriting them or unpacking files at runtime.
 COMMAND_MODULES = ('adoption_cli', 'adoption_source', 'charter_cli', 'maintenance_cli', 'recovery_cli',
-                   'limits', 'inputs', 'inputs_cli', 'purge', 'purge_checks')
+                   'limits', 'inputs', 'inputs_cli', 'purge', 'purge_checks', 'senders')
 COMMAND_LOADER = b'''
 import importlib.abc
 import importlib.util

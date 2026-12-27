@@ -212,7 +212,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(ast.literal_eval(assignment.value), {
                 'buzz_server.' + name: (self.source / 'buzz_server' / (name + '.py')).read_text()
                 for name in release.COMMAND_MODULES})
-        for command in ('adopt', 'charter', 'maintain', 'recover', 'limits', 'inputs', 'purge'):
+        for command in ('adopt', 'charter', 'maintain', 'recover', 'limits', 'inputs', 'purge', 'senders'):
             with self.subTest(command=command):
                 result = subprocess.run(['/usr/bin/python3', '-I', str(self.a), command, '--help'],
                                         cwd=self.base, capture_output=True, timeout=10)

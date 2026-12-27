@@ -16,15 +16,18 @@ from .storage import Store, agent_id
 
 
 _sudo_notice = ContextVar("sudo_notice", default=None)
+_started = ContextVar("terminal_started", default=True)
 
 
 @contextmanager
 def session(*, verbose):
-    """Explain sudo once per job. Every authorization still runs as usual."""
+    """Separate steps within a job, without a blank line at the shell prompt."""
     token = _sudo_notice.set(None if verbose else True)
+    started = _started.set(False)
     try:
         yield
     finally:
+        _started.reset(started)
         _sudo_notice.reset(token)
 
 
@@ -45,14 +48,23 @@ def require_terminal():
                     "Keep input and output on the terminal and omit --json.")
 
 
+def columns():
+    return max(32, min(76, shutil.get_terminal_size().columns))
+
+
+def copy_line(line):
+    return (line.lstrip().startswith(("buzz-server ", "buzz ", "https://", "sha256sum "))
+            or line.startswith("  ") and "/bin/buzz-server" in line
+            or re.fullmatch(r"\s*[0-9a-f]{64}", line) is not None)
+
+
 def wrap(text, *, width=None):
     """Preserve line breaks, indentation, public keys and copyable commands."""
-    width = width or max(32, min(76, shutil.get_terminal_size().columns))
+    width = width or columns()
     lines = []
     for line in text.split("\n"):
         indent = line[:len(line) - len(line.lstrip())]
-        if (len(line) <= width or line.lstrip().startswith("buzz-server ")
-                or line.startswith("  ") and "/bin/buzz-server" in line):
+        if len(line) <= width or copy_line(line):
             lines.append(line)
         else:
             lines.append(textwrap.fill(line, width, subsequent_indent=indent,
@@ -63,7 +75,7 @@ def wrap(text, *, width=None):
 # Use terminal foreground colors, never assume a background. The words and
 # spacing have to stand on their own in a plain terminal or a captured log.
 TONES = {"progress": "1;36", "success": "1;32", "warning": "1;33", "error": "1;31",
-         "question": "1", "heading": "1"}
+         "question": "1", "heading": "1", "section": "1;36", "ready": "1;32"}
 SYMBOLS = {"progress": ("…", "..."), "success": ("✓", "+"), "warning": ("!", "!"),
            "error": ("×", "x"), "question": ("?", "?")}
 
@@ -79,7 +91,7 @@ def paint(text, tone="1", *, stream=None):
 
 
 def cue(text, kind, *, stream=None, width=None):
-    """Emphasize just the first result, leaving commands and keys untouched."""
+    """Style a logical message, including its wraps. Never decorate copy lines."""
     stream = sys.stdout if stream is None else stream
     if not styled(stream):
         return wrap(text, width=width)
@@ -93,12 +105,51 @@ def cue(text, kind, *, stream=None, width=None):
         if os.environ.get("TERM", "").lower().startswith(("linux", "vt")):
             mark = fallback
         symbol = mark + " "
-    # Wrap before coloring so that invisible control bytes cost no columns.
-    first, sep, rest = wrap(symbol + text, width=width).partition("\n")
-    return paint(first, TONES[kind], stream=stream) + sep + rest
+    # Break the text into logical lines *before* wrapping. Control sequences
+    # never take up columns or leak onto a following command or prompt.
+    lines = []
+    for index, line in enumerate(text.split("\n")):
+        if line and not copy_line(line) and (index == 0 or kind in {"warning", "error"}):
+            message = wrap((symbol if index == 0 else "") + line, width=width)
+            lines.append(paint(message, TONES[kind], stream=stream))
+        else:
+            lines.append(wrap(line, width=width))
+    return "\n".join(lines)
+
+
+class Report:
+    """Line-oriented results with optional section headings and field labels."""
+
+    def __init__(self, title, kind="heading"):
+        self.terminal = interactive()
+        self.lines = []
+        self.line(title, kind)
+
+    def line(self, text, kind=None):
+        if self.terminal:
+            text = cue(text, kind) if kind else wrap(text)
+        self.lines.append(text)
+
+    def section(self, title):
+        self.lines.append("")
+        self.line(title, "section")
+
+    def field(self, label, value):
+        if not self.terminal:
+            self.lines.append(f"{label}: {value}")
+        elif len(label) + 2 + len(value) <= columns() and not copy_line(value):
+            self.lines.append(paint(label + ":") + " " + value)
+        else:
+            self.lines.extend((paint(label), wrap(value)))
+
+    def __str__(self):
+        return "\n".join(self.lines)
 
 
 def say(text="", *, literal=False, kind=None):
+    if not text and not _started.get():
+        return
+    _started.set(True)
     if kind:
         text = cue(text, kind)
     elif not literal:
@@ -108,7 +159,14 @@ def say(text="", *, literal=False, kind=None):
 
 def progress(text, *, kind="progress"):
     if interactive():
+        _started.set(True)
         print(cue(text, kind, stream=sys.stderr), file=sys.stderr, flush=True)
+
+
+def _question(label):
+    gap = "\n" if _started.get() else ""
+    _started.set(True)
+    print(gap + cue(label, "question"), end=" ", flush=True)
 
 
 def _private_line(label):
@@ -125,7 +183,7 @@ def _private_line(label):
         mode[3] &= ~(termios.ECHO | termios.ECHONL)
         try:
             termios.tcsetattr(fd, termios.TCSAFLUSH, mode)
-            print("\n" + cue(label, "question"), end=" ", flush=True)
+            _question(label)
             value = os.read(fd, 4096)
         finally:
             termios.tcsetattr(fd, termios.TCSAFLUSH, original)
@@ -151,7 +209,7 @@ def ask(label, default=None, *, hidden=False):
             # Return to Python between the terminal write and the blocking
             # read. Ctrl+C arriving as the prompt appears must be handled
             # before a C-level input(prompt) could block waiting for a line.
-            print("\n" + cue(label + suffix, "question"), end=" ", flush=True)
+            _question(label + suffix)
             value = input("")
     except EOFError:
         raise KeyboardInterrupt from None
@@ -292,7 +350,8 @@ def sender_access(policy):
     count = policy["allowlist_count"]
     keys = "key" if count == 1 else "keys"
     who = {"owner-only": "the configured owner and their verified agents",
-           "selected": f"the configured owner plus {count} explicit {keys}",
+           "selected": (f"the configured owner plus {count} explicit {keys}" if count else
+                        "just the configured owner (0 explicit keys)"),
            "allowlist": f"the configured owner, their verified agents and {count} listed {keys}",
            "anyone": "any eligible sender in joined channels"}
     return f"{policy['mode']} · {who[policy['mode']]}"
@@ -527,6 +586,7 @@ def _start(store, args, snapshot, record, manager):
         raise Error("start_unverified", f"I couldn't confirm local readiness. Run\n  buzz-server status {args.id}")
     args.setup_step = "check"
     say(f"{args.id} is running.", kind="success")
+    say()
     return first_reply.guide(store, args.id, owner=record.get("owner"), name=record.get("name"), verbose=args.verbose)
 
 
@@ -575,6 +635,7 @@ def setup(args):
     if exists and not creating and doc["desired"] == "running":
         args.setup_step = "check"
         say(f"{ident} is already running. No settings changed.", kind="heading")
+        say()
         return first_reply.guide(store, ident, verbose=args.verbose)
     if creating:
         args.setup_step = "creating"

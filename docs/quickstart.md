@@ -408,6 +408,7 @@ default. Check both values in `buzz-server --json status ID` under
 `configuration`. If a dedicated configuration change is interrupted and the
 settings are unconfirmed, `session_policy`, `memory_enabled` and `sender_policy`
 all report `null`. Retry the original `configure` command before starting.
+An interrupted `senders` edit leaves only `sender_policy` unconfirmed.
 Sender access and the agent key are independent of these choices.
 
 Before rolling back to a worker that only supports the defaults, explicitly
@@ -421,15 +422,33 @@ Guided creation uses `owner-only`. **That includes verified agents you own.**
 The configured owner is the Buzz account identified by the public key in
 `owner`. This can be someone other than the Linux operator. An optional
 [public ownership grant](enrollment.md) is a separate step.
-To limit a coordinator to your own requests, add this field to its
-[configuration JSON](#configuration-file-method) before the first start.
+**Change an existing agent.** Use the ID of the agent that **receives**
+the messages. For example, to let one coordinator wake a worker, check
+the coordinator's public key in Buzz or with `buzz-server show coordinator`.
+Then open a private terminal on the worker's host.
 
-```json
-{"sender_policy": {"mode": "selected", "allowlist": []}}
+```sh
+buzz-server senders worker
 ```
 
-For new Pi agents, [prepare private inputs](inputs.md) with
-`--senders selected`. Add `--allowlist FILE` to include specific peers.
+1. Read the current policy. Choose `selected`. The guide replaces the list,
+   so enter every key you want to keep. Paste one public `npub` or 64-character
+   lowercase hex key at each hidden prompt. Press Enter on an empty line to
+   finish. Leave out the owner. Never paste a private key.
+2. Review who will qualify and how many keys were added or removed. A running
+   worker will restart. Let active work finish before approving. A stopped
+   worker stays stopped. Press Enter at confirmation to cancel without changes.
+3. Check `buzz-server status worker`. You should see `selected` and one
+   explicit key. To remove the coordinator, repeat the command, choose
+   `selected` and press Enter at the first key prompt. Confirm **zero** extra
+   keys. Only the configured owner can now wake this worker.
+
+This also works before the first start. A dedicated agent uses operator
+sudo after approval. If the CLI has no independent record of the configured
+owner, it asks for that public key before accepting a new selection.
+The agent keeps its identity, profile, owner, grant, relay, instructions
+(including the fallback), harness, provider, sessions and memory settings.
+Other agents keep their own policies.
 
 | Mode | Eligible senders in joined channels |
 | --- | --- |
@@ -438,28 +457,29 @@ For new Pi agents, [prepare private inputs](inputs.md) with
 | `allowlist` | The configured owner, their verified agents and specifically listed human or agent keys. Include 1–128 distinct public keys as 64 lowercase hexadecimal characters. |
 | `anyone` | Any eligible sender. Select this explicitly with an empty `allowlist`. |
 
-**Let one coordinator wake a worker.** Check the coordinator's public Buzz
-key with `buzz-server show coordinator`. In the **worker's** full configuration,
-use `selected` and replace the placeholder below with that key.
+**After an interruption**, run `buzz-server status worker`. If the stop
+is unconfirmed, use `buzz-server stop worker` first. If a guided edit is
+pending, rerun `buzz-server senders worker` to finish the exact selection
+you approved. It stays stopped on retry. Check the result before using
+`buzz-server start worker`. If the new policy is already saved, check
+the service state before requesting another start.
+
+**For a new agent or automation**, use the [configuration file](#configuration-file-method).
+This field limits direct requests to just the owner. To add a coordinator,
+put its public hex key in the array.
 
 ```json
-{"sender_policy": {"mode": "selected", "allowlist": ["COORDINATOR_PUBLIC_HEX"]}}
+{"sender_policy": {"mode": "selected", "allowlist": []}}
 ```
 
-Wait for active work to finish, then apply the file and check access.
-
-```sh
-buzz-server configure worker --config "$config"
-buzz-server status worker
-```
-
-The agent keeps its identity. Omitting the field keeps the previous policy
-on reconfiguration. Status shows the mode and selected key count, including
-zero. For automation, see `data.configuration.sender_policy.mode` and
+For new Pi agents, [prepare private inputs](inputs.md) with
+`--senders selected`. Add `--allowlist FILE` to include specific peers.
+Omitting the field during full reconfiguration keeps the previous policy.
+Status shows the mode and key count without listing keys. See
+`data.configuration.sender_policy.mode` and
 `data.configuration.sender_policy.allowlist_count` in `buzz-server --json status worker`.
-If an interrupted dedicated edit leaves access unconfirmed, keep the worker
-stopped. Retry the same `configure` command with the original file, even if
-you only changed the instructions. Check status again before starting.
+An interrupted full `configure` still requires the original file. Retry that
+command while stopped, even if you only changed the instructions.
 
 Add both agents to a shared channel and have the coordinator mention the worker.
 Buzz ACP checks the signed event's author before queueing a turn, including for

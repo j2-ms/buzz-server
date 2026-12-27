@@ -64,6 +64,7 @@ Run `buzz-server` when you come back. Use your agent's ID in place of
 | --- | --- |
 | Find the right agent | `buzz-server list` |
 | See whether Scout is running and which instructions are active | `buzz-server status scout` |
+| [Review or change who can wake Scout](docs/quickstart.md#sender-policy) | `buzz-server senders scout` |
 | [Check a reply after signing out](docs/first-reply.md#return-to-the-terminal) | `buzz-server check scout` |
 | Stop Scout, including after a reboot | `buzz-server stop scout` |
 | Start Scout again | `buzz-server start scout` |

@@ -82,7 +82,7 @@ def synthetic_host(root):
         with patch.object(Commands, "target", target):
             yield
     finally:
-        if model.effects:
+        if model.effects or any(op == "senders-set" for op, _ in host.requests):
             for i, data in enumerate(host.deployment_files.values()):
                 (root / f"file-{i}").write_bytes(data)
             write_json(state, {"unit": model.loaded_definition.decode(), "enabled": model.enabled,
@@ -221,6 +221,7 @@ class SetupPtyTests(provider.Loopback):
         self.assertNotIn("SYNTHETIC", report)
         os.environ.update(COLUMNS="80", COLORFGBG="0;15")
         pending = self.drive("check", "trial", steps=[(b"[c]heck", "")])
+        self.assertTrue(pending.startswith("\x1b[1mOver to Buzz."), pending[:70])
         self.assertIn("Sign out of SSH", pending)
         self.assertIn("Reply check paused", pending)
         self.assertRegex(pending, r"(?m)^Reply with just honey-[0-9a-f]{16}$")
@@ -234,9 +235,33 @@ class SetupPtyTests(provider.Loopback):
                 self.assertNotIn("signed reply", state.lower())
                 self.assertNotIn("\x1b", state)
         resumed_check = self.drive("check", "trial", steps=[(b"[c]heck", self.send_reply)])
+        self.assertTrue(resumed_check.startswith("Continue checking trial"))
         self.assertIn("without resending", resumed_check)
         self.assertIn("trial answered!", resumed_check)
         self.assertEqual(self.counts["requests"], 2)
+
+    def test_installed_sender_review_hides_keys_and_preserves_the_stopped_setup(self):
+        self.enterContext(patch.dict(os.environ, TERM="xterm-256color"))
+        self.drive("setup", "trial", "--account", "fixture", steps=[
+            (b"Name people", "Trial"), (b"Your public key (", self.events.owner[1]),
+            (b"Community relay URL", test_setup.RELAY), (b"Instructions (hidden", test_setup.PROMPT),
+            (b"Create this agent?", "yes"), (b"API base URL", self.url), (b"Model ID", provider.MODEL),
+            (b"API key (hidden", provider.KEY), (b"[y/N/back]", "yes"), (b"[y/N]", "")])
+        peer = identity.generate()[1]
+        before = read_json(self.root / "manager.json")
+        start = [(b"Mode or Enter", "selected"), (b"Public key 1", peer)]
+        aborted = self.drive("senders", "trial", steps=[*start, (b"Public key 2", b"\x03")], expected=1)
+        self.assertNotIn(peer, aborted)
+        self.assertEqual(read_json(self.root / "manager.json"), before)
+        approved = self.drive("senders", "trial", steps=[*start, (b"Public key 2", ""), (b"Apply this", "y")])
+        status = self.drive("status", "trial", "--verbose")
+        self.assertNotIn(peer, approved + status)
+        self.assertIn("1 explicit key", " ".join(status.split()))
+        self.assertIn("  buzz-server setup trial", status.splitlines())
+        saved = read_json(self.root / "manager.json")
+        self.assertFalse(saved["active"] or saved["enabled"] or saved["effects"])
+        self.assertEqual(saved["target"]["sender_policy"], {"mode": "selected", "allowlist": [peer]})
+        self.assertEqual(self.counts["requests"], 1)
 
     def test_control_c_and_eof_restart_cleanly_before_approval(self):
         self.enterContext(patch.dict(os.environ, TERM="dumb"))

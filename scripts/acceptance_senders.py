@@ -1,6 +1,7 @@
 """Signed, loopback-only pre-queue and ACP turn checks for selected senders."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -12,10 +13,13 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from acceptance_reply import Messages, TrialRelay, Store, atomic, identity, profile, require, runtime, stage, verify
+from buzz_server import cli, config, terminal
 from fixture_goose import check_closed, file_id
+from test_cli import FakeSystemd
 
 
 class SenderMessages(Messages):
@@ -92,11 +96,34 @@ def count_turns(path):
     return len(lines)
 
 
-def exercise(store, doc, tools, relay, people, selected, dm, relay_key):
+def reviewed(store, tools, selected):
+    """Use only the guided CLI to change access. Reload the saved policy at every launch."""
+    before = store.load("trial")
+    if selected is None:
+        require(config.sender_policy(before)["mode"] == "owner-only")
+        return before
+    policy = {"mode": "selected", "allowlist": selected}
+    if config.sender_policy(before) == policy:
+        return before  # Restart with no further edit.
+    screen = io.StringIO()
+    with (patch.object(cli, "Systemd", FakeSystemd), patch.object(terminal, "interactive", return_value=True),
+          patch.object(runtime, "tool", side_effect=lambda name, root: str(tools / name)),
+          patch("builtins.input", side_effect=["selected", "yes"]),
+          patch.object(terminal, "_private_line", side_effect=[*selected, ""]),
+          redirect_stdout(screen), redirect_stderr(screen)):
+        require(cli.main(["--state-dir", str(store.root), "senders", "trial"]) == 0)
+        require(cli.main(["--state-dir", str(store.root), "status", "trial", "--verbose"]) == 0)
+    after = store.load("trial")
+    require(after == {**before, "revision": before["revision"] + 1,
+                      "config": {**before["config"], "sender_policy": policy}})
+    require(not any(key in screen.getvalue() for key in selected + config.sender_policy(before)["allowlist"]))
+    return after
+
+
+def exercise(store, tools, relay, people, selected, dm, relay_key):
     owner, coordinator, peer, outsider = people
     restricted = selected is not None
-    policy = {"mode": "selected" if restricted else "owner-only", "allowlist": selected or []}
-    doc["config"]["sender_policy"] = policy
+    doc = reviewed(store, tools, selected)
     with running(store, doc, tools, relay) as (child, decisions, home):
         observations = home / "observations"
         turns = count_turns(observations)
@@ -168,7 +195,8 @@ def trial(root, tools, dm):
                     "profile": {"name": "Same name", "about": "", "avatar": ""},
                     "provider": {"kind": "goose-managed"}, "session_policy": "thread",
                     "harness": {"kind": "goose", "command": str(tools / "goose")}}
-        doc = {"id": "trial", "identity": agent[1], "config": settings}
+        store.save({"id": "trial", "identity": agent[1], "config": settings,
+                    "revision": 1, "version": 1, "desired": "stopped"})
         server = threading.Thread(target=relay.serve_forever, daemon=True)
         server.start()
         try:
@@ -179,7 +207,7 @@ def trial(root, tools, dm):
                                     ("one peer after restart", [coordinator[1]]), ("no peers", []),
                                     ("no peers after restart", []), ("explicit unrelated key", [outsider[1]]),
                                     ("last of 128 selected keys", full)):
-                exercise(store, doc, tools, relay, people, selected, dm, relay_key)
+                exercise(store, tools, relay, people, selected, dm, relay_key)
                 print(f"PASS {kind} · {label} · signed gate decisions and ACP turns", flush=True)
         finally:
             relay.shutdown()
