@@ -78,7 +78,10 @@ settings. In a disposable container mount a unique synthetic 32-hex-digit
 value read-only at `/etc/machine-id` if the image leaves it empty.
 
 The [lifecycle test](../scripts/acceptance.py) uses a real private systemd
-user manager in both install modes. Check one timer-launched HTTPS push,
+user manager in both install modes. The release fixture uses a prefix with
+an apostrophe and a space. Check that both the worker and monitor launch
+from that installation and that an upgrade preserves the running worker.
+Check one timer-launched HTTPS push,
 verified removal, then independent detection of the missed check while
 the old checker keeps sending. This tests `--session` and a short receiver
 window. It doesn't establish real linger across logout or boot, a second

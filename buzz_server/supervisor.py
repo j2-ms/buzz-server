@@ -20,6 +20,18 @@ def quote(value):
     return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("\n", "\\n") + '"'
 
 
+def installed_command(prefix):
+    """Keep existing units stable, including the monitor's byte-for-byte check."""
+    entry = prefix / "bin/buzz-server"
+    # systemd rejects quotes and backslashes in the executable name even
+    # after correct escaping. It accepts them in arguments. Use a fixed
+    # execv trampoline only then, preserving the launcher's execute checks,
+    # shebang, exit status and PID without interpreting any path as code.
+    if any(char in str(entry) for char in "'\"\\"):
+        return ["/usr/bin/python3", "-ISc", "import os,sys;os.execv(sys.argv[1],sys.argv[1:])", entry]
+    return [entry]
+
+
 # Frozen compatibility for units from the original CLI draft. Only the two
 # installation paths may differ; the remaining directives and state binding must match.
 LEGACY_PREFIX = re.escape(b"[Unit]\nDescription=Buzz Server managed agent\nStartLimitIntervalSec=30\nStartLimitBurst=3\n"
@@ -65,13 +77,14 @@ class Systemd:
         prefix = location()
         if prefix:
             # Stable service path; launcher pins an immutable archive per worker.
-            entry = prefix / "bin/buzz-server"
-            command = f'{quote(entry)} {self.worker_args(ident)}'
+            argv = installed_command(prefix)
         else:
-            entry = Path(__file__).resolve().parent.parent / "entry.py"
-            command = f'{quote(sys.executable)} "-I" {quote(entry)} {self.worker_args(ident)}'
-        if not entry.is_file():
+            argv = [sys.executable, "-I", Path(__file__).resolve().parent.parent / "entry.py"]
+        if not argv[-1].is_file():
             raise Error("not_installed", "Install with python3 scripts/install.py --prefix PATH before managing agents.")
+        if any(any(ord(c) < 32 for c in str(part)) for part in (*argv, self.store.root)):
+            raise Error("unit_conflict", "Choose installation and state paths without control characters.")
+        command = " ".join(map(quote, argv)) + " " + self.worker_args(ident)
         body = ("[Unit]\nDescription=Buzz Server managed agent\nStartLimitIntervalSec=0\n"
                 "[Service]\nType=exec\nExecStart=:" + command + "\nUMask=0077\nNoNewPrivileges=yes\n"
                 "KillMode=control-group\nTimeoutStopSec=10\nRestart=on-failure\nRestartSec=5\n"

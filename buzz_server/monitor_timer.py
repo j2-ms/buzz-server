@@ -7,7 +7,7 @@ import sys
 from . import release
 from .errors import Error
 from .storage import atomic, private_dir, read_private
-from .supervisor import Systemd, cgroup_empty, quote
+from .supervisor import Systemd, cgroup_empty, installed_command, quote
 
 
 SERVICE = "buzz-server.monitor.service"
@@ -33,7 +33,7 @@ def linger():
 
 def units(manager):
     prefix = release.location()
-    command = ([prefix / "bin/buzz-server"] if prefix else
+    command = (installed_command(prefix) if prefix else
                [sys.executable, "-I", Path(__file__).resolve().parent.parent / "entry.py"])
     if not Path(command[-1]).is_file():
         raise Error("not_installed", "Run monitor enable from your persistent Buzz Server installation.")

@@ -607,8 +607,9 @@ class ReleaseTests(unittest.TestCase):
             fetched.assert_not_called()
 
     def test_managed_unit_stable_across_upgrade(self):
-        from buzz_server.supervisor import Systemd
+        from buzz_server.supervisor import Systemd, installed_command
         self.install()
+        self.assertEqual(installed_command(self.prefix), [self.prefix / 'bin/buzz-server'])
         with patch.object(release.sys, 'argv', [str((self.prefix / 'active/app.pyz').resolve())]):
             supervisor = Systemd(Store(self.state), self.units)
             before = supervisor.content('agent')
@@ -617,6 +618,37 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(before, supervisor.content('agent'))
         self.assertIn(str(self.prefix / 'bin/buzz-server').encode(), before)
         self.assertNotIn(b'payloads', before)
+
+    def test_installed_service_and_monitor_keep_quoted_paths_in_arguments_only(self):
+        from buzz_server import monitor_timer
+        from buzz_server.supervisor import Systemd, installed_command, quote
+        self.prefix = self.base / """operator's "private" \\ %h $HOME install"""
+        self.install()
+        supervisor = Systemd(Store(self.state), self.units)
+        entry = self.prefix / 'bin/buzz-server'
+        argv = installed_command(self.prefix)
+        self.assertEqual(argv[:2], ['/usr/bin/python3', '-ISc'])
+        self.assertEqual(argv[-1], entry)
+        self.assertNotIn(str(self.prefix), argv[2])
+        with patch.object(release, 'location', return_value=self.prefix):
+            service = supervisor.content('agent')
+            monitor = monitor_timer.units(supervisor)[monitor_timer.SERVICE]
+        command = ('ExecStart=:' + ' '.join(map(quote, argv)) + ' ').encode()
+        self.assertIn(command + b'"_worker"', service)
+        self.assertIn(command + b'"--state-dir"', monitor)
+        self.assertIn(b'%%h', command)
+        run = subprocess.run([*argv, '--version'], capture_output=True, timeout=15, check=True)
+        self.assertEqual(run.stdout.strip(), b'1.0.0')
+        entry.chmod(0o600)
+        self.assertNotEqual(subprocess.run([*argv, '--version'], capture_output=True, timeout=15).returncode, 0)
+
+    def test_control_characters_in_service_paths_fail_before_publication(self):
+        from buzz_server.supervisor import Systemd
+        supervisor = Systemd(Store(self.base / 'not\ra unit'), self.units)
+        with self.assertRaises(Error) as failure:
+            supervisor.content('agent')
+        self.assertEqual(failure.exception.code, 'unit_conflict')
+        self.assertFalse((self.units / supervisor.name('agent')).exists())
 
     def test_uninstall_stop_failure_preserves_install_and_units(self):
         self.install()
