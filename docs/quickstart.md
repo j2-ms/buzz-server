@@ -218,6 +218,9 @@ For a Pi recovery, use [the recovery trial](recover.md#start-once-and-prove-it).
 confirmed, approve start in [setup](setup.md#from-your-terminal-to-a-thread).
 Skip the manual start commands below.
 
+**Using Iron Proxy?** Keep the agent stopped until you
+[connect and check the route](iron.md#3-connect-and-check).
+
 **For a manually configured agent with direct access**, return to the Linux host.
 Start the configured agent only after admission. This enables
 autostart in its service manager and attempts to publish the public profile.
