@@ -16,6 +16,8 @@ checks. Repeat the trial after fixing avoidable detours.
 
 1. Choose a numeric `X.Y.Z`. Update `__version__` in
    [the package](../buzz_server/__init__.py) and [the standalone bootstrap](../scripts/bootstrap.py).
+   Check the [offline upgrade trial](testing.md#release-candidate-acceptance)
+   against the previous stable CLI and installer.
    Put version-specific changes in the release notes. Keep the
    [operator guide](releases.md#before-upgrading) useful across releases,
    including backup compatibility, retained state and rollback limits.

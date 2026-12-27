@@ -516,6 +516,22 @@ tests.
 
 ## Release candidate acceptance
 
+The [offline upgrade trial](../scripts/acceptance_upgrade.py) needs a full Git
+checkout and the [staged candidate files](releasing.md#build-and-compare-offline).
+On a disposable unprivileged Linux host, run
+
+```bash
+(ulimit -v 524288; ulimit -t 60; timeout 90s /usr/bin/python3 -IB \
+  scripts/acceptance_upgrade.py --disposable --candidate "$stage")
+```
+
+The trial rebuilds the pinned previous release from local Git history and
+checks the published CLI and installer digests. In temporary homes, it tests
+a rejected download, an upgrade with a stopped synthetic agent and clean
+installs with both bootstraps. Only release metadata and downloads are
+simulated. No service is started. When advancing the baseline, update
+the baseline commit, version and published digests together.
+
 The offline unit suite builds synthetic named releases and exercises checksums,
 version selection, failure preservation, locking, interactive consent, daily metadata
 throttling and managed configuration. All release transport is synthetic; no GitHub requests are made.

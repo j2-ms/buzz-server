@@ -57,6 +57,8 @@ jobs:
           sha256sum -c buzz-server.pyz.sha256
           wc -c buzz-server.pyz buzz-server.pyz.sha256 install-buzz-server.py
           sha256sum buzz-server.pyz buzz-server.pyz.sha256 install-buzz-server.py
+          (ulimit -v 524288; ulimit -t 60; timeout 90s /usr/bin/python3 -IB \
+            "$GITHUB_WORKSPACE/scripts/acceptance_upgrade.py" --disposable --candidate "$stage")
       - name: Acquire verified Buzz tools for isolated trials
         if: github.event_name == 'pull_request'
         timeout-minutes: 3
