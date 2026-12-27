@@ -65,6 +65,8 @@ buzz-server setup
      [Iron guide](iron.md) through connection, startup and verification.
      Setup prints instructions for your agent and login. It does not install
      the proxy, restrict the network or change existing credentials.
+     Until Iron is connected, Scout can still use a saved direct connection.
+     Wait for `buzz-server status scout` to show **Iron required** before starting.
      Skip direct sign-in. The proxy administrator keeps the real provider
      key and the agent uses a placeholder. When the guide asks for a
      fresh reply, run `buzz-server check scout` and follow step 6.

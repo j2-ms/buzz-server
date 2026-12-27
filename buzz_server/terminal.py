@@ -15,6 +15,7 @@ from .errors import Error
 from .storage import Store, agent_id
 
 
+ADMISSION_URL = "https://github.com/j2-ms/buzz-server/blob/main/docs/quickstart.md#admit-the-key-and-start"
 _sudo_notice = ContextVar("sudo_notice", default=None)
 _started = ContextVar("terminal_started", default=True)
 
@@ -592,22 +593,24 @@ def _model_access(ident):
 def _iron_steps(binding):
     ident = binding.id
     report = Report(f"{ident} is saved and stopped. Iron Proxy is not configured yet.")
-    report.line("Keep the agent stopped. Skip direct sign-in.", "warning")
+    report.line("Keep the agent stopped. If you start it before connecting Iron, "
+                "it can still use a saved direct connection.", "warning")
     report.line("  https://github.com/j2-ms/buzz-server/blob/main/docs/iron.md")
     report.section("1. Prepare the proxy")
     report.line("Ask the proxy administrator to set the provider key and access rules. "
                 "Get the proxy address, provider hostname, public CA and key placeholder.")
     report.section(f"2. Prepare the agent account · {binding.account}")
-    report.line("Ask the host administrator to verify the public CA and test that direct provider access is blocked. "
-                "Review old credentials separately. Use only the placeholder in Pi.")
+    report.line("Ask the host administrator to verify the public CA and test that direct provider access is blocked.")
+    report.line("Skip direct sign-in. Use only the placeholder in Pi. Connecting Iron does not remove saved API keys.")
     report.line("Find the agent's data directory with")
     report.line(f"  buzz-server account-plan --account {binding.account} --id {ident}")
     report.section("3. Connect and check")
     report.line("Follow the guide to connect while stopped. Use --egress-restricted only after testing the block.")
     report.line(f"  buzz-server iron connect {ident} --help")
     report.line(f"  buzz-server status {ident}")
-    report.line("Start only after status shows Iron required and you have checked community admission. "
-                "Once running, match a fresh model request to the proxy audit before confirming traffic.")
+    report.line("Start only after status shows Iron required and you have checked community admission.")
+    report.line(f"  {ADMISSION_URL}")
+    report.line("Once running, match a fresh model request to the proxy audit before confirming traffic.")
     report.line(f"  buzz-server iron verify {ident}")
     return report
 
@@ -637,8 +640,7 @@ def _start(store, args, snapshot, record, manager):
     say(f"Please add {label} to [community name] as a regular member.\nAgent public key")
     say(doc["identity"], literal=True)
     say()
-    say("For the relay administrator\n"
-        "  https://github.com/j2-ms/buzz-server/blob/main/docs/quickstart.md#admit-the-key-and-start")
+    say(f"For the relay administrator\n  {ADMISSION_URL}")
     say(f"Need the key later? Look for Buzz identity in\n  buzz-server show {args.id}")
     say(f"Still waiting? Press Enter to exit with {args.id} stopped. After admission, run\n  buzz-server setup {args.id}")
     if not confirm(f"Ready to publish the profile, start {args.id} and enable it after reboot?"):
