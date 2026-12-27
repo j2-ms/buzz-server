@@ -156,7 +156,9 @@ From your unprivileged operator login, substitute your agent ID for
 - **Existing agent.** Check `buzz-server status assistant --verbose` for the expected
   account, key and Pi harness. Wait for work to finish, run
   `buzz-server stop assistant` and confirm shutdown before changing files
-  or access. Review and remove earlier provider access separately.
+  or access. If you start the agent before `buzz-server iron connect`
+  succeeds, it can still use a saved direct connection. Remove old
+  provider credentials separately.
 
 Check for an inactive service and an operator request of `stopped`.
 Copy the absolute `target_data` path for that account and ID.

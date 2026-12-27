@@ -24,6 +24,9 @@ import test_setup
 import test_update_pty
 
 
+ADMISSION_URL = "https://github.com/j2-ms/buzz-server/blob/main/docs/quickstart.md#admit-the-key-and-start"
+
+
 @contextlib.contextmanager
 def synthetic_host(root):
     """Only the fixture zipapp imports this. Keep manager state between launches."""
@@ -183,9 +186,8 @@ class SetupPtyTests(provider.Loopback):
         self.assertIn("\x1b[1;32m✓ The model answered", paused)
         self.assertIn(self.events.agent[1], paused.splitlines())
         self.assertIn(self.events.agent[1], paused)
-        admission = "https://github.com/j2-ms/buzz-server/blob/main/docs/quickstart.md#admit-the-key-and-start"
-        self.assertLess(paused.index(self.events.agent[1]), paused.index(admission))
-        self.assertLess(paused.index(admission), paused.index("Ready to publish"))
+        self.assertLess(paused.index(self.events.agent[1]), paused.index(ADMISSION_URL))
+        self.assertLess(paused.index(ADMISSION_URL), paused.index("Ready to publish"))
         saved = read_json(self.root / "manager.json")
         self.assertFalse(saved["active"] or saved["enabled"] or {"start", "enable"} & set(saved["effects"]))
         self.assertEqual(saved["target"]["desired"], "stopped")
@@ -251,6 +253,7 @@ class SetupPtyTests(provider.Loopback):
             (b"Community relay URL", test_setup.RELAY), (b"Instructions (hidden", test_setup.PROMPT),
             (b"Create this agent?", "yes"), (b"Your choice [1]", "2")])
         self.assertIn("  buzz-server iron connect trial --help", iron.splitlines())
+        self.assertIn("  " + ADMISSION_URL, iron.splitlines())
         self.assertIn("  buzz-server iron verify trial", iron.splitlines())
         state = read_json(self.root / "manager.json")
         self.assertFalse(state["active"] or state["enabled"])
@@ -268,14 +271,43 @@ class SetupPtyTests(provider.Loopback):
         self.assertEqual(list(self.service.pi.iterdir()), [])
         self.assertEqual(read_json(self.root / "manager.json"), state)
 
-    def test_installed_sender_review_hides_keys_and_preserves_the_stopped_setup(self):
-        self.enterContext(patch.dict(os.environ, TERM="xterm-256color"))
+    def _save_direct_connection(self):
         self.drive("setup", "trial", "--account", "fixture", steps=[
             (b"Name people", "Trial"), (b"Your public key (", self.events.owner[1]),
             (b"Community relay URL", test_setup.RELAY), (b"Instructions (hidden", test_setup.PROMPT),
             (b"Create this agent?", "yes"), (b"Your choice [1]", "1"),
             (b"API base URL", self.url), (b"Model ID", provider.MODEL),
             (b"API key (hidden", provider.KEY), (b"[y/N/back]", "yes"), (b"[y/N]", "")])
+
+    def test_iron_after_expired_direct_test_warns_and_keeps_the_agent_stopped(self):
+        self.enterContext(patch.dict(os.environ, TERM="dumb"))
+        self._save_direct_connection()
+        path = accounts.setup_path(self.store, "trial")
+        record = read_json(path)
+        self.assertEqual(record["phase"], "admit")
+        record["tested"] -= 900
+        write_json(path, record)
+        self.assertEqual(self.counts["requests"], 1)
+        files = [self.service.pi / name for name in ("models.json", "settings.json")]
+        saved = [file.read_bytes() for file in files]
+
+        iron = self.drive("setup", "trial", steps=[(b"Your choice [1]", "2")])
+        visible = " ".join(iron.split())
+        self.assertIn("If you start it before connecting Iron, it can still use a saved direct connection.", visible)
+        self.assertIn("Connecting Iron does not remove saved API keys.", visible)
+        self.assertIn("  " + ADMISSION_URL, iron.splitlines())
+        self.assertNotIn("Ready to publish", iron)
+        self.assertNotIn("buzz-server start trial", iron)
+        self.assertEqual(self.counts["requests"], 1)
+        self.assertTrue([file.read_bytes() for file in files] == saved, "Pi connection files changed")
+        self.assertEqual(read_json(path), record)
+        state = read_json(self.root / "manager.json")
+        self.assertFalse(state["active"] or state["enabled"])
+        self.assertEqual(state["target"]["desired"], "stopped")
+
+    def test_installed_sender_review_hides_keys_and_preserves_the_stopped_setup(self):
+        self.enterContext(patch.dict(os.environ, TERM="xterm-256color"))
+        self._save_direct_connection()
         peer = identity.generate()[1]
         before = read_json(self.root / "manager.json")
         start = [(b"Mode or Enter", "selected"), (b"Public key 1", peer)]
