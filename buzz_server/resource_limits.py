@@ -239,8 +239,14 @@ def report(manager, state):
                 # matching values. Recheck the binding and root unit too.
                 current = manager.inspect()
                 if any(current.get(k) != state.get(k) for k in
-                       ("ActiveState", "MainPID", "InvocationID", "ControlGroup")):
+                       ("ActiveState", "MainPID", "InvocationID", "ControlGroup", "UnitFileState")):
                     unit, effective, missing = {}, {}, []
+            except Error as error:
+                # A lost systemctl response cannot certify these readings.
+                # An actual binding or unit conflict must still veto control.
+                if error.code != "account_command_failed":
+                    raise
+                unit, effective, missing = {}, {}, []
             except (OSError, ValueError):
                 unit, effective, missing = {}, {}, []
     else:
@@ -264,7 +270,22 @@ def report(manager, state):
             "mismatch": mismatched, "enforcement": enforcement, "last_exit": resource_exit(state)}
 
 
+class Unverified(Error):
+    def __init__(self, ident, evidence):
+        self.reason = "I couldn't confirm the live resource limits."
+        if evidence["enforcement"] == "mismatch":
+            names = ", ".join(NAMES[k] for k in evidence["mismatch"])
+            self.reason = f"The live limits differ from the requested values for {names}."
+        elif evidence["enforcement"] == "unavailable":
+            names = ", ".join(NAMES[k] for k in evidence["unavailable"] if k in evidence["requested"])
+            self.reason = f"The worker is missing required controls for {names}."
+        super().__init__("limits_unverified", f"{self.reason} To stop the worker and disable automatic starts, run\n"
+                         f"  buzz-server stop {ident}")
+
+
 def require_active(manager, state):
-    if manager.limits and report(manager, state)["enforcement"] != "verified":
-        raise Error("limits_unverified", "I could not confirm the live limits. "
-                    f"To stop the worker and disable automatic starts, run\n  buzz-server stop {manager.binding.id}")
+    if manager.limits:
+        evidence = report(manager, state)
+        if evidence["enforcement"] != "verified":
+            raise Unverified(manager.binding.id, evidence)
+        return evidence

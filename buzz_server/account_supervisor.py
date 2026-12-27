@@ -236,7 +236,8 @@ class AccountSystemd:
         if (state["ActiveState"] not in {"inactive", "failed"} or state["MainPID"] != "0"
                 or state["UnitFileState"] not in {"disabled", "static"}
                 or not cgroup_empty(state["ControlGroup"])):
-            raise Error("stop_unverified", "The deployment switch requires an inactive, disabled unit with an empty cgroup.")
+            raise Error("stop_unverified", "I couldn't verify that automatic starts are off and all service processes "
+                        "have stopped. Keep the binding, unit and private data in place and retry the stop.")
 
     def replace(self, previous, *, reload_only=False):
         """Resume a journaled switch. Only the two expected unit definitions count."""
@@ -314,26 +315,46 @@ class AccountSystemd:
         return (state["ActiveState"] in {"inactive", "failed"} and state["MainPID"] == "0"
                 and cgroup_empty(state["ControlGroup"]))
 
-    def control(self, operation):
+    def _request(self, operation):
         state = self.inspect()
         if self.limits and operation in {"start", "enable"}:
             resource_limits.require_available(self.limits)
             if state["ActiveState"] == "active":
                 resource_limits.require_active(self, state)
         self.commands.control(operation)
+        return state
+
+    def control(self, operation):
+        self._request(operation)
         return self.inspect()
 
-    def start(self):
+    def start(self, *, trial=False):
+        """Report whether this request started from a stopped service."""
         if self.inspect()["ActiveState"] == "failed":
             self.control("reset-failed")
-        self.control("enable")
-        self.control("start")
+        if not trial:
+            self.control("enable")
+        before = self._request("start")
+        self.inspect()
+        return before["ActiveState"] in {"inactive", "failed"} and before["MainPID"] == "0"
 
-    def stop(self):
-        self.control("disable")
-        self.control("stop")
-        if not self.stopped() or self.inspect()["UnitFileState"] not in {"disabled", "static"}:
-            raise Error("stop_unverified", "Service stop, disabled autostart and empty cgroup were not verified. Keep the binding, unit and private data; retry stop.")
+    def stop(self, *, failed_limits=False):
+        try:
+            self.control("disable")
+        except Error as error:
+            # A failed sudo command must not prevent an emergency stop of
+            # a newly launched worker. Revalidate the exact unit first and
+            # require evidence for both effects, even after a lost reply.
+            if not failed_limits or error.code != "account_command_failed":
+                raise
+        try:
+            state = self.control("stop")
+        except Error as error:
+            if not failed_limits or error.code != "account_command_failed":
+                raise
+            # The acknowledgement may have been lost. Observe exactly once.
+            state = self.inspect()
+        self.require_disabled(state)
 
     def remove(self):
         if self.journal.exists() or self.journal.is_symlink():
@@ -348,8 +369,7 @@ class AccountSystemd:
                 if self.inspect(missing=True).get("LoadState") != "not-found":
                     conflict()
                 return
-        if not self.stopped() or self.inspect()["UnitFileState"] not in {"disabled", "static"}:
-            raise Error("stop_unverified", "Refusing unit removal without verified stop and disabled autostart.")
+        self.require_disabled(self.inspect())
         # Removal is journaled before unlink. Retry can verify absence against
         # the manager; target reports never authorize this operation.
         write_json(self.journal, {"version": 1, "operation": "remove"})

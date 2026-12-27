@@ -200,6 +200,182 @@ class LimitsTests(unittest.TestCase):
         self.update("--swap", "default")
         self.assertNotIn("swap_bytes", self.report()["requested"])
 
+    def test_new_launch_requires_one_verified_live_sample_or_stops_and_disables(self):
+        self.dedicated()
+        self.update(*OPTIONS)
+        tasks = self.group(self.host) / "pids.max"
+        for value, reason in (("max", "differ"), ("bad", "couldn't confirm"), (None, "missing")):
+            with self.subTest(value=value):
+                if value is None:
+                    tasks.unlink()
+                else:
+                    tasks.write_text(value)
+                self.model.effects.clear()
+                error = self.run_cli("start", "assistant", success=False)
+                self.assertEqual(error["code"], "limits_unverified")
+                self.assertIn(reason, error["message"])
+                if value != "bad":
+                    self.assertIn("tasks", error["message"])
+                self.assertIn("Systemd confirmed the stop. Automatic starts are off.", error["message"])
+                self.assertIn("buzz-server limits show assistant", error["message"])
+                self.assertEqual(self.model.effects, ["enable", "start", "disable", "stop"])
+                self.assertFalse(self.model.active or self.model.enabled)
+                self.assertEqual(self.host.target_doc["desired"], "stopped")
+                self.assertEqual(read_json(self.manifest)["desired"], "stopped")
+                self.assertEqual(self.report()["requested"], VALUES)
+        tasks.write_text("64")
+        with patch.object(resources, "readback", wraps=resources.readback) as sample:
+            result = self.run_cli("start", "assistant")
+        sample.assert_called_once()
+        self.assertEqual(result["resource_limits"]["enforcement"], "verified")
+        self.assertEqual(result["identity"], self.created["identity"])
+
+    def test_changed_invocation_during_restart_disarms_the_bound_service_once(self):
+        self.dedicated()
+        self.update(*OPTIONS)
+        self.group(self.host)
+        self.run_cli("start", "assistant")
+        self.model.effects.clear()
+        readback = resources.readback
+
+        def change(*args, **kwargs):
+            self.model.overrides["InvocationID"] = "fe" * 16
+            return readback(*args, **kwargs)
+
+        with patch.object(resources, "readback", side_effect=change):
+            error = self.run_cli("restart", "assistant", success=False)
+        self.assertEqual(error["code"], "limits_unverified")
+        self.assertEqual(error["message"].count("Automatic starts are off"), 1)
+        self.assertNotIn("buzz-server stop assistant", error["message"])
+        self.assertNotIn("Automatic starts are on", error["message"])
+        self.assertEqual(self.model.effects, ["disable", "stop", "enable", "start", "disable", "stop"])
+        self.assertFalse(self.model.active or self.model.enabled)
+        self.assertEqual(self.host.target_doc["desired"], "stopped")
+
+    def test_existing_worker_and_changed_unit_are_never_automatic_stop_targets(self):
+        self.dedicated()
+        self.update(*OPTIONS)
+        tasks = self.group(self.host) / "pids.max"
+        self.run_cli("start", "assistant")
+        self.model.effects.clear()
+        tasks.write_text("max")
+        error = self.run_cli("start", "assistant", success=False)
+        self.assertEqual(error["code"], "limits_unverified")
+        self.assertIn("buzz-server stop assistant", error["message"])
+        self.assertTrue(self.model.active and self.model.enabled)
+        self.assertEqual(self.model.effects, [])
+        self.run_cli("stop", "assistant")
+        self.model.effects.clear()
+        report = resources.report
+
+        def changed(*args):
+            result = report(*args)
+            self.model.overrides["DropInPaths"] = "/unmanaged"
+            return result
+
+        with patch.object(resources, "report", side_effect=changed):
+            error = self.run_cli("start", "assistant", success=False)
+        self.assertEqual(error["code"], "limits_unverified")
+        self.assertIn("may still run", error["message"])
+        self.assertNotIn("confirmed the stop", error["message"])
+        self.assertEqual(self.model.effects, ["enable", "start"])
+
+    def test_cleanup_proves_service_and_saved_state_separately(self):
+        self.dedicated()
+        self.update(*OPTIONS)
+        (self.group(self.host) / "pids.max").write_text("max")
+        control = self.model.control
+        for failure in ("disable", "stop", "ack", "reactivated"):
+            with self.subTest(failure=failure):
+                self.model.active = self.model.enabled = False
+                self.model.effects.clear()
+
+                def refuse(action):
+                    if action == failure:
+                        self.model.effects.append(action)
+                        raise Error("account_command_failed", "Synthetic denial.")
+                    control(action)
+
+                target = account_lifecycle.Lifecycle.target
+
+                def acknowledge(manager, operation, request, **kw):
+                    if failure == "ack" and request.get("desired") == "stopped":
+                        raise Error("target_report", "Missing acknowledgement.")
+                    if failure == "reactivated" and request.get("desired") == "stopped":
+                        self.model.active = True
+                    return target(manager, operation, request, **kw)
+
+                with patch.object(self.model, "control", side_effect=refuse), \
+                     patch.object(account_lifecycle.Lifecycle, "target", acknowledge):
+                    error = self.run_cli("start", "assistant", success=False)
+                self.assertEqual(error["code"], "limits_unverified")
+                self.assertIn("buzz-server stop assistant", error["message"])
+                self.assertEqual(self.model.effects, ["enable", "start", "disable", "stop"])
+                self.assertEqual(self.model.active, failure in ("stop", "reactivated"))
+                self.assertEqual(self.model.enabled, failure == "disable")
+                if failure == "ack":
+                    self.assertIn("confirmed the stop", error["message"])
+                    self.assertIn("saved stopped state", error["message"])
+                    self.assertEqual(read_json(self.manifest)["desired"], "stopped")
+                else:
+                    self.assertIn("may still run", error["message"])
+                    self.assertNotIn("confirmed the stop", error["message"])
+
+    def test_boot_change_during_sampling_and_lost_stop_ack_are_checked_without_replay(self):
+        self.dedicated()
+        self.update(*OPTIONS)
+        self.group(self.host)
+        control = self.model.control
+        readback = resources.readback
+
+        def lose_ack(action):
+            control(action)
+            if action == "stop":
+                raise Error("account_command_failed", "Lost response.")
+
+        def change_boot(*args, **kwargs):
+            self.model.enabled = False
+            return readback(*args, **kwargs)
+
+        self.model.effects.clear()
+        with (patch.object(self.model, "control", side_effect=lose_ack),
+              patch.object(resources, "readback", side_effect=change_boot)):
+            error = self.run_cli("start", "assistant", success=False)
+        self.assertEqual(error["code"], "limits_unverified")
+        self.assertIn("Systemd confirmed the stop", error["message"])
+        self.assertEqual(self.model.effects, ["enable", "start", "disable", "stop"])
+        self.assertEqual(read_json(self.manifest)["desired"], "stopped")
+        self.assertEqual(self.host.target_doc["desired"], "stopped")
+
+    def test_lost_systemd_readback_requires_fresh_authority_before_cleanup(self):
+        self.dedicated()
+        self.update(*OPTIONS)
+        self.group(self.host)
+        show = self.model.show
+        readback = resources.readback
+        failed = False
+
+        def sample(*args, **kwargs):
+            nonlocal failed
+            failed = True
+            return readback(*args, **kwargs)
+
+        def lose_once(properties):
+            nonlocal failed
+            if failed:
+                failed = False
+                raise Error("account_command_failed", "Timed out.")
+            return show(properties)
+
+        self.model.effects.clear()
+        with (patch.object(self.model, "show", side_effect=lose_once),
+              patch.object(resources, "readback", side_effect=sample)):
+            error = self.run_cli("start", "assistant", success=False)
+        self.assertEqual(error["code"], "limits_unverified")
+        self.assertIn("Systemd confirmed the stop", error["message"])
+        self.assertEqual(self.model.effects, ["enable", "start", "disable", "stop"])
+        self.assertFalse(self.model.active or self.model.enabled)
+
     def test_refuses_live_enabled_nonempty_changed_or_held_unit_and_denied_sudo(self):
         self.dedicated()
         for bypass in ({"ActiveState": "active", "MainPID": "42"}, {"UnitFileState": "enabled"},
@@ -373,6 +549,27 @@ class LimitsTests(unittest.TestCase):
         self.assertEqual(adopt.call("finish")["step"], "complete")
         self.assertEqual(self.report()["requested"], VALUES)
 
+    def test_failed_adoption_limit_check_keeps_the_source_excluded_and_trial_retryable(self):
+        adopt = test_adoption.AdoptionTests()
+        self.addCleanup(adopt.doCleanups)
+        adopt.setUp()
+        adopt.stage()
+        self.run_cli = adopt.host.call
+        self.update(*OPTIONS)
+        tasks = self.group(adopt.host) / "pids.max"
+        tasks.write_text("max")
+        adopt.host.model.effects.clear()
+        error = adopt.call("start", *test_adoption.START, success=False)
+        self.assertEqual(error["code"], "limits_unverified")
+        self.assertIn("Keep the source offline", error["message"])
+        self.assertIn("buzz-server adopt status assistant", error["message"])
+        self.assertIn("Automatic starts are off", error["message"])
+        self.assertEqual(adopt.host.model.effects, ["start", "disable", "stop"])
+        self.assertEqual(adopt.call("status")["step"], "starting")
+        tasks.write_text("64")
+        self.assertEqual(adopt.call("start", *test_adoption.START)["step"], "trial")
+        self.assertFalse(adopt.host.model.enabled)
+
     def test_lost_maintenance_start_ack_requires_live_limits_before_commit(self):
         rollout = test_maintenance_worker.WorkerMaintenanceTests()
         self.addCleanup(rollout.doCleanups)
@@ -436,7 +633,17 @@ class LimitsTests(unittest.TestCase):
         write_json(backup, approved)
         self.assertEqual(recovery.call("restore", *restore)["step"], "restored")
         self.assertEqual(self.report()["requested"], VALUES)
-        self.group(recovery.host)
+        tasks = self.group(recovery.host) / "pids.max"
+        tasks.write_text("max")
+        recovery.host.model.effects.clear()
+        error = recovery.begin(success=False)
+        self.assertEqual(error["code"], "limits_unverified")
+        self.assertIn("Keep all other copies offline", error["message"])
+        self.assertIn("buzz-server recover status assistant", error["message"])
+        self.assertIn("Automatic starts are off", error["message"])
+        self.assertEqual(recovery.host.model.effects, ["start", "disable", "stop"])
+        self.assertIn("recover start assistant --source-excluded", recovery.call("status")["next"])
+        tasks.write_text("64")
         self.assertEqual(recovery.begin()["step"], "trial")
         self.assertEqual(self.report()["enforcement"], "verified")
 

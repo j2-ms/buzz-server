@@ -461,7 +461,7 @@ class Lifecycle:
                 "retry": ("ended" if service == "failed" else "pending" if retrying
                           else "waiting" if service == "activating" else None)}
 
-    def view(self, doc, state=None, *, guidance=False):
+    def view(self, doc, state=None, *, guidance=False, verified_limits=None):
         limits.guard(doc)
         self.deployment.guard(None)
         if "hold" in doc:
@@ -501,7 +501,7 @@ class Lifecycle:
                    if adoption_active(self.bindings.store, doc) else {}),
                 **({"retired": True} if "retired" in doc else {}),
                 "deployment": deployment, "diagnostics": diagnostics, **hold.summary(doc),
-                **({"resource_limits": resource_limits.report(self.supervisor, state)}
+                **({"resource_limits": verified_limits or resource_limits.report(self.supervisor, state)}
                    if self.supervisor.limits or resource_limits.resource_exit(state) else {}),
                 **(service_warnings(doc, state) if guidance else {}),
                 **({"iron": iron.report(doc, state)} if "iron" in doc else {})}
@@ -553,19 +553,19 @@ class Lifecycle:
             # writes. Only the manager can confirm it is still safe to start.
             self.supervisor.require_disabled(self.supervisor.inspect())
         self.commands.progress(f"Starting {doc['id']} and checking readiness…")
-        if trial:
-            if self.supervisor.inspect()["ActiveState"] == "failed":
-                self.supervisor.control("reset-failed")
-            self.supervisor.control("start")
-        else:
-            self.supervisor.start()
+        launched = self.supervisor.start(trial=trial)
         deadline = time.monotonic() + 10
         while True:
             state = self.supervisor.inspect()
             if (state["ActiveState"] == "active" and int(state["MainPID"]) > 1
                     and state["UnitFileState"] == ("disabled" if trial else "enabled")):
-                resource_limits.require_active(self.supervisor, state)
-                return self.view(doc, state) if report else None
+                try:
+                    verified = resource_limits.require_active(self.supervisor, state)
+                except resource_limits.Unverified as error:
+                    if not launched:
+                        raise
+                    raise self.stop_for_limits(doc, error) from None
+                return self.view(doc, state, verified_limits=verified) if report else None
             if state["Type"] == "notify" and state["ActiveState"] == "failed":
                 report = self.startup(state)
                 stage = report["failure_stage"]
@@ -579,13 +579,54 @@ class Lifecycle:
             raise Error(stage, f"{STARTUP_ACTIONS[stage]} Systemd is retrying within its startup limit. Run buzz-server status {doc['id']} for the latest stage or buzz-server stop {doc['id']} to cancel.")
         raise Error("start_unverified", f"Startup was not observed within ten seconds. Run buzz-server status {doc['id']} to check systemd or buzz-server stop {doc['id']} to cancel.")
 
-    def stop(self, doc):
+    def stop_for_limits(self, doc, error):
+        """Contain a new launch even if operator storage or the target fails."""
+        ident = doc["id"]
+        try:
+            # Recheck the binding and the root unit before every action.
+            # Neither a PID nor an observed cgroup authorizes a stop.
+            self.supervisor.stop(failed_limits=True)
+            try:
+                self.desired(doc, "stopped")
+                recorded = True
+            except (Error, KeyboardInterrupt, OSError):
+                recorded = False
+            # The target had control during the write. Only a fresh
+            # observation of the same unit can confirm it is still off.
+            self.supervisor.require_disabled(self.supervisor.inspect())
+        except (Error, KeyboardInterrupt, OSError):
+            outcome = ("I couldn't verify a complete stop. The worker may still run or restart.\n"
+                       f"{self.service_observation()}\nCheck the service with the host administrator "
+                       f"and retry the stop\n  buzz-server stop {ident}")
+        else:
+            outcome = "Systemd confirmed the stop. Automatic starts are off."
+            if not recorded:
+                outcome += (f" I couldn't confirm the saved stopped state. Retry the stop\n"
+                            f"  buzz-server stop {ident}")
+        return Error(error.code, f"{error.reason}\n{outcome}\nCheck the limits before starting again\n"
+                     f"  buzz-server limits show {ident}")
+
+    def service_observation(self):
+        try:
+            state = self.supervisor.inspect()
+            return (f"Systemd reports {state['ActiveState']}. Automatic starts are "
+                    + ("on." if state["UnitFileState"] == "enabled" else "off."))
+        except (Error, OSError):
+            return "I couldn't verify the service or automatic starts."
+
+    def stop_service(self, doc):
         doc["desired"] = "stopped"
         self.save(doc)
         # Trusted system proof comes first. An agent can neither prevent nor
         # authorize the stop by forging or withholding its target-side report.
         self.supervisor.stop()
+
+    def acknowledge_stop(self, doc):
         self.target("desired", {"identity": doc["identity"], "desired": "stopped"})
+
+    def stop(self, doc):
+        self.stop_service(doc)
+        self.acknowledge_stop(doc)
 
     def restart(self, doc):
         """Stop once, then start the same verified selection under the state lock."""
@@ -597,11 +638,15 @@ class Lifecycle:
         self.commands.authenticate()
         self.check_selection(doc)
         self.commands.progress(f"Stopping {ident} and checking that its processes have exited.")
-        stopped = False
+        step = "I couldn't confirm the stop. No start was requested."
         try:
-            self.stop(doc)
+            self.stop_service(doc)
+            step = ("Systemd confirmed the stop. The dedicated account didn't confirm the stopped state. "
+                    "No start was requested.")
+            self.acknowledge_stop(doc)
+            step = "Systemd confirmed the stop, but I couldn't verify it again. No start was requested."
             self.supervisor.require_disabled(self.supervisor.inspect())
-            stopped = True
+            step = "Stop confirmed. I couldn't confirm the new worker."
             result = self.start(doc, after_stop=True)
             # No new reply can have been recorded while we held the lock.
             # Never attribute an old check to a reused invocation ID.
@@ -611,16 +656,12 @@ class Lifecycle:
             note_setup(self.bindings.store, doc, "done")
             return result
         except (Error, KeyboardInterrupt, OSError) as error:
+            if isinstance(error, Error) and error.code == "limits_unverified":
+                raise Error(error.code, f"{ident} restart incomplete. {error}\n"
+                            f"Check the service before retrying\n  buzz-server status {ident}") from None
             # A lost acknowledgement can be on either side of a systemd
             # effect. Observe once without sudo and never repeat the effect.
-            try:
-                state = self.supervisor.inspect()
-                observed = (f"Systemd reports {state['ActiveState']}. Automatic starts are "
-                            + ("on." if state["UnitFileState"] == "enabled" else "off."))
-            except (Error, OSError):
-                observed = "I couldn't verify the service or automatic starts."
-            step = ("Stop confirmed. I couldn't confirm the new worker." if stopped else
-                    "The stop didn't finish cleanly. No start was requested.")
+            observed = self.service_observation()
             code = (error.code if isinstance(error, Error) else
                     "interrupted" if isinstance(error, KeyboardInterrupt) else "local_failure")
             reason = (str(error) if isinstance(error, Error) and code not in STARTUP_ACTIONS

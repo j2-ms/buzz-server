@@ -136,6 +136,17 @@ class RestartTests(unittest.TestCase):
                     stack.enter_context(patch.object(Lifecycle, "target", side_effect=race))
                 error = host.call("restart", "assistant", success=False)
                 self.assertIn("No start was requested", error["message"])
+                if failure == "target":
+                    self.assertEqual(error["code"], "target_report")
+                    self.assertIn("Systemd confirmed the stop", error["message"])
+                    self.assertIn("dedicated account didn't confirm the stopped state", error["message"])
+                    self.assertIn("inactive. Automatic starts are off", error["message"])
+                    self.assertEqual(host.model.effects, ["disable", "stop"])
+                elif failure == "changed":
+                    self.assertIn("couldn't verify it again", error["message"])
+                    self.assertIn("Systemd reports active", error["message"])
+                else:
+                    self.assertNotIn("Systemd confirmed the stop", error["message"])
                 self.assertNotIn("enable", host.model.effects)
                 self.assertNotIn("start", host.model.effects)
 

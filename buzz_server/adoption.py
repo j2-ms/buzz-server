@@ -232,6 +232,9 @@ def start(args, manager, doc, receipt):
     try:
         manager.start(doc, trial=True, report=False)
     except Error as error:
+        if error.code == "limits_unverified":
+            raise Error(error.code, f"{error}\nKeep the source offline. Before a new trial, check\n"
+                        f"  buzz-server adopt status {doc['id']}") from None
         raise Error(error.code, f"Startup unconfirmed. Keep the source offline. Check buzz-server status {doc['id']} "
                     f"and run buzz-server adopt resume {doc['id']} to observe without starting again.") from None
     observe(manager, doc, receipt)

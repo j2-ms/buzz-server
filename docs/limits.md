@@ -69,12 +69,31 @@ Use `--verbose` for the service's own cgroup values. `no cap` means no
 finite ceiling was observed for that control. `unknown` means the evidence
 was unavailable or inconsistent.
 
-**If a required control is missing**, keep the worker stopped. Ask the
-administrator to check cgroup v2 and controller availability. A saved
-request alone does not establish enforcement. If live limits differ or
-cannot be confirmed, stop the worker before investigating. For a resource
-failure, check `buzz-server status scout --verbose` and review host pressure
-with the administrator. A failed process alone cannot identify the cause.
+### If the limits cannot be verified
+
+When the CLI starts a new worker, it checks the live ceilings before
+reporting success. If a required value differs, is missing or cannot be
+confirmed, the CLI asks systemd to disable automatic starts and stop the
+service. This also applies to `restart` and to adoption and recovery trials.
+The command still fails with `limits_unverified`. It keeps the saved limits.
+
+* **Stop confirmed and automatic starts off** means the CLI also checked
+  that the service has no processes left. If the saved stopped state was
+  not confirmed, repeat `buzz-server stop scout` to finish recording it.
+* **Stop or automatic starts uncertain** means the worker could still
+  run or come back at boot. Run `buzz-server status scout --verbose` and
+  `buzz-server stop scout`. Ask the host administrator for help if the
+  service changed or you cannot confirm the stop.
+* **Already running** workers stay under operator control. Read-only
+  checks and a repeated `start` do not stop an existing worker on a
+  failed check. If limits differ or are unknown, stop it explicitly.
+
+Keep the worker stopped while the administrator checks cgroup v2,
+controller availability and host pressure. Review `buzz-server limits
+show scout` before another start. For a trial, keep other copies offline
+and follow `buzz-server adopt status scout` or `buzz-server recover
+status scout` before trying again. A failed process alone cannot
+identify the cause.
 
 [Fleet](fleet.md) flags a requested ceiling it cannot confirm. Monitoring
 uses the `resource_limits` reason without sending the budget values.

@@ -488,8 +488,10 @@ The command reports only this host's managed service. It cannot verify
 external exclusion. A refusal exits nonzero with a v1 error on stderr.
 Follow `error.message`. For `adoption_ready`, use the return procedure.
 Otherwise keep both offline, inspect the service and run
-`buzz-server adopt status assistant`. A recorded `abandoning` step
-keeps all reservations. Retry the same command or use `adopt resume`.
+`buzz-server adopt status assistant`. While the step is `abandoning`,
+the receipt reserves the account, UID, home and identity even if the
+manifest and binding have already been removed. Retry the same command
+or use `adopt resume`.
 After a disconnect, repeating `adopt abandon` rechecks the same
 destination without replaying a start or discarding private files.
 

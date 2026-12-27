@@ -296,6 +296,9 @@ def start(args, manager, doc, receipt):
     try:
         manager.start(doc, trial=True, report=False)
     except Error as error:
+        if error.code == "limits_unverified":
+            raise Error(error.code, f"{error}\nKeep all other copies offline. Before a new trial, check\n"
+                        f"  buzz-server recover status {doc['id']}") from None
         raise Error(error.code, f"Trial startup unconfirmed. Run buzz-server recover status {doc['id']}. "
                     "Inspect the worker and use recover resume to observe it without starting again.") from None
     observe(manager, doc, receipt)
