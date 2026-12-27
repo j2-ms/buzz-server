@@ -83,7 +83,7 @@ def execute(args):
 
 def guard(args, doc):
     if "iron_pending" in doc and not (args.operation == "iron" and args.iron_operation == "connect"):
-        raise Error("iron_incomplete", f"Finish the interrupted route change with buzz-server iron connect {doc['id']} --resume.")
+        raise Error("iron_incomplete", f"Finish the interrupted route change with\n  buzz-server iron connect {doc['id']} --resume")
 
 
 def stop_pending(doc, lifecycle):

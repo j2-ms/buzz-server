@@ -198,7 +198,7 @@ def continuation(ident, phase):
         description = f"{ident} · Approved setup paused. Keep the same ID."
     else:
         step = ("Confirm community admission if required." if phase == "admit"
-                else "Continue with the model test.")
+                else "Choose how to connect a model when you're ready.")
         description = f"{ident} is saved and stopped. {step}"
     return f"{description}\n  buzz-server setup {ident}"
 

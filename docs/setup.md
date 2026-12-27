@@ -3,9 +3,10 @@
 Use your usual login on the [host where you installed Buzz Server](../README.md#buzz-server).
 If the installer suggests `buzz-server doctor`, [open the matching guide](releases.md#first-install).
 
-The guide below runs Pi under its own Linux account with a direct
-[OpenAI-compatible model connection](pi-provider.md). If your site uses
-[Iron Proxy](iron.md), start there and keep API keys at the gateway.
+The guide below runs Pi under its own Linux account. You can connect
+directly to an OpenAI-compatible model, get help setting up
+[Iron Proxy](iron.md) or decide later. If your site requires Iron,
+keep the provider key on the proxy host.
 For Goose, native sign-in, configuration files or a host without sudo,
 [choose another route](quickstart.md#choose-an-account).
 
@@ -52,11 +53,25 @@ buzz-server setup
    Type `back` then `i` to replace the instructions, or press Enter to
    cancel. Type `y` to install the worker with a fixed copy of your
    instructions. The agent stays stopped.
-4. **Connect a model.** Enter the [API address and exact model ID](pi-provider.md),
-   then paste this agent's API key at the hidden prompt. The test asks
-   for approval before sending a small request. If it fails, correct the
-   key or model. The request may cost a small amount. Your instructions
-   and Buzz messages stay out of the test.
+4. **Choose how Scout accesses its model.** Scout is saved and stopped.
+   Choose before entering any provider details.
+
+   - **1. Direct connection** (Enter). Enter the [API address and exact model ID](pi-provider.md),
+     then paste this agent's API key at the hidden prompt. You approve a
+     small test request which may cost a few tokens. Your instructions and
+     Buzz messages stay out of the test. If it fails, correct the key or
+     model. Once the model answers, continue to step 5.
+   - **2. Iron Proxy**. Leave Scout stopped and follow the
+     [Iron guide](iron.md) through connection, startup and verification.
+     Setup prints instructions for your agent and login. It does not install
+     the proxy, restrict the network or change existing credentials.
+     Skip direct sign-in. The proxy administrator keeps the real provider
+     key and the agent uses a placeholder. When the guide asks for a
+     fresh reply, run `buzz-server check scout` and follow step 6.
+   - **3. Decide later**. Exit without a model request or a start.
+     Run `buzz-server setup scout` to choose again with the same Buzz key
+     and approved instructions.
+
 5. **Before you start.** In an open community, go straight to the start
    decision. If approval is required or you're unsure, copy the request
    in your terminal, replace `[community name]` and send it to the
@@ -104,7 +119,8 @@ Run `buzz-server` from the same login to see where you left off.
 | --- | --- |
 | Before approving creation | Run `buzz-server setup scout` and answer the setup questions again. If you hadn't chosen an ID yet, run `buzz-server setup`. |
 | **Approved setup paused** | Run `buzz-server setup scout` with the same CLI build. It keeps the approved instructions, worker and any key already created. |
-| **Saved and stopped** | Run `buzz-server setup scout` for the model test or admission. A successful test can be reused for 15 minutes with unchanged settings. Each new test needs your permission. Starting is a separate choice. |
+| **Saved and stopped** | Run `buzz-server setup scout` to choose model access or continue to admission. A successful direct test can be reused for 15 minutes with unchanged settings. Each new test needs your permission. Starting is a separate choice. |
+| Preparing Iron Proxy | Keep Scout stopped and follow the [Iron guide](iron.md#3-connect-and-check). If a route change was interrupted, [resume it](iron.md#interruptions-and-changes). |
 | Interrupted just as the agent started | Check `buzz-server status scout` before retrying. A previous request can still be starting. |
 | **Current check unfinished** | Run `buzz-server check scout`. If you already sent the code, press **c** without posting again. |
 | **Coverage incomplete** | Inspect readable entries with `buzz-server fleet`. Check this login and the original records before creating another identity. |
@@ -119,7 +135,7 @@ Run `buzz-server` from the same login to see where you left off.
 | Stop Scout and turn off automatic starts | `buzz-server stop scout` |
 | Start Scout and enable automatic starts | `buzz-server start scout` |
 | Restart Scout after current work finishes and enable automatic starts | `buzz-server restart scout` |
-| Add another agent with its own account and API key | `buzz-server setup` |
+| Add another agent with its own account and model access | `buzz-server setup` |
 
 Match the revision in `status` to the one printed when you approved the
 instructions. While that snapshot is selected, status shows whether you

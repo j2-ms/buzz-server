@@ -145,7 +145,7 @@ def approve(state, connection):
 def connect(store, ident, *, expected=None, verbose=False, admission=None):
     """Keep sudo prompts and all human waits outside the operator-wide lock."""
     terminal.require_terminal()
-    resume = "setup" if expected is not None else "inference connect"
+    guided = expected is not None
     try:
         with store.lock():
             manager, doc = current(store, ident, expected)
@@ -157,7 +157,8 @@ def connect(store, ident, *, expected=None, verbose=False, admission=None):
             state, token = request(manager, doc)
         terminal.say()
         terminal.say(f"Connect {ident} directly to an OpenAI-compatible model.", kind="heading")
-        terminal.say("If your administrator requires Iron Proxy, pause here with Ctrl+C.")
+        if not guided:
+            terminal.say("If your administrator requires Iron Proxy, pause here with Ctrl+C.")
         connection = None
         if state == "empty":
             connection = choices()
@@ -199,4 +200,5 @@ def connect(store, ident, *, expected=None, verbose=False, admission=None):
             else:
                 terminal.say("Type back to change the connection, or press Enter to pause.")
     except KeyboardInterrupt:
+        resume = "setup" if guided else "inference connect"
         raise Error("inference_cancelled", f"Connection paused. Continue with\n  buzz-server {resume} {ident}") from None

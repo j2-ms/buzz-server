@@ -147,8 +147,12 @@ with [Pi's environment-aware HTTP dispatcher](https://github.com/earendil-works/
 From your unprivileged operator login, substitute your agent ID for
 `assistant` and its dedicated account for `buzz-assistant` throughout.
 
-- **New agent.** Follow [dedicated Pi creation](quickstart.md#create-and-configure)
-  through the account and tools check and creation. Leave it stopped.
+- **New agent.** Run [`buzz-server setup`](setup.md#from-your-terminal-to-a-thread)
+  and choose **2. Iron Proxy** after approving creation. This leaves the
+  agent stopped and shows the next steps. If you already chose Iron in
+  setup, use the same ID and account here. The route takes effect only
+  after `buzz-server iron connect` succeeds. You can also use
+  [individual creation commands](quickstart.md#create-and-configure).
 - **Existing agent.** Check `buzz-server status assistant --verbose` for the expected
   account, key and Pi harness. Wait for work to finish, run
   `buzz-server stop assistant` and confirm shutdown before changing files

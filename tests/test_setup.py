@@ -12,6 +12,7 @@ from buzz_server import __version__, accounts, account_lifecycle, cli, dependenc
 from buzz_server.pi_provider import connect as connect_model
 from buzz_server.storage import read_json, write_json
 import test_account_cli
+import test_iron
 
 
 ID = "scout"
@@ -21,7 +22,8 @@ STAMP = "12" * 32
 RELAY = "wss://relay.example.test"
 PROMPT = "SYNTHETIC-PRIVATE-INSTRUCTIONS"
 CREATE = ["setup", ID, "--account", "fixture"]
-ANSWERS = ["Scout", OWNER, RELAY, PROMPT, "yes"]
+APPROVAL = ["Scout", OWNER, RELAY, PROMPT, "yes"]
+ANSWERS = [*APPROVAL, ""]  # Enter chooses a direct connection.
 READY = {"ready": True, "found": {"node": "24.24.0", "pi": "1.10.0", "pi_acp": "0.0.36"},
          "missing": [], "blocked": [], "available": []}
 
@@ -132,6 +134,88 @@ class SetupTests(HostFixture):
         self.assertIn("buzz-server setup scout", self.run_cli("status", ID))
         self.reply.assert_not_called()
         self.install.assert_not_called()
+
+    def test_iron_shows_the_next_steps_without_connecting_or_starting(self):
+        with patch.dict(os.environ, COLUMNS="44", TERM="dumb"):
+            text = self.run_cli(*CREATE, answers=[*APPROVAL, "4", "2"])
+        lines = text.splitlines()
+        visible = " ".join(text.split())
+        self.assertIn("How should scout access its model?", visible)
+        self.assertIn("Choose 1 for direct", visible)
+        self.assertIn("Iron Proxy is not configured yet", visible)
+        self.assertIn("Skip direct sign-in", visible)
+        self.assertIn("placeholder", visible)
+        self.assertIn("--egress-restricted", visible)
+        for line in ("https://github.com/j2-ms/buzz-server/blob/main/docs/iron.md",
+                     "buzz-server account-plan --account fixture --id scout",
+                     "buzz-server iron connect scout --help", "buzz-server status scout",
+                     "buzz-server iron verify scout"):
+            self.assertIn("  " + line, lines)
+        self.assertNotIn("buzz-server start scout", text)
+        self.assertNotIn("Ready to publish", text)
+        self.assertNotIn(RELAY, text)
+        self.assertEqual([op for op, _ in self.host.requests], ["apply"])
+        self.assertEqual(read_json(self.path)["phase"], "connect")
+        self.assertNotIn("iron", self.host.call("status", ID))
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
+        self.inspect.assert_not_called()
+        self.connect.assert_not_called()
+        self.reply.assert_not_called()
+
+    def test_decide_later_and_interrupted_menu_keep_the_same_approved_agent(self):
+        text = self.run_cli(*CREATE, answers=[*APPROVAL, "3"])
+        self.assertIn("  buzz-server setup scout", text.splitlines())
+        saved = self.path.read_bytes()
+        before = self.host.deployment_files.copy()
+        for action in (KeyboardInterrupt, EOFError):
+            error = self.run_cli("setup", ID, answers=[action()], success=False)
+            self.assertIn("  buzz-server setup scout", error.splitlines())
+            self.assertNotIn("discarded", error)
+        self.assertIn("buzz-server setup scout", self.run_cli())
+        self.assertIn("buzz-server iron verify scout", self.run_cli("setup", ID, answers=["Iron Proxy"]))
+        self.assertEqual(self.path.read_bytes(), saved)
+        self.assertEqual(self.host.deployment_files, before)
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
+        self.inspect.assert_not_called()
+        self.connect.assert_not_called()
+        self.reply.assert_not_called()
+        self.run_cli("setup", answers=["yes", "direct", "no"])
+        self.assertEqual(read_json(self.path)["phase"], "admit")
+        self.assertEqual(self.host.call("status", ID)["identity"], KEY)
+        self.assertEqual(self.stage.call_count, 1)
+        self.connect.assert_called_once()
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
+
+    def test_model_choice_rechecks_stopped_service_before_giving_instructions(self):
+        def start_elsewhere():
+            self.host.model.active = True
+            return "iron"
+
+        error = self.run_cli(*CREATE, answers=[*APPROVAL, start_elsewhere], success=False)
+        self.assertIn("stop_unverified", error)
+        self.assertIn("buzz-server status scout", error)
+        self.assertNotIn("buzz-server iron connect", self.output)
+        self.connect.assert_not_called()
+
+    def test_pending_and_connected_iron_never_offer_direct_access(self):
+        self.run_cli(*CREATE, answers=[*APPROVAL, "iron"])
+        self.host.model.fail = "reload"
+        with (patch("buzz_server.pi.package_version"),
+              patch("buzz_server.iron_route.trust", return_value=(None, test_iron.ROUTE["sha256"]))):
+            self.host.call("iron", "connect", ID, *test_iron.CONNECT[3:], success=False)
+        self.host.model.fail = None
+        pending = self.run_cli("setup", ID, success=False)
+        self.assertIn("  buzz-server iron connect scout --resume", pending.splitlines())
+        self.assertNotIn("Your choice", self.output)
+        self.assertTrue(self.host.call("iron", "connect", ID, "--resume")["iron"]["configured"])
+        protected = self.run_cli("setup", ID, success=False)
+        self.assertIn("iron_required", protected)
+        self.assertIn("  buzz-server status scout", protected.splitlines())
+        self.assertIn("#start-and-verify-traffic", protected)
+        self.assertNotIn("Your choice", self.output)
+        self.assertFalse(self.host.model.active or self.host.model.enabled)
+        self.connect.assert_not_called()
+        self.inspect.assert_not_called()
 
     def test_change_senders_on_a_running_setup_then_remove_the_coordinator(self):
         self.run_cli(*CREATE, answers=[*ANSWERS, "yes"])
@@ -345,8 +429,8 @@ class SetupTests(HostFixture):
             for arguments, answers, retry in (
                 (["setup"], [], "buzz-server setup"),
                 (["setup", ID], [], "buzz-server setup scout"),
-                (CREATE, ANSWERS[:3], "buzz-server setup scout"),
-                (CREATE, ANSWERS[:-1], "buzz-server setup scout"),
+                (CREATE, APPROVAL[:3], "buzz-server setup scout"),
+                (CREATE, APPROVAL[:-1], "buzz-server setup scout"),
             ):
                 with self.subTest(action=action, step=len(answers)):
                     failed = self.run_cli(*arguments, answers=[*answers, action()], success=False)
@@ -359,7 +443,7 @@ class SetupTests(HostFixture):
                     self.assertFalse(self.path.exists() or self.host.bindings.path(ID).exists())
                     if arguments == ["setup", ID]:
                         self.assertIn("buzz-scout is an example", self.output)
-        self.assertIn("Setup answers discarded", self.run_cli(*CREATE, answers=[*ANSWERS[:-1], ""]))
+        self.assertIn("Setup answers discarded", self.run_cli(*CREATE, answers=[*APPROVAL[:-1], ""]))
         self.assertFalse(self.path.exists() or self.host.bindings.path(ID).exists())
         self.stage.assert_not_called()
         self.connect.assert_not_called()
@@ -373,7 +457,7 @@ class SetupTests(HostFixture):
                 write_json(marker, {"id": ID, "step": "complete"})
             return "yes"
 
-        failure = self.run_cli(*CREATE, answers=[*ANSWERS[:-1], reserve_during_review], success=False)
+        failure = self.run_cli(*CREATE, answers=[*APPROVAL[:-1], reserve_during_review], success=False)
         self.assertIn("already_exists", failure)
         with patch.object(terminal, "_check_host") as host:
             self.assertIn("already_exists", self.run_cli("setup", ID, success=False))
@@ -393,7 +477,7 @@ class SetupTests(HostFixture):
             raise KeyboardInterrupt
 
         with patch.object(accounts, "approve_setup", interrupted):
-            result = self.run_cli(*CREATE, answers=ANSWERS, success=False)
+            result = self.run_cli(*CREATE, answers=APPROVAL, success=False)
         self.assertIn("Approved setup paused", result)
         self.assertNotIn("discarded", result)
         self.assertEqual(read_json(self.path)["phase"], "creating")
@@ -403,14 +487,14 @@ class SetupTests(HostFixture):
             self.assertNotIn("Interrupted create or delete", message)
             self.assertNotIn("Check this login", message)
             self.assertEqual(message.count("buzz-server setup scout"), 1)
-        self.run_cli("setup", ID, answers=["yes", ""])
+        self.run_cli("setup", ID, answers=["yes", "1", ""])
         self.assertFalse(self.host.model.active or self.host.model.enabled)
         self.assertEqual(self.host.requests[0][1]["prompt"], PROMPT)
         self.assertEqual(self.connect.call_count, 1)
 
     def test_changed_approval_does_not_offer_an_unconfirmed_identity(self):
         with patch.object(accounts.Bindings, "reserve", side_effect=KeyboardInterrupt):
-            self.run_cli(*CREATE, answers=ANSWERS, success=False)
+            self.run_cli(*CREATE, answers=APPROVAL, success=False)
         saved = read_json(self.path)
         saved["binding"]["uid"] += 1
         write_json(self.path, saved)
@@ -501,7 +585,7 @@ class SetupTests(HostFixture):
         tested = read_json(self.path)["tested"]
         self.connect.side_effect = connect_model
         with patch("time.time", return_value=tested + 900):
-            message = self.run_cli("setup", ID, answers=[""], success=False)
+            message = self.run_cli("setup", ID, answers=["1", ""], success=False)
         self.assertIn("inference_cancelled", message)
         self.assertIn("  buzz-server setup scout", message.splitlines())
         self.assertIn("last 15 minutes", " ".join(self.output.split()))
@@ -512,7 +596,7 @@ class SetupTests(HostFixture):
         self.assertFalse(self.host.model.active or self.host.model.enabled)
 
     def test_change_just_one_choice_or_cancel_before_any_reservation(self):
-        text = self.run_cli(*CREATE, answers=[*ANSWERS[:-1], "back", "name", "Scout Two", "no"])
+        text = self.run_cli(*CREATE, answers=[*APPROVAL[:-1], "back", "name", "Scout Two", "no"])
         self.assertIn("Scout Two", text)
         self.assertFalse(self.path.exists())
         self.assertFalse(self.host.bindings.path(ID).exists())
@@ -537,7 +621,7 @@ class SetupTests(HostFixture):
 
         with patch.object(accounts, "account", side_effect=lookup):
             result = self.run_cli("setup", "orbit", "--account", "second",
-                                  answers=["Orbit", "yes", "SYNTHETIC-PRIVATE-ORBIT", "yes", "no"])
+                                  answers=["Orbit", "yes", "SYNTHETIC-PRIVATE-ORBIT", "yes", "1", "no"])
             second = self.host.bindings.load("orbit")
         self.assertEqual(read_json(self.path), first)
         self.assertIn("orbit is saved and stopped", result)
@@ -604,7 +688,7 @@ class SetupTests(HostFixture):
         self.host.call("prompt", "activate", "assistant", "--file", str(self.host.prompt))
         before = self.host.call("status", "assistant")
         self.host.requests.clear()
-        output = self.run_cli("setup", "assistant", answers=["no"])
+        output = self.run_cli("setup", "assistant", answers=["1", "no"])
         self.assertIn("allowlist", output)
         self.assertIn(before["deployment"]["prompt_revision"], output)
         self.assertEqual(before, self.host.call("status", "assistant"))
@@ -632,7 +716,7 @@ class SetupTests(HostFixture):
             return original(argv, **kwargs)
 
         self.host.run.side_effect = interrupt
-        result = self.run_cli(*CREATE, answers=ANSWERS, success=False)
+        result = self.run_cli(*CREATE, answers=APPROVAL, success=False)
         self.assertIn("buzz-server setup scout", result)
         self.assertEqual(read_json(self.path)["phase"], "creating")
         self.assertIn("buzz-server setup scout", self.run_cli())
@@ -649,7 +733,7 @@ class SetupTests(HostFixture):
         self.assertIn("buzz-server setup scout", error)
         self.assertFalse(self.host.model.active)
         write_json(marker, staged)
-        self.run_cli("setup", ID, answers=["yes", "no"])
+        self.run_cli("setup", ID, answers=["yes", "1", "no"])
         self.assertEqual([name for name, _ in self.host.requests], ["apply"])
         self.assertEqual(self.stage.call_count, 1)
         self.assertFalse(self.host.model.enabled)
@@ -658,7 +742,7 @@ class SetupTests(HostFixture):
 
     def test_interruption_before_reservation_preserves_the_reviewed_plan(self):
         with patch.object(accounts.Bindings, "reserve", side_effect=KeyboardInterrupt):
-            self.run_cli(*CREATE, answers=ANSWERS, success=False)
+            self.run_cli(*CREATE, answers=APPROVAL, success=False)
         self.assertFalse(self.host.bindings.path(ID).exists())
         for message in (self.run_cli(), self.run_cli("fleet"), self.run_cli("list", success=False),
                         self.run_cli("status", ID, success=False)):
@@ -667,14 +751,14 @@ class SetupTests(HostFixture):
         self.assertFalse(self.host.call("fleet")["complete"])
         with self.assertRaisesRegex(cli.Error, "buzz-server setup scout"):
             self.host.bindings.reserve(ID, "fixture")
-        self.run_cli("setup", answers=["yes", "no"])
+        self.run_cli("setup", answers=["yes", "1", "no"])
         self.assertEqual(self.host.requests[0][1]["prompt"], PROMPT)
         self.assertEqual(self.host.model.effects.count("publish"), 1)
         self.assertFalse(self.host.model.active or self.host.model.enabled)
 
     def test_approved_worker_is_pinned_before_the_first_host_effect(self):
         with patch("buzz_server.adoption.check_autostart", side_effect=cli.Error("conflict", "Stale link.")):
-            self.assertIn("Stale link", self.run_cli(*CREATE, answers=ANSWERS, success=False))
+            self.assertIn("Stale link", self.run_cli(*CREATE, answers=APPROVAL, success=False))
         original = read_json(self.path)
         self.assertEqual(original["worker"]["version"], __version__)
         self.assertFalse((self.host.bindings.root / (ID + ".setup-stage")).exists())
@@ -689,7 +773,7 @@ class SetupTests(HostFixture):
         self.assertEqual(read_json(self.path), original)
         self.stage.assert_not_called()
         self.assertFalse(self.host.deployment_files or self.host.requests)
-        self.run_cli("setup", ID, answers=["yes", "no"])
+        self.run_cli("setup", ID, answers=["yes", "1", "no"])
         self.assertEqual(self.host.requests[0][1]["creation_id"], original["attempt"])
         with patch("buzz_server.account_deployment.__version__", "99.0.0"):
             self.run_cli("setup", ID, answers=["no"])
@@ -697,7 +781,7 @@ class SetupTests(HostFixture):
 
     def test_missing_or_invalid_worker_pin_cannot_authorize_a_retry(self):
         with patch.object(accounts.Bindings, "reserve", side_effect=KeyboardInterrupt):
-            self.run_cli(*CREATE, answers=ANSWERS, success=False)
+            self.run_cli(*CREATE, answers=APPROVAL, success=False)
         receipt = read_json(self.path)
         unpinned = {k: v for k, v in receipt.items() if k != "worker"}
         for worker in (None, {"slot": 1}, {"sha256": "invalid"}):
@@ -735,7 +819,7 @@ class SetupTests(HostFixture):
     def test_failed_worker_download_keeps_only_the_approved_account_reserved(self):
         stage = self.stage.side_effect
         self.stage.side_effect = cli.Error("dependency_refused", "Check the download.")
-        message = self.run_cli(*CREATE, answers=ANSWERS, success=False)
+        message = self.run_cli(*CREATE, answers=APPROVAL, success=False)
         self.assertIn("buzz-server setup scout", message)
         attempt = read_json(self.path)["attempt"]
         self.assertFalse(self.host.deployment_files or self.host.requests)
@@ -747,7 +831,7 @@ class SetupTests(HostFixture):
         with patch.object(accounts, "account", return_value=other):
             self.run_cli("setup", "orbit", "--account", "second", answers=["Orbit", OWNER, RELAY, PROMPT, "no"])
         self.stage.side_effect = stage
-        self.run_cli("setup", ID, answers=["yes", "no"])
+        self.run_cli("setup", ID, answers=["yes", "1", "no"])
         self.assertEqual(self.host.requests[0][1]["creation_id"], attempt)
 
     def test_recheck_approval_after_sudo_before_publishing_any_files(self):
@@ -760,7 +844,7 @@ class SetupTests(HostFixture):
             return self.host.system_run(argv, **kwargs)
 
         self.host.run.side_effect = change_approval
-        self.assertIn("buzz-server status scout", self.run_cli(*CREATE, answers=ANSWERS, success=False))
+        self.assertIn("buzz-server status scout", self.run_cli(*CREATE, answers=APPROVAL, success=False))
         self.assertEqual(read_json(self.path)["name"], "Someone else")
         self.assertFalse(self.host.deployment_files or self.host.requests or self.host.model.effects)
         self.assertFalse(list(self.host.bindings.root.glob(".deployment-*")))
@@ -776,9 +860,9 @@ class SetupTests(HostFixture):
             return result
 
         self.host.run.side_effect = interrupt
-        self.run_cli(*CREATE, answers=ANSWERS, success=False)
+        self.run_cli(*CREATE, answers=APPROVAL, success=False)
         self.host.run.side_effect = original
-        self.run_cli("setup", ID, answers=["yes", "no"])
+        self.run_cli("setup", ID, answers=["yes", "1", "no"])
         first, second = self.host.requests
         self.assertEqual(first, second)
         self.assertIn("creation_id", first[1])
@@ -804,7 +888,7 @@ class SetupTests(HostFixture):
         self.assertEqual(self.host.model.effects.count("start"), 0)
         self.assertFalse(self.host.model.enabled)
         self.inspect.assert_called_once()
-        self.run_cli("setup", ID, answers=["no"])
+        self.run_cli("setup", ID, answers=["1", "no"])
         self.assertEqual(self.connect.call_count, 2)
 
     def test_another_successful_connection_cannot_replace_the_reviewed_one(self):
@@ -822,7 +906,7 @@ class SetupTests(HostFixture):
     def test_native_setup_invalidates_a_recent_test_even_when_settings_match(self):
         self.run_cli(*CREATE, answers=[*ANSWERS, "no"])
         self.run_cli("inference", "configure", ID)
-        self.run_cli("setup", ID, answers=["no"])
+        self.run_cli("setup", ID, answers=["1", "no"])
         self.assertEqual(self.connect.call_count, 2)
 
     def test_ready_write_interrupted_only_finishes_its_own_staged_worker(self):
@@ -834,7 +918,7 @@ class SetupTests(HostFixture):
             return save(manager, doc)
 
         with patch.object(account_lifecycle.Lifecycle, "save", interrupt):
-            self.run_cli(*CREATE, answers=ANSWERS, success=False)
+            self.run_cli(*CREATE, answers=APPROVAL, success=False)
         self.assertNotIn("instructions", read_json(self.path))
         self.assertEqual(read_json(self.path)["identity"], KEY)
         for account in ([], ["--account", "fixture"]):
@@ -862,7 +946,7 @@ class SetupTests(HostFixture):
             self.assertEqual(account_lifecycle.load(self.host.bindings, ID)["phase"], "creating")
             self.connect.assert_not_called()
             write_json(path, original)
-        self.run_cli("setup", ID, answers=["yes", "no"])
+        self.run_cli("setup", ID, answers=["yes", "1", "no"])
         self.assertEqual(self.stage.call_count, 1)
         self.assertEqual([op for op, _ in self.host.requests], ["apply"])
         self.assertEqual(self.host.call("status", ID)["identity"], KEY)
@@ -877,7 +961,7 @@ class SetupTests(HostFixture):
 
     def test_failed_account_command_offers_a_permission_check_and_resume(self):
         with patch.object(accounts, "publish_setup", side_effect=cli.Error("account_command_failed", "Check sudo.")):
-            message = self.run_cli(*CREATE, answers=ANSWERS, success=False)
+            message = self.run_cli(*CREATE, answers=APPROVAL, success=False)
         self.assertIn("buzz-server doctor --account fixture --harness pi --check-access", message)
         self.assertIn("buzz-server setup scout", message)
         self.assertEqual(read_json(self.path)["phase"], "creating")
@@ -956,7 +1040,7 @@ class SetupTests(HostFixture):
     def test_approval_does_not_follow_a_second_account_or_changed_file(self):
         self.assertIn("private file", self.run_cli(*CREATE, "--instructions", "", success=False))
         review = self.run_cli(*CREATE, "--instructions", str(self.host.prompt),
-                              answers=["Scout", OWNER, RELAY, "yes", "no"])
+                              answers=["Scout", OWNER, RELAY, "yes", "1", "no"])
         self.assertIn("file 'prompt'", review)
         self.assertNotIn(str(self.host.prompt.parent), review)
         self.host.prompt.write_text("SYNTHETIC-PRIVATE-CHANGED")
@@ -967,7 +1051,7 @@ class SetupTests(HostFixture):
 
     def test_status_identifies_the_original_file_only_while_its_snapshot_is_selected(self):
         self.run_cli(*CREATE, "--instructions", str(self.host.prompt),
-                     answers=["Scout", OWNER, RELAY, "yes", "no"])
+                     answers=["Scout", OWNER, RELAY, "yes", "1", "no"])
         self.host.call("stop", ID)
         self.assertNotIn(str(self.host.prompt.parent), self.path.read_text())
         self.assertNotIn("setup_origin", self.host.call("status", ID))

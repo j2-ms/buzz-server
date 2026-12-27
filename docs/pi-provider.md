@@ -1,8 +1,8 @@
 # Connect Pi to an OpenAI-compatible model
 
-For a first agent, use `buzz-server setup`. It includes this step. If you
-need [Iron Proxy](iron.md), keep the key on the proxy host and follow that
-guide instead.
+For a first agent, run `buzz-server setup` and choose **1. Direct connection**.
+If you need [Iron Proxy](iron.md), choose **2. Iron Proxy** and keep the
+key on the proxy host. **3. Decide later** leaves the agent stopped.
 
 To renew or check the connection of an existing **stopped** Pi agent, use
 your usual operator login and a private terminal. Replace `scout` with its
