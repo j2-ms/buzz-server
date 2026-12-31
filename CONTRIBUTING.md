@@ -22,16 +22,19 @@ when planning, implementing and reviewing changes. For installation,
 updates, recovery or removal, follow the [installed software guide](https://github.com/j2-ms/handbook/blob/main/experiences/installed-software.md).
 Try both a new setup and a return to an existing agent.
 
-For operator commands, follow the [CLI guidance](https://github.com/j2-ms/handbook/blob/main/experiences/cli.md).
-Use the [shared Python components](https://github.com/j2-ms/cli/blob/main/USAGE.md)
-for human output. [Issue #111](https://github.com/j2-ms/buzz-server/issues/111)
-tracks adoption. [Bundle a reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision)
-of `shared_cli.py` with the operator CLI. Keep the worker bundle unchanged.
-If a component could serve other products, consider adding it to
-[j2-ms/cli](https://github.com/j2-ms/cli) first. Buzz Server owns private
-input, permissions and actions.
+Follow the [CLI guidance](https://github.com/j2-ms/handbook/blob/main/experiences/cli.md)
+for operator commands. Use the existing [help and reports](buzz_server/cli.py)
+and [terminal helpers](buzz_server/terminal.py) for routine changes.
+Buzz Server owns private input, permissions and actions.
 
-### Run local checks
+Buzz Server doesn't yet bundle the [shared Python components](https://github.com/j2-ms/cli/blob/main/USAGE.md).
+[Issue #111](https://github.com/j2-ms/buzz-server/issues/111) covers the
+migration, including [bundling a reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision)
+of `shared_cli.py` with the operator CLI while leaving the worker bundle
+unchanged. You can propose reusable behavior in [j2-ms/cli](https://github.com/j2-ms/cli)
+in the meantime.
+
+### Test and submit your change
 
 Create an isolated worktree and topic branch. Read the [project rules](AGENTS.md),
 [vision](VISION.md) and [glossary](UBIQUITOUS_LANGUAGE.md) before changing
@@ -44,11 +47,14 @@ CLI uses only the standard library. You can run it straight from the checkout.
 
 1. Pick the relevant [code and tests](#code-map). Add a regression test for
    behavior changes. Use synthetic identities, messages, prompts and credentials.
-   Preserve agent identity and private state. Check both terminal guidance and
-   the [v1 JSON contract](docs/quickstart.md#operate-and-recover), including
-   stdout, stderr and exit status on failure.
-   For CLI changes, compare [terminal output](tests/test_terminal.py) at
-   44 and 80 columns, without color and through a pipe.
+   Preserve agent identity and private state. For CLI changes, compare
+   [terminal output](tests/test_terminal.py) at 44 and 80 columns, without
+   color and through a pipe. For [v1 JSON](docs/quickstart.md#operate-and-recover),
+   put `--json` before the subcommand. As in [`CliTests.call`](tests/test_cli.py),
+   expect a result on stdout and exit status 0 on success. For a handled
+   error, expect an error object on stderr and exit status 1.
+   A [fleet scan](docs/fleet.md#read-the-report-from-a-script) can succeed
+   with incomplete results, so check `data.complete` too.
 2. Run one job at a time in a resource-limited cgroup. Use Bash for these
    additional memory, CPU and wall-clock limits. A nonzero exit means the
    check needs attention.
