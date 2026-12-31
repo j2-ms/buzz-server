@@ -17,6 +17,22 @@
 
 ## Develop and verify
 
+Use the [j2-ms engineering principles](https://github.com/j2-ms/handbook/blob/main/PRINCIPLES.md)
+when planning, implementing and reviewing changes. For installation,
+updates, recovery or removal, follow the [installed software guide](https://github.com/j2-ms/handbook/blob/main/experiences/installed-software.md).
+Try both a new setup and a return to an existing agent.
+
+For operator commands, follow the [CLI guidance](https://github.com/j2-ms/handbook/blob/main/experiences/cli.md).
+Use the [shared Python components](https://github.com/j2-ms/cli/blob/main/USAGE.md)
+for human output. [Issue #111](https://github.com/j2-ms/buzz-server/issues/111)
+tracks adoption. [Bundle a reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision)
+of `shared_cli.py` with the operator CLI. Keep the worker bundle unchanged.
+If a component could serve other products, consider adding it to
+[j2-ms/cli](https://github.com/j2-ms/cli) first. Buzz Server owns private
+input, permissions and actions.
+
+### Run local checks
+
 Create an isolated worktree and topic branch. Read the [project rules](AGENTS.md),
 [vision](VISION.md) and [glossary](UBIQUITOUS_LANGUAGE.md) before changing
 scope or terminology. Use Linux and Python 3.12+ as an ordinary user. The
@@ -29,7 +45,10 @@ CLI uses only the standard library. You can run it straight from the checkout.
 1. Pick the relevant [code and tests](#code-map). Add a regression test for
    behavior changes. Use synthetic identities, messages, prompts and credentials.
    Preserve agent identity and private state. Check both terminal guidance and
-   the v1 JSON contract, including stdout, stderr and exit status on failure.
+   the [v1 JSON contract](docs/quickstart.md#operate-and-recover), including
+   stdout, stderr and exit status on failure.
+   For CLI changes, compare [terminal output](tests/test_terminal.py) at
+   44 and 80 columns, without color and through a pipe.
 2. Run one job at a time in a resource-limited cgroup. Use Bash for these
    additional memory, CPU and wall-clock limits. A nonzero exit means the
    check needs attention.
