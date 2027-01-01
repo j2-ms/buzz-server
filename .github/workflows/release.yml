@@ -270,9 +270,26 @@ jobs:
             [[ -f "$file" && -s "$file" && ! -L "$file" ]]
           done
           source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
+          links="[Install the CLI](https://github.com/j2-ms/buzz-server#install-the-cli) · [Before upgrading]($source/docs/releases.md#before-upgrading) · [Verify the download]($source/docs/releases.md#verify-the-download)"
+          mapfile -t summary <<'NOTES'
+          **On v0.18.0 or earlier?** Decline update offers and skip `buzz-server update`. Older versions cannot check publisher signatures. Finish pending work with your current CLI and keep the build that made each backup. Run the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli) with the same login and paths. Append `--skip-dependencies` to leave optional tools alone.
+
+          For a default install, check `~/.local/bin/buzz-server --version` and `~/.local/bin/buzz-server fleet --attention`. For custom paths, use `bin/buzz-server` under your prefix with the same state and unit directories. The upgrade keeps your agents, private files and update preference. It leaves running workers in place.
+
+          ### What changes
+
+          - The README checks the installer before running it. The installer and future updates verify both the published installer and CLI against the release workflow, tag and commit. Allow a temporary 141 MiB Cosign download and HTTPS access to GitHub and Sigstore. No GitHub login or sudo is needed for the CLI.
+          - Help puts commands on separate lines. Run `buzz-server setup --help` for examples. Resume a paused setup with the same ID and CLI build, for example `buzz-server setup scout`. If a start was interrupted, check `buzz-server status scout` before retrying. Use `buzz-server check scout` to confirm a reply.
+          - Run `buzz-server licenses` offline for the shared CLI component. Scripts can keep using the v1 JSON contract. Match `error.code` because recovery wording can change.
+
+          ### Verification
+
+          Automated Ubuntu checks covered fresh installs, upgrades from v0.18.0, a rejected download and retry, real systemd and loopback replies. Upgrade tests used local signature fixtures. The pinned Cosign also verified a signed file from another project. No unaided human trial, production relay or live model was used.
+          NOTES
+          printf -v notes '%s\n' "$links" '' "${summary[@]}"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --verify-tag --latest --title "Buzz Server $GITHUB_REF_NAME" \
-            --notes "[Install the CLI](https://github.com/j2-ms/buzz-server#install-the-cli) · [Before upgrading]($source/docs/releases.md#before-upgrading) · [Verify the download]($source/docs/releases.md#verify-the-download)" \
+            --notes "$notes" \
             --generate-notes buzz-server.pyz buzz-server.pyz.sha256 install-buzz-server.py \
             buzz-server.pyz.sigstore.json install-buzz-server.py.sigstore.json
 

@@ -65,11 +65,8 @@ jobs:
         run: |
           set -eu
           test "$(id -u)" != 0
-          # Test the checked-out merge commit. The PR branch alone may not
-          # contain the installer path or pin already on the base branch.
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 \
-            timeout 480s /usr/bin/python3 -IB scripts/acceptance_publisher.py --disposable --source-commit "$GITHUB_SHA"
+            timeout 480s /usr/bin/python3 -IB scripts/acceptance_publisher.py --disposable
       - name: Acquire verified Buzz tools for isolated trials
         if: github.event_name == 'pull_request'
         timeout-minutes: 3

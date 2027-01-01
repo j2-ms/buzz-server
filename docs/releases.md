@@ -38,8 +38,8 @@ first download against substitution. Someone who can replace the README
 can also replace the pin. Review the source and the
 [release procedure](releasing.md) before trusting the publisher with your login.
 
-The installer and the installed updater share one verifier. For a signed
-release they check both the CLI and the published installer against the
+Starting with v0.19.0, the installer and the installed updater require both
+publisher signatures. They check the CLI and the published installer against the
 exact release workflow, stable tag and reviewed commit. They verify the
 publisher independently of GitHub’s asset digests. A signature tells you
 which workflow signed those bytes. It cannot tell you whether the code
@@ -57,13 +57,19 @@ serve an older file just after a change. Wait five minutes and retry from
 the current README. If the check still fails, stop and contact the maintainer.
 Never change the expected hash to match a download.
 
-**If publisher verification stops**, keep using the existing CLI. Check network
-access, free space and the latest README command. If it still fails, ask
-the maintainer to check the published evidence. Don't run a downloaded
-file to diagnose a signature failure. A failed verification never switches
-the active CLI or restarts workers. After an interruption, check
-`~/.local/bin/buzz-server --version` before retrying with the same account,
-prefix and directories.
+**If publisher verification stops**, keep any existing CLI in place.
+Just after publication, the installer may still see unsigned v0.18.0 even
+when the Releases page shows v0.19.0. Wait five minutes and retry from the
+current README. Check access to GitHub and Sigstore and available disk space.
+If verification still fails, ask the maintainer to check the published
+evidence. Don't run a downloaded file to diagnose a signature failure.
+A failed verification never switches the active CLI or restarts workers.
+
+**After an interruption**, run `--version` with the
+[full path to the same launcher](#find-the-launcher). A different copy
+may come first on your PATH. Retry with the same account, prefix and
+directories. If the installer refuses a retry, keep the files in place
+and [check what happened during activation](#what-happens-during-activation).
 
 <details>
 <summary>What the installer and updater check</summary>
@@ -118,11 +124,30 @@ Supply `--prefix`, `--state-dir` and `--unit-dir` to the bootstrap for custom
 locations. Only nonsecret directory paths belong in these arguments. Defaults
 are `$HOME/.local/buzz-server-cli`, `$HOME/.local/share/buzz-server` and
 `$HOME/.config/systemd/user`; ambient XDG overrides are deliberately ignored by
-the bootstrap. Use the same explicit global state/unit arguments for subsequent
-CLI operations when using custom locations. `--json` preserves the v1 CLI stdout/
-stderr envelope and suppresses prose. The installed CLI serializes mutations
-with its existing prefix lock; a failed download never activates code. Retry the
-same prefix and directory arguments after interruption.
+the bootstrap.
+
+For an upgrade, set the Bash variables `prefix`, `state` and `units` to
+your original absolute paths. Add a space and these arguments **after
+the closing quote** on the last line of the README command before pasting
+it into Bash. The `:?` checks prevent the command from running if a
+variable is empty or unset.
+
+```text
+--prefix "${prefix:?}" --state-dir "${state:?}" --unit-dir "${units:?}" --skip-dependencies
+```
+
+Check the version with that launcher's full path. Use the same state
+and unit arguments before each CLI operation.
+
+```sh
+"${prefix:?}/bin/buzz-server" --version
+"${prefix:?}/bin/buzz-server" --state-dir "${state:?}" --unit-dir "${units:?}" fleet --attention
+```
+
+`--json` preserves the v1 CLI stdout/stderr envelope and suppresses prose.
+The installed CLI serializes mutations with its existing prefix lock. A failed
+download never activates code. Retry the same prefix and directory arguments
+after interruption.
 
 For a standard installation, your home, `~/.local` and `~/.local/bin` must be
 real directories owned by you and free of group and other write bits. During
@@ -277,29 +302,35 @@ Decline their update offers and avoid running `buzz-server update`.
 That command immediately installs a newer version without a signature
 check. Keep your installation in place.
 
-Until the first signed publication, the reviewed installer also recognizes
-the exact v0.18.0 assets by pinned tag, commit, IDs, sizes and hashes.
-That release still has the old updater. The exception expires with the
-installer version change.
+1. [Prepare your agents](#prepare-your-agents) with the CLI you have.
+   If [Latest](https://github.com/j2-ms/buzz-server/releases/latest) still
+   shows v0.18.0, wait for v0.19.0. The new installer rejects even the
+   original unsigned v0.18.0 files.
+2. Run the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
+   as the original operator. Keep your [custom paths](#custom-paths-and-automation)
+   if you used them. Append `--skip-dependencies` after the closing quote
+   on the last line to leave optional tools alone. Your update preference,
+   running workers and private files stay in place.
+3. Check the same launcher after installation. For a custom prefix, use
+   its `bin/buzz-server` and the same state and unit directories.
 
-**Once a signed release is Latest**, finish the preparations below and
-run the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli) as the same
-operator with the original paths, even if you used it to install v0.18.0.
-Append `--skip-dependencies` to leave optional tools alone. Your update
-preference, running workers and private files stay in place.
+```sh
+~/.local/bin/buzz-server --version
+~/.local/bin/buzz-server fleet --attention
+```
 
-Check `~/.local/bin/buzz-server --version` or the launcher in your custom
-prefix. If it still shows 0.18.0 or earlier, continue declining offers
-and recheck the current README. After a verified install of a newer
-version, use that same launcher for [future updates](#update-the-cli).
-It requires both signatures for every update.
+Expect 0.19.0 or later. If the old version is still active, keep declining
+offers and check the installer result and launcher path. A version number
+alone cannot prove how an installation was verified. After a verified
+install, use that same launcher for [future updates](#update-the-cli).
 
 ### Prepare your agents
 
 1. **Finish work in progress with the CLI you started with.** Run
    `buzz-server` to find pending setup. For an approved setup, use
-   `buzz-server setup scout` with your ID until the agent is saved and
-   stopped. Finish any [adoption](adopt.md#after-an-interruption),
+   `buzz-server setup scout` with your ID. On v0.18.0, choose **3. Decide
+   later** at model selection or press **Enter** at the start question to
+   leave the agent saved and stopped. Finish any [adoption](adopt.md#after-an-interruption),
    [recovery](recover.md#if-interrupted), move, [worker change](maintenance.md#reconnect-or-undo)
    or [charter change](charters.md#interrupt-resume-or-undo) before updating.
 2. **Keep a way back.** Keep a verified copy of the CLI that made each
@@ -346,7 +377,8 @@ before using this command. For a source installation, use
 
 After [preparing your agents](#prepare-your-agents), run this as the same
 operator to check for and immediately install the latest stable release.
-For a custom prefix, use its `bin/buzz-server` in both commands.
+For [custom paths](#custom-paths-and-automation), use your prefix's
+`bin/buzz-server` in both commands and keep the same state and unit directories.
 
 ```sh
 ~/.local/bin/buzz-server update
@@ -363,6 +395,8 @@ Run `buzz-server` in a terminal for a local view of pending setup and agents
 that need attention. Without a terminal, a bare invocation still prints just
 the version. Help, `-v`, `--version` and `version` stay offline. Add
 `--verbose` for more detail in human reports. It leaves JSON unchanged.
+In scripts, use `error.code` to decide what to do. The wording of
+`error.message` can change as recovery guidance improves.
 Built-in update checks and downloads use the same fixed anonymous HTTPS contract
 as the bootstrap above. No GitHub login or default credential file is consulted.
 Offline, rate-limit or unavailable-release

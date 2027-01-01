@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-__version__ = '0.18.0'
+__version__ = '0.19.0'
 REPO = 'repos/j2-ms/buzz-server'
 ASSET = 'buzz-server.pyz'
 INSTALLER = 'install-buzz-server.py'
@@ -84,15 +84,7 @@ def asset(metadata, number, name, limit):
     return Asset(name, a['id'], a['size'], a['digest'][7:])
 
 
-# Until the first signed release, the reviewed README authorizes just this
-# published pair for initial installation. Never consulted by the updater.
-BRIDGE = Candidate('0.18.0', '4b0703aa67799eb1334723f0f85b8a62c03fc779',
-                   Asset(ASSET, 955113043, 1161870, '880a42864a652a251b51a5b25fdd48c1ef32befe7f96a3dafb5b2d7a8a22fd06'),
-                   Asset(INSTALLER, 955113052, 14922, '4fee752b474904a9b24743b7871884620086dc52530b03ecba52d0e2ab31cedf'),
-                   ())
-
-
-def candidate(metadata, *, first_install=False):
+def candidate(metadata):
     if not isinstance(metadata, dict) or metadata.get('draft') is not False or metadata.get('prerelease') is not False:
         denied()
     number = version(metadata.get('tag_name'))
@@ -101,11 +93,6 @@ def candidate(metadata, *, first_install=False):
         raise Refused(PUBLISHER)
     cli = asset(metadata, number, ASSET, MAX_SIZE)
     installer = asset(metadata, number, INSTALLER, 256 * 1024)
-    if (first_install and __version__ == BRIDGE.version and
-            Candidate(number, revision, cli, installer, ()) == BRIDGE and
-            not any(isinstance(item, dict) and item.get('name') in (INSTALLER + BUNDLE, ASSET + BUNDLE)
-                    for item in metadata['assets'])):
-        return BRIDGE
     signatures = tuple(asset(metadata, number, name + BUNDLE, 1024 * 1024) for name in (INSTALLER, ASSET))
     if len({a.id for a in (cli, installer, *signatures)}) != 4:
         denied()
@@ -341,20 +328,14 @@ def acquire(directory, selected, *, report=None):
             path = directory / item.name
             fetch(asset_url(selected.version, item.name), path, item.size)
             check_file(path, item.size, item.digest)
-        if selected is BRIDGE and __version__ == BRIDGE.version:
-            if report:
-                report('Checked the pinned v0.18.0 files. This release predates publisher signatures. '
-                       'Decline offers and avoid manual updates with this CLI. '
-                       'Run the current README command again when the first signed release is available.')
-        else:
-            if report:
-                report('Checking the publisher with a temporary copy of Cosign (141 MiB).')
-            with tempfile.TemporaryDirectory(prefix='.buzz-verify-', dir=verifier_parent(directory)) as temp:
-                tool = verifier(Path(temp))
-                for name in (INSTALLER, ASSET):
-                    verify_signature(tool, directory / name, selected.version, selected.revision)
-            if report:
-                report('Verified the installer and CLI from j2-ms/buzz-server.')
+        if report:
+            report('Checking the publisher with a temporary copy of Cosign (141 MiB).')
+        with tempfile.TemporaryDirectory(prefix='.buzz-verify-', dir=verifier_parent(directory)) as temp:
+            tool = verifier(Path(temp))
+            for name in (INSTALLER, ASSET):
+                verify_signature(tool, directory / name, selected.version, selected.revision)
+        if report:
+            report('Verified the installer and CLI from j2-ms/buzz-server.')
         return directory / ASSET
     except (OSError, Refused):
         raise Refused(PUBLISHER) from None
@@ -441,7 +422,7 @@ def main(argv=None):
             metadata = directory / 'metadata.json'
             if interactive:
                 progress('Checking the public Buzz Server release.')
-            selected = candidate(document(API_URL, metadata), first_install=True)
+            selected = candidate(document(API_URL, metadata))
             if interactive:
                 progress(f"Downloading Buzz Server {selected.version}.")
             artifact = acquire(directory, selected, report=progress if interactive else None)

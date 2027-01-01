@@ -21,27 +21,33 @@ Install the latest stable CLI from j2-ms as your usual user on Ubuntu
 24.04 or 26.04 (amd64). You need Bash, curl and Python 3.12+. You can
 install without sudo or a GitHub login.
 
-**[Upgrading from v0.18.0 or earlier?](docs/releases.md#before-upgrading)**
-Decline offers and avoid running `buzz-server update` with these versions.
-While v0.18.0 is Latest, the command below installs that exact pinned,
-unsigned release. Run the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
-again once a signed release is Latest.
+**[Upgrading from v0.18.0 or earlier?](docs/releases.md#move-to-signed-releases)**
+Decline update offers and avoid `buzz-server update` on those versions.
+They cannot verify publisher signatures. Finish pending work first, then use
+the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
+with your original login and paths. Keep the existing installation in place.
+
+**Before installing**, check [Latest](https://github.com/j2-ms/buzz-server/releases/latest).
+If it still shows v0.18.0, wait for v0.19.0. The installer refuses unsigned
+releases. GitHub can take a few minutes to serve the new files everywhere.
 
 This command trusts the copy of the README you are reading. It checks the
-downloaded installer against the SHA-256 below **before it runs**. For
-signed releases, a temporary copy of Cosign (141 MiB) checks that the
+downloaded installer against the SHA-256 below **before it runs**.
+A temporary copy of Cosign (141 MiB) checks that the
 published installer and CLI came from the Buzz Server release workflow
 for the same tag and commit. You still trust the publisher to review the
 code and choose what to release.
 [See what is checked](docs/releases.md#verify-the-download).
 
-**Copy the whole block once** and paste it into Bash.
+For a default install, **copy the whole block once** and paste it into
+Bash. If you use [custom paths](docs/releases.md#custom-paths-and-automation),
+add your original directory arguments to the last line before pasting.
 
 ```bash
 /usr/bin/python3 -Ic '
 import hashlib, json, subprocess, sys
 url = "https://raw.githubusercontent.com/j2-ms/buzz-server/main/buzz_server/bootstrap.py"
-pin = "fe57936e0affe03abef8677da7ff78c0aa81f1298f241c47d1712a9bfa15392a"
+pin = "ac77422844b9cc7ac0e5a11e92ac27783c4f66c587f8a46a9d19f4d361e7abeb"
 try:
     r = subprocess.run(["/usr/bin/curl", "-qfsSm90", "--proto", "=https", "--max-filesize", "262144", url],
                        env={}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -62,7 +68,9 @@ exec(r.stdout)'
 At **Install missing tools?**, press **Enter** to get the tools your agent
 needs. If asked about changing access to a folder, [check who uses it first](docs/releases.md#custom-paths-and-automation).
 
-To confirm the installed version, run the launcher directly.
+Check the launcher below for a default install. For a custom prefix,
+use [its own launcher](docs/releases.md#find-the-launcher). Expect
+`0.19.0` or later.
 
 ```sh
 ~/.local/bin/buzz-server --version
@@ -74,8 +82,8 @@ To confirm the installed version, run the launcher directly.
 buzz-server setup
 ```
 
-**Command not found?** Try `~/.local/bin/buzz-server setup` or
-[find the launcher](docs/releases.md#find-the-launcher).
+**Command not found?** For a default install, try `~/.local/bin/buzz-server setup`.
+For custom paths, [find your launcher](docs/releases.md#find-the-launcher).
 If your installer suggests `buzz-server doctor` and `setup` is missing
 from `buzz-server --help`, [use the manual setup guide](docs/releases.md#first-install).
 
@@ -185,9 +193,9 @@ safe test commands, bug reports and private security reporting.
 
 ## License and upstream tools
 
-Buzz Server is licensed under [Apache-2.0](LICENSE). Builds from this
-branch include [j2-ms CLI](NOTICE). They also include the offline command
-`buzz-server licenses`, which is unavailable in v0.18.0 and earlier.
+Buzz Server is licensed under [Apache-2.0](LICENSE). Starting with v0.19.0,
+the CLI includes [j2-ms CLI](NOTICE). Run `buzz-server licenses` offline
+to see its license and source revision.
 Buzz and Goose ship separately. The [installer](docs/releases.md#optional-private-prerequisites)
 can extract the two headless Buzz tools without installing Buzz Desktop.
 See [why we still use this archive](docs/qualification.md#can-we-get-buzz-acp-without-desktop).

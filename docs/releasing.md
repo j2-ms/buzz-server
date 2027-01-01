@@ -8,33 +8,17 @@ Approval for one action does not authorize the others.
 Never use a GitHub draft or prerelease as a test channel for the updater.
 Keep the retired v0.10.0 Desktop candidate unpublished and preserve historical assets.
 
-**Before the first signed release**, include these changes in the release PR.
-
-- Choose a version above 0.18.0. Remove the temporary `BRIDGE` exception
-  and both checks that allow unsigned files in the [installer](../buzz_server/bootstrap.py).
-  Replace the [bridge acceptance test](../tests/test_publisher.py) with a test
-  that rejects even the exact v0.18.0 files without signatures.
-  Remove the temporary `--source-commit` unsigned install trial from
-  [Verify](../.github/workflows/verify.yml) and
-  [the public compatibility script](../scripts/acceptance_publisher.py).
-  Retain the real Cosign check and the post-publication README check.
-  Update the transition text in the [README](../README.md#install-the-cli),
-  [operator guide](releases.md#move-to-signed-releases) and
-  [test guide](testing.md#release-signatures) in the same PR. Keep the
-  instructions for people whose installed updater still lacks verification.
-- Advance the [offline upgrade trial](../scripts/acceptance_upgrade.py) from
-  v0.17.0 to v0.18.0. Set `OLD`, `COMMIT` and `PUBLISHED` together using the
-  v0.18.0 pins in `transition`. Test the old updater and installer as well as
-  the transition through the new installer with the actual candidate.
-
-Plan the first publication window with the maintainer. After that PR merges,
-the new README command will refuse the unsigned Latest until GitHub serves
-the first signed release. If approval or publication is delayed, keep the
-checks in place and tell operators to wait.
-An older installed CLI cannot authenticate its first signed update. Once the
-signed release is available, direct operators still on v0.18.0 or earlier to
-use the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
-with the original login and installation paths.
+**Coordinate v0.19.0 with the maintainer.** After the release PR merges,
+the new README command refuses the unsigned Latest until GitHub serves
+the first signed release. If approval or publication is delayed, keep
+verification in place and tell operators to wait. Once the signed release
+is available, direct anyone on v0.18.0 or earlier to the
+[current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
+with the original login and installation paths. Their installed updaters
+cannot authenticate the publisher. In the first release PR after v0.19.0,
+remove this paragraph and the temporary “Before installing” wait notice
+in the [README](../README.md#install-the-cli). Retain the
+[upgrade instructions for older installations](releases.md#move-to-signed-releases).
 
 ## Build and compare offline
 
@@ -77,7 +61,11 @@ with the original login and installation paths.
 Set `stage` in the current shell to the absolute directory the build printed.
 From the root of the full Git checkout, run the
 [offline upgrade trial](testing.md#release-candidate-acceptance)
-against the previous stable CLI and installer.
+against the previous stable CLI and installer. Advance `OLD`, `COMMIT` and
+`PUBLISHED` together using the previous release's reviewed tag, full commit
+and public file digests. When the baseline advances past v0.18.0, exercise
+both versions with the signature fixture and retain coverage for operators
+moving from an unsigned release.
 
 The [builder](../scripts/build_release.py) writes a deterministic, uncompressed
 zipapp and checksum. The bootstrap comes from the same checkout. The second

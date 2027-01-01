@@ -114,15 +114,17 @@ class BootstrapTests(unittest.TestCase):
 
     def test_anonymous_fetch_and_real_local_install(self):
         fake = self.fake_transport()
-        prefix, state, units = [self.base / n for n in ('prefix', 'state', 'units')]
-        args = ['--json', '--prefix', str(prefix), '--state-dir', str(state), '--unit-dir', str(units)]
+        prefix, state, units = [self.base / n for n in ('custom prefix', 'private state', 'user units')]
+        paths = ['--state-dir', str(state), '--unit-dir', str(units)]
+        args = ['--json', '--prefix', str(prefix), *paths, '--skip-dependencies']
         # Actual verified zipapp executes offline; no manager operation is used.
         with patch.object(bootstrap, 'fetch', side_effect=fake):
             self.assertEqual(bootstrap.main(args), 0)
         m = json.loads((prefix / 'installation.json').read_text())
         self.assertEqual((m['state'], m['units']), (str(state), str(units)))
         self.assertTrue(m['auto_update'])
-        p = subprocess.run([str(prefix / 'bin/buzz-server'), '--version'], capture_output=True, timeout=5)
+        launcher = prefix / 'bin/buzz-server'
+        p = subprocess.run([launcher, '--version'], capture_output=True, timeout=5)
         self.assertEqual((p.returncode, p.stdout.strip()), (0, b'1.0.0'))
         # Retry remains safe and preserves state.
         state.mkdir(mode=0o700, exist_ok=True)
@@ -131,6 +133,16 @@ class BootstrapTests(unittest.TestCase):
         with patch.object(bootstrap, 'fetch', side_effect=fake):
             self.assertEqual(bootstrap.main(args), 0)
         self.assertEqual(retained.read_bytes(), b'synthetic-private-state')
+        # Unlike --version, this read-only command checks the installation binding.
+        env = dict(HOME=str(self.base), PATH='/usr/bin:/bin', LANG='C.UTF-8')
+        wrong = subprocess.run([launcher, '--json', 'fleet', '--attention'],
+                               capture_output=True, env=env, timeout=5)
+        self.assertEqual((wrong.returncode, wrong.stdout), (1, b''))
+        self.assertEqual(json.loads(wrong.stderr)['error']['code'], 'installation_binding')
+        result = subprocess.run([launcher, '--json', *paths, 'fleet', '--attention'],
+                                capture_output=True, env=env, timeout=5)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        self.assertTrue(json.loads(result.stdout)['data']['complete'])
 
     def test_bad_download_never_executes_or_creates_prefix(self):
         fake = self.fake_transport(data=b'corrupt')
