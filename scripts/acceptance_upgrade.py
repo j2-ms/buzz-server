@@ -1,4 +1,4 @@
-"""Offline release trial. Exercise the previous installer and updater in disposable homes."""
+"""Offline release trial. Exercise both installers and updaters in disposable homes."""
 import argparse
 import contextlib
 import hashlib
@@ -17,12 +17,12 @@ import zipfile
 
 SOURCE = Path(__file__).resolve().parents[1]
 PYTHON = ["/usr/bin/python3", "-IB"]
-OLD = "0.17.0"
-COMMIT = "73c853d458e7209b329351164814d82f7349ab86"
+OLD = "0.18.0"
+COMMIT = "4b0703aa67799eb1334723f0f85b8a62c03fc779"
 ARCHIVE = "buzz-server.pyz"
 BOOTSTRAP = "install-buzz-server.py"
-PUBLISHED = {ARCHIVE: "b611815a2603101467b072a3f97c02b2060ebba1eb582d1c23e3cc66ac037de6",
-             BOOTSTRAP: "c785c7a15c8345048bee445fe4d52963ad3f151ac4b7a8eabd6e7cf4b3465868"}
+PUBLISHED = {ARCHIVE: "880a42864a652a251b51a5b25fdd48c1ef32befe7f96a3dafb5b2d7a8a22fd06",
+             BOOTSTRAP: "4fee752b474904a9b24743b7871884620086dc52530b03ecba52d0e2ab31cedf"}
 
 
 def offline(event, args):
@@ -30,10 +30,10 @@ def offline(event, args):
         raise RuntimeError("Unexpected socket operation during the offline upgrade trial")
 
 
-def baseline(directory, version=OLD, commit=COMMIT, published=PUBLISHED):
+def baseline(directory):
     """Rebuild from the pinned local commit. Never fetch a release or execute a moving tag."""
     # Older releases predate the LF policy. Reproduce their original Linux sources.
-    tree = subprocess.run(["/usr/bin/git", "-c", "core.autocrlf=false", "archive", "--format=zip", commit,
+    tree = subprocess.run(["/usr/bin/git", "-c", "core.autocrlf=false", "archive", "--format=zip", COMMIT,
                            "entry.py", "buzz_server", "scripts/build_release.py"], cwd=SOURCE,
                           check=True, capture_output=True, timeout=15).stdout
     with zipfile.ZipFile(io.BytesIO(tree)) as archive:
@@ -42,56 +42,56 @@ def baseline(directory, version=OLD, commit=COMMIT, published=PUBLISHED):
     if installer.is_file():
         data = installer.read_bytes()
     else:
-        data = subprocess.run(["/usr/bin/git", "show", f"{commit}:scripts/bootstrap.py"], cwd=SOURCE,
+        data = subprocess.run(["/usr/bin/git", "show", f"{COMMIT}:scripts/bootstrap.py"], cwd=SOURCE,
                               check=True, capture_output=True, timeout=15).stdout
     (directory / BOOTSTRAP).write_bytes(data)
-    subprocess.run([*PYTHON, directory / "scripts/build_release.py", "--version", version,
+    subprocess.run([*PYTHON, directory / "scripts/build_release.py", "--version", OLD,
                     "--output", directory / ARCHIVE], cwd=directory, check=True, timeout=15)
-    for name, expected in published.items():
+    for name, expected in PUBLISHED.items():
         assert hashlib.sha256((directory / name).read_bytes()).hexdigest() == expected
 
 
-def local_release(module, candidate, version, invoke, *, corrupt=False):
-    """Substitute network responses and a fixture verifier for signed releases."""
+def local_release(module, candidate, version, invoke, *, legacy, installer=False, corrupt=False):
+    """Serve the same release metadata to both generations of clients."""
+    sys.path.insert(0, str(SOURCE / "tests"))
+    from fixture_release import API, SignedRelease
+
     # The installed updater delegates downloads to its own bundled bootstrap.
     module = getattr(module, "bootstrap", module)
     payload = (candidate / ARCHIVE).read_bytes()
+    signed = SignedRelease(payload, version, (candidate / BOOTSTRAP).read_bytes())
     if corrupt:
         # Change a local ZIP timestamp without breaking the archive or its length.
         damaged = payload[:10] + bytes([payload[10] ^ 1]) + payload[11:]
-    if hasattr(module, "verify_signature"):
-        sys.path.insert(0, str(SOURCE / "tests"))
-        from fixture_release import SignedRelease
-
-        signed = SignedRelease(payload, version, (candidate / BOOTSTRAP).read_bytes())
-        if corrupt:
-            # Match the new bytes in GitHub metadata, but leave the proof unchanged.
-            signed.files[ARCHIVE] = damaged
+        signed.files[ARCHIVE] = damaged
+        if not legacy:
+            # The old updater checks the digest alone. Challenge the new one with a matching digest.
             asset = next(a for a in signed.metadata["assets"] if a["name"] == ARCHIVE)
             asset["digest"] = "sha256:" + hashlib.sha256(damaged).hexdigest()
+    if not legacy:
         signed.pin(module)
-        module.fetch = signed.fetch
-        result = invoke()
-        assert len(signed.requests) == 7
-        return result
-    url = f"https://github.com/j2-ms/buzz-server/releases/download/v{version}/{ARCHIVE}"
-    metadata = dict(tag_name="v" + version, draft=False, prerelease=False, assets=[dict(
-        name=ARCHIVE, id=73, size=len(payload), browser_download_url=url,
-        digest="sha256:" + hashlib.sha256(payload).hexdigest())])
-    if corrupt:
-        payload = damaged
-    responses = [("https://api.github.com/repos/j2-ms/buzz-server/releases/latest", json.dumps(metadata).encode()),
-                 (url, payload)]
+    module.fetch = signed.fetch
+    checks = []
 
-    def fetch(address, target, limit):
-        expected, data = responses.pop(0)
-        assert address == expected and 0 < len(data) <= limit
-        with target.open("xb") as stream:
-            stream.write(data)
+    def audit(event, args):
+        if event == "subprocess.Popen":
+            executable, command, *_ = args
+            if Path(executable).name == "cosign":
+                assert command[1] == "verify-blob"
+                checks.append(Path(command[-1]).name)
+            else:
+                assert installer and command[:2] == ["/usr/bin/python3", "-I"]
+                assert Path(command[2]).name == ARCHIVE
+                checks.append("install")
 
-    module.fetch = fetch
+    # Require both proofs before launching the new CLI. No updater may run service commands.
+    sys.addaudithook(audit)
     result = invoke()
-    assert not responses
+    if legacy:
+        assert signed.requests == [API + "releases/latest", signed.url + ARCHIVE]
+    else:
+        assert len(signed.requests) == 7
+    assert checks == ([] if legacy else [BOOTSTRAP, ARCHIVE]) + (["install"] if installer else [])
     return result
 
 
@@ -129,12 +129,14 @@ def child(action, candidate, version):
     home = Path.home()
     assert home == Path.cwd() and home.parent.parent == Path("/tmp") and home.parent.name.startswith("buzz-upgrade-")
     if action in ("old-installer", "new-installer"):
-        location = home.parent / "previous" if action == "old-installer" else candidate
+        legacy = action == "old-installer"
+        location = home.parent / "previous" if legacy else candidate
         spec = importlib.util.spec_from_file_location("installer", location / BOOTSTRAP)
         installer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(installer)
-        assert installer.__version__ == (OLD if action == "old-installer" else version)
-        return local_release(installer, candidate, version, lambda: installer.main(["--json", "--skip-dependencies"]))
+        assert installer.__version__ == (OLD if legacy else version)
+        return local_release(installer, candidate, version, lambda: installer.main(["--json", "--skip-dependencies"]),
+                             legacy=legacy, installer=True)
     archive = (home / ".local/buzz-server-cli/active/app.pyz").resolve(strict=True)
     sys.path.insert(0, str(archive))
     sys.argv = [str(archive), "--json", "update"]
@@ -142,19 +144,8 @@ def child(action, candidate, version):
     assert release.__loader__.archive == str(archive) and release.location() == archive.parents[2]
     if action in ("signed-corrupt", "signed-retry"):
         assert release.version("v" + __version__) < release.version("v" + version)
-        checks = []
-
-        def verifier_only(event, args):
-            if event == "subprocess.Popen":
-                executable, command, *_ = args
-                assert Path(executable).name == "cosign" and command[1] == "verify-blob"
-                checks.append(Path(command[-1]).name)
-
-        # The real updater must reach both proof checks without any service command.
-        sys.addaudithook(verifier_only)
         with contextlib.redirect_stderr(io.StringIO()) as errors:
-            code = local_release(release, candidate, version, cli.main, corrupt=action == "signed-corrupt")
-        assert checks == [BOOTSTRAP, ARCHIVE]
+            code = local_release(release, candidate, version, cli.main, legacy=False, corrupt=action == "signed-corrupt")
         if action == "signed-retry":
             assert not errors.getvalue()
             return code
@@ -162,14 +153,11 @@ def child(action, candidate, version):
             schema_version=1, operation="update", ok=False,
             error=dict(code="release_refused", message=release.bootstrap.PUBLISHER))
         return
-    if action == "seed-unsigned":
-        assert __version__ == "0.18.0"
-        return agent(True)
     assert __version__ == (version if action == "read" else OLD)
     if action in ("seed", "read"):
         return agent(action == "seed")
     assert action in ("corrupt", "retry")
-    return local_release(release, candidate, version, cli.main, corrupt=action == "corrupt")
+    return local_release(release, candidate, version, cli.main, legacy=True, corrupt=action == "corrupt")
 
 
 def run(home, command, operation=None, *, reject=None, columns=80):
@@ -232,7 +220,9 @@ def snapshot(root):
     return result
 
 
-def synthetic(root, candidate, version, target):
+def synthetic_patch(root, candidate, version):
+    series, patch = version.rsplit(".", 1)
+    target = f"{series}.{int(patch) + 1}"
     stage = root / target
     stage.mkdir()
     installer = (candidate / BOOTSTRAP).read_text()
@@ -241,99 +231,81 @@ def synthetic(root, candidate, version, target):
     (stage / BOOTSTRAP).write_text(installer.replace(marker, f"__version__ = '{target}'"))
     subprocess.run([*PYTHON, SOURCE / "scripts/build_release.py", "--version", target,
                     "--output", stage / ARCHIVE], check=True, timeout=15)
-    return stage
+    return stage, target
 
 
-def transition(root, candidate):
-    """Return as a v0.18.0 operator via the pinned installer, without using the old updater."""
-    previous = root / "unsigned"
-    baseline(previous, "0.18.0", "4b0703aa67799eb1334723f0f85b8a62c03fc779", {
-        ARCHIVE: "880a42864a652a251b51a5b25fdd48c1ef32befe7f96a3dafb5b2d7a8a22fd06",
-        BOOTSTRAP: "4fee752b474904a9b24743b7871884620086dc52530b03ecba52d0e2ab31cedf"})
-    home = root / "transition"
+def upgrade(root, candidate, version, *, via_installer):
+    """Keep the old updater compatibility trial separate from the recommended installer path."""
+    home = root / ("transition" if via_installer else "upgrade")
     home.mkdir()
     prefix = home / ".local/buzz-server-cli"
     state = home / ".local/share/buzz-server"
     launcher = home / ".local/bin/buzz-server"
-    version = run(home, [*PYTHON, candidate / ARCHIVE, "--version"]).decode().strip()
-    if version == "0.18.0":
-        # Before a release PR, exercise the version boundary using synthetic files.
-        candidate = synthetic(root, candidate, version, "0.19.0")
-        version = "0.19.0"
     probe = [*PYTHON, __file__, "--disposable", "--candidate", candidate, "--child", version]
-    run(home, [*PYTHON, previous / ARCHIVE, "--json", "install", "--prefix", prefix, "--skip-dependencies"], "install")
-    assert run(home, [launcher, "--version"]).strip() == b"0.18.0"
+    run(home, [*PYTHON, root / "previous" / ARCHIVE, "--json", "install", "--prefix", prefix,
+               "--skip-dependencies"], "install")
+    assert run(home, [launcher, "--version"]) == f"{OLD}\n".encode()
     link, command = launcher.readlink(), launcher.read_bytes()
     assert not run(home, [launcher, "--json", "update", "--auto", "off"], "update")["auto_update"]
-    assert not run(home, [*probe, "seed-unsigned"])
+    assert not run(home, [*probe, "seed"])
     original = snapshot(state)
-    installed = run(home, [*probe, "new-installer"], "install")
-    assert installed["version"] == version and not installed["workers_restarted"]
-    assert (launcher.readlink(), launcher.read_bytes()) == (link, command)
-    assert run(home, [launcher, "--version"]).strip() == version.encode()
-    assert (prefix / "active/app.pyz").read_bytes() == (candidate / ARCHIVE).read_bytes()
-    assert json.loads((prefix / "installation.json").read_bytes())["auto_update"] is False
-    assert not run(home, [*probe, "read"])
-    assert snapshot(state) == original
-    print("PASS v0.18.0 transition via the new installer retained identity, private state and update preference")
+
+    def retained(result, stage, expected, probe):
+        assert result["version"] == expected and result["workers_restarted"] is False
+        assert result["auto_update"] is False
+        assert json.loads((prefix / "installation.json").read_bytes())["auto_update"] is False
+        assert (launcher.readlink(), launcher.read_bytes()) == (link, command)
+        assert run(home, [launcher, "--version"]) == f"{expected}\n".encode()
+        assert (prefix / "active/app.pyz").read_bytes() == (stage / ARCHIVE).read_bytes()
+        assert not run(home, [*probe, "read"])
+        assert snapshot(state) == original
+
+    if not via_installer:
+        before = snapshot(prefix)
+        run(home, [*probe, "corrupt"], "update", reject="release_refused")
+        assert snapshot(prefix) == before and snapshot(state) == original
+        assert run(home, [launcher, "--version"]) == f"{OLD}\n".encode()
+        print(f"PASS {OLD} rejected a same-size damaged archive without changing private state or the installation")
+        result = run(home, [*probe, "retry"], "update")
+        assert result["updated"] is True
+        retained(result, candidate, version, probe)
+        print(f"PASS {OLD} updater installed {version} and retained the agent and update preference")
+        return
+
+    retained(run(home, [*probe, "new-installer"], "install"), candidate, version, probe)
+    print(f"PASS {OLD} to {version} via the new installer retained identity, grant, settings, work and update preference")
+    installed = snapshot(prefix)
+    returning_operator(home, launcher, version)
+    assert snapshot(prefix) == installed and snapshot(state) == original
+    print("PASS updated launcher reported version, setup help, typo recovery and licenses without changing agent state")
 
     # Return again, this time through the installed signature-aware updater.
-    series, patch = version.rsplit(".", 1)
-    successor = f"{series}.{int(patch) + 1}"
-    newer = synthetic(root, candidate, version, successor)
+    newer, successor = synthetic_patch(root, candidate, version)
     probe = [*PYTHON, __file__, "--disposable", "--candidate", newer, "--child", successor]
     before = snapshot(prefix)
     assert not run(home, [*probe, "signed-corrupt"])
     assert snapshot(prefix) == before and snapshot(state) == original
-    assert run(home, [launcher, "--version"]).strip() == version.encode()
+    assert run(home, [launcher, "--version"]) == f"{version}\n".encode()
     result = run(home, [*probe, "signed-retry"], "update")
-    assert result["updated"] and result["version"] == successor
-    assert result["workers_restarted"] is False and result["auto_update"] is False
-    assert json.loads((prefix / "installation.json").read_bytes())["auto_update"] is False
-    assert (launcher.readlink(), launcher.read_bytes()) == (link, command)
-    assert run(home, [launcher, "--version"]).strip() == successor.encode()
-    assert (prefix / "active/app.pyz").read_bytes() == (newer / ARCHIVE).read_bytes()
-    assert not run(home, [*probe, "read"])
-    assert snapshot(state) == original
+    assert result["updated"] is True
+    retained(result, newer, successor, probe)
     print("PASS installed updater refused a changed archive despite a matching digest, then accepted the original fixture")
 
 
 def trial(root, candidate):
-    previous = root / "previous"
-    baseline(previous)
-    home = root / "upgrade"
-    home.mkdir()
-    version = run(home, [*PYTHON, candidate / ARCHIVE, "--version"]).decode().strip()
+    baseline(root / "previous")
+    version = run(root, [*PYTHON, candidate / ARCHIVE, "--version"]).decode().strip()
+    assert tuple(map(int, version.split("."))) > tuple(map(int, OLD.split(".")))
+    assert (candidate / BOOTSTRAP).read_bytes() == (SOURCE / "buzz_server/bootstrap.py").read_bytes()
+    upgrade(root, candidate, version, via_installer=False)
+    upgrade(root, candidate, version, via_installer=True)
     probe = [*PYTHON, __file__, "--disposable", "--candidate", candidate, "--child", version]
-    prefix = home / ".local/buzz-server-cli"
-    state = home / ".local/share/buzz-server"
-    launcher = home / ".local/bin/buzz-server"
-    run(home, [*PYTHON, previous / ARCHIVE, "--json", "install", "--prefix", prefix, "--skip-dependencies"], "install")
-    assert run(home, [launcher, "--version"]) == f"{OLD}\n".encode()
-    assert not run(home, [launcher, "--json", "update", "--auto", "off"], "update")["auto_update"]
-    assert not run(home, [*probe, "seed"])
-    before, original = snapshot(prefix), snapshot(state)
-    run(home, [*probe, "corrupt"], "update", reject="release_refused")
-    assert snapshot(prefix) == before and snapshot(state) == original
-    assert run(home, [launcher, "--version"]) == f"{OLD}\n".encode()
-    print(f"PASS {OLD} rejected a same-size damaged archive without changing private state or the installation")
-    result = run(home, [*probe, "retry"], "update")
-    assert result["updated"] and not result["workers_restarted"] and result["version"] == version
-    assert run(home, [launcher, "--version"]) == f"{version}\n".encode()
-    assert (prefix / "active/app.pyz").read_bytes() == (candidate / ARCHIVE).read_bytes()
-    assert json.loads((prefix / "installation.json").read_bytes())["auto_update"] is False
-    installed = snapshot(prefix)
-    returning_operator(home, launcher, version)
-    assert snapshot(prefix) == installed
-    assert not run(home, [*probe, "read"])
-    assert snapshot(state) == original
-    print("PASS updated launcher reported version, setup help, typo recovery and licenses without changing agent state")
-    print(f"PASS {OLD} to {version} retained identity, grant, sender policy, instructions, settings and work")
     for action in ("old-installer", "new-installer"):
         fresh = root / action
         fresh.mkdir()
         assert run(fresh, [*probe, action], "install")["version"] == version
         assert run(fresh, [fresh / ".local/bin/buzz-server", "--version"]) == f"{version}\n".encode()
+        assert (fresh / ".local/buzz-server-cli/active/app.pyz").read_bytes() == (candidate / ARCHIVE).read_bytes()
         print(f"PASS {action} installed and launched {version} in a clean home")
 
 
@@ -351,4 +323,3 @@ if __name__ == "__main__":
         sys.exit(child(args.child[1], args.candidate, args.child[0]))
     with tempfile.TemporaryDirectory(prefix="buzz-upgrade-", dir="/tmp") as private:
         trial(Path(private), args.candidate.resolve(strict=True))
-        transition(Path(private), args.candidate.resolve(strict=True))

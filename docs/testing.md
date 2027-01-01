@@ -526,19 +526,20 @@ build. On the same disposable Linux host, run as the same unprivileged user
   scripts/acceptance_upgrade.py --disposable --candidate "$stage")
 ```
 
-The trial rebuilds the pinned previous release from local Git history and
-checks the published CLI and installer digests. In temporary homes, it tests
-a rejected download, an upgrade with a stopped synthetic agent and clean
-installs with both bootstraps. Release metadata, downloads and the new installer’s signature verifier
-are simulated. No service is started. A separate transition check rebuilds the published
-v0.18.0 assets and runs the new installer over that installation. Until the
-candidate version advances, this uses a synthetic next version. Compare
-the launcher, update preference, identity, grant and private state. Then
-exercise the installed updater with a synthetic patch release. A damaged
-archive with a matching GitHub digest must fail the publisher check. Retry
-the intact files. Verify both proof checks ran without service commands.
-When advancing the baseline, update
-the baseline commit, version and published digests together.
+The trial rebuilds v0.18.0 from its pinned commit and checks the published
+CLI and installer digests. Both installers try the staged candidate in
+clean homes. In two more homes, start with a stopped synthetic agent and
+update offers turned off. Check the old updater for compatibility, including
+a rejected download and retry. For the [recommended upgrade](releases.md#move-to-signed-releases),
+run the candidate installer over v0.18.0 and check both publisher proofs
+before CLI execution. Compare the launcher, preference, identity, grant,
+settings and private files. Try setup help, typo recovery and licenses
+with the upgraded launcher.
+
+Only the subsequent patch release is synthetic. The installed updater must
+reject changed bytes even when the supplied GitHub digest matches, then
+accept the intact patch. All downloads, metadata and signature checks in
+this trial use local fixtures. No service is started.
 
 The offline unit suite builds synthetic named releases and exercises checksums,
 version selection, failure preservation, locking, interactive consent, daily metadata
@@ -761,13 +762,10 @@ timeout 300s /usr/bin/python3 -IB scripts/acceptance_publisher.py --disposable
 
 This verifies a public Stacksmith installer as data, never runs it and
 requires rejection under the Buzz Server identity, a different revision,
-another tag and changed bytes. Until the first signed release, PR verification
-also passes `--source-commit` with the checked-out test merge commit. This
-keeps the installer and README on the same revision even when the PR branch
-is behind its base. The trial runs the README command in a fresh home,
-changing only the installer URL from `main` to that revision.
-It skips optional tools, checks the pinned, unsigned public v0.18.0 archive
-and runs the launcher. Only the [approved release workflow](releasing.md#before-and-after-publication)
+another tag and changed bytes. The [offline publisher tests](../tests/test_publisher.py)
+also check that the new installer refuses the original unsigned v0.18.0
+release metadata before downloading or running its CLI.
+Only the [approved release workflow](releasing.md#before-and-after-publication)
 exercises actual Buzz Server signing and signed public installation. Report
 an unaided operator trial separately from all scripted checks.
 

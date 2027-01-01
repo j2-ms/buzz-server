@@ -165,25 +165,32 @@ class PublisherTests(unittest.TestCase):
             with self.assertRaises(bootstrap.Refused):
                 bootstrap.candidate(signed.metadata)
 
-    def test_first_install_bridge_is_limited_to_the_reviewed_published_pair(self):
-        legacy = bootstrap.BRIDGE
-        metadata = dict(tag_name='v' + legacy.version, target_commitish=legacy.revision, draft=False,
-                        prerelease=False, assets=[dict(name=a.name, id=a.id, size=a.size, digest='sha256:' + a.digest)
-                                                 for a in (legacy.cli, legacy.installer)])
-        with patch.object(bootstrap, '__version__', legacy.version):
-            self.assertIs(bootstrap.candidate(metadata, first_install=True), legacy)
-            with self.assertRaises(release.Error):
-                release.candidate(metadata, '0.17.0')
-            for name in (CLI, INSTALLER):
-                evidence = dict(name=name + bootstrap.BUNDLE)
-                with self.assertRaises(bootstrap.Refused):
-                    bootstrap.candidate(dict(metadata, assets=[*metadata['assets'], evidence]), first_install=True)
-            for index in (0, 1):
-                for field, value in (('digest', 'sha256:' + '0' * 64), ('id', 123), ('size', 33)):
-                    with patch.dict(metadata['assets'][index], {field: value}), self.assertRaises(bootstrap.Refused):
-                        bootstrap.candidate(metadata, first_install=True)
-        with patch.object(bootstrap, '__version__', '0.19.0'), self.assertRaises(bootstrap.Refused):
-            bootstrap.candidate(metadata, first_install=True)
+    def test_unsigned_v018_is_refused_even_with_the_original_published_files(self):
+        # These are the exact public assets that the transitional README once accepted.
+        metadata = dict(tag_name='v0.18.0', target_commitish='4b0703aa67799eb1334723f0f85b8a62c03fc779',
+                        draft=False, prerelease=False, assets=[
+            dict(name=CLI, id=955113043, size=1161870,
+                 digest='sha256:880a42864a652a251b51a5b25fdd48c1ef32befe7f96a3dafb5b2d7a8a22fd06'),
+            dict(name=CLI + '.sha256', id=955113045, size=82,
+                 digest='sha256:b46f8bc6ab4a25d394e7952c032addb84ed64b34ee285491fced116ce28cc787'),
+            dict(name=INSTALLER, id=955113052, size=14922,
+                 digest='sha256:4fee752b474904a9b24743b7871884620086dc52530b03ecba52d0e2ab31cedf'),
+        ])
+        out, err = io.StringIO(), io.StringIO()
+        with (patch.object(bootstrap, 'document', return_value=metadata),
+              patch.object(bootstrap, 'acquire') as acquire, patch.object(subprocess, 'run') as execute,
+              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+            self.assertEqual(bootstrap.main(['--json', '--skip-dependencies']), 1)
+        self.assertEqual(out.getvalue(), '')
+        error = json.loads(err.getvalue())['error']
+        self.assertEqual(error['code'], 'release_refused')
+        self.assertIn('publisher', error['message'])
+        acquire.assert_not_called()
+        execute.assert_not_called()
+        self.assertFalse(self.prefix.exists() or self.state.exists())
+        with self.assertRaises(release.Error) as rejected:
+            release.candidate(metadata, '0.17.0')
+        self.assertEqual(rejected.exception.code, 'release_refused')
 
     def test_verifier_timeout_is_sanitized_and_cleans_up(self):
         signed = self.signed()

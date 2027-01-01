@@ -196,6 +196,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
         result = self.shell(publish, tools=str(self.root))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'release create {TAG} --repo {REPO} --target {COMMIT} --verify-tag --latest', result.stdout)
+        notes = result.stdout.split(' --notes ', 1)[1].split(' --generate-notes ', 1)[0]
+        self.assertIn(f'[Install the CLI](https://github.com/{REPO}#install-the-cli)', notes)
+        source = f'https://github.com/{REPO}/blob/{COMMIT}/docs/releases.md'
+        self.assertIn(f'[Before upgrading]({source}#before-upgrading)', notes)
+        self.assertIn(f'[Verify the download]({source}#verify-the-download)', notes)
+        self.assertIn('skip `buzz-server update`', notes)
+        self.assertIn('`--skip-dependencies`', notes)
+        self.assertIn('\n\n### Verification\n\n', notes)
         self.assertEqual(result.stdout.split('--generate-notes ')[1].split(), list(public.FILES))
         (self.stage / 'buzz-server.pyz.sigstore.json').unlink()
         self.assertNotEqual(self.shell(publish, tools=str(self.root)).returncode, 0)
