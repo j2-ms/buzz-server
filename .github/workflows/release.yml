@@ -54,6 +54,7 @@ jobs:
           import json
           import re
           import subprocess
+          from datetime import datetime
           from os import environ as env
           from urllib.parse import quote
 
@@ -93,6 +94,32 @@ jobs:
                       and access.get('permission') in ('read', 'none', 'write', 'admin'), error)
               return access['permission'] in ('write', 'admin')
 
+          def review_time(value):
+              try:
+                  return datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ')
+              except (TypeError, ValueError):
+                  raise SystemExit('Invalid GitHub review time.') from None
+
+          def dismissed_state(review, timeline, author, merged):
+              # The timeline adds the original decision, who dismissed it and when.
+              error = 'Cannot confirm the review dismissal. Check the PR history before tagging.'
+              require(type(review.get('id')) is int and review['id'] > 0, error)
+              matches = [e for e in timeline if e['event'] == 'review_dismissed'
+                         and e['dismissed_review']['review_id'] == review['id']]
+              require(len(matches) == 1 and type(matches[0]['dismissed_review']['review_id']) is int, error)
+              event = matches[0]
+              original = event['dismissed_review']['state']
+              if original == 'commented':
+                  return 'COMMENTED'
+              require(original in ('approved', 'changes_requested'), error)
+              if original == 'changes_requested':
+                  actor = (event.get('actor') or {}).get('id')
+                  when = review_time(event.get('created_at'))
+                  require(type(actor) is int and actor > 0 and when >= review_time(review['submitted_at']), error)
+                  if actor == author or when > merged:
+                      return 'CHANGES_REQUESTED'
+              return 'DISMISSED'
+
           def reviewed_merge(commit):
               require(re.fullmatch('[0-9a-f]{40}', commit), 'Invalid merge commit.')
               pulls = [pr for pr in api(f'commits/{commit}/pulls', pages=True)
@@ -103,17 +130,29 @@ jobs:
               head, author = pr['head']['sha'], pr['user']['id']
               require(re.fullmatch('[0-9a-f]{40}', head) and type(pr['number']) is int and pr['number'] > 0
                       and type(author) is int and author > 0, 'Invalid release PR.')
-              reviews = {}
+              created, merged = review_time(pr['created_at']), review_time(pr['merged_at'])
+              reviews, timeline = {}, None
               for review in api(f"pulls/{pr['number']}/reviews", pages=True):
                   # GitHub lists reviews chronologically. Comments and post-merge approvals cannot clear a block.
                   if review['state'] not in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
                       continue
                   who = review['user']['id']
                   require(type(who) is int and who > 0, 'Invalid reviewer account.')
-                  submitted = review['submitted_at']
-                  require(isinstance(submitted, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', submitted)
-                          and pr['created_at'] <= submitted, 'Invalid review time.')
-                  if who != author and (submitted <= pr['merged_at'] or review['state'] == 'CHANGES_REQUESTED'):
+                  if who == author:
+                      continue
+                  submitted = review_time(review['submitted_at'])
+                  require(created <= submitted, 'Invalid review time.')
+                  if review['state'] == 'DISMISSED':
+                      if timeline is None:
+                          timeline = api(f"issues/{pr['number']}/timeline", pages=True)
+                      state = dismissed_state(review, timeline, author, merged)
+                      if state == 'COMMENTED':
+                          continue
+                      # A dismissed decision cannot clear a separate, still outstanding objection.
+                      if state == 'DISMISSED' and reviews.get(who, {}).get('state') == 'CHANGES_REQUESTED':
+                          continue
+                      review = dict(review, state=state)
+                  if submitted <= merged or review['state'] == 'CHANGES_REQUESTED':
                       reviews[who] = review
               decisions = [r for r in reviews.values() if r['state'] != 'DISMISSED' and can_review(r['user'])]
               require(any(r['state'] == 'APPROVED' and r['commit_id'] == head for r in decisions)

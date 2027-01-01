@@ -20,11 +20,20 @@ verification in place and tell operators to wait. Once the signed release
 is available, direct anyone on v0.18.0 or earlier to the
 [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
 with the original login and installation paths. Their installed updaters
-cannot authenticate the publisher. In the first release PR after v0.19.1,
-remove this coordination note, the temporary PR replay in Verify and the
-“Before installing” wait notice in the [README](../README.md#install-the-cli).
-Advance the notes baseline and its test. Retain the check on `main` and the
-[upgrade instructions for older installations](releases.md#move-to-signed-releases).
+cannot authenticate the publisher.
+
+In the first release PR after publishing v0.19.1, make these changes.
+
+- Remove the paragraph beginning “This is the first signed Buzz Server release”
+  from the [release notes](../.github/workflows/release.yml). Refresh the changes
+  and verification summary. Advance `--notes-start-tag` and its
+  [test](../tests/test_release_workflow.py) to the last published stable version.
+- Remove the waiting instructions from the [README](../README.md#install-the-cli)
+  and [operator guide](releases.md#first-install). Retain the
+  [upgrade instructions for older installations](releases.md#move-to-signed-releases).
+- Remove the temporary PR replay from [Verify](../.github/workflows/verify.yml)
+  and [its guide](testing.md#release-candidate-acceptance). Keep the check
+  on `main`. Remove this coordination note.
 
 ## Build and compare offline
 
@@ -155,8 +164,22 @@ the repository's [release immutability settings](https://docs.github.com/en/code
    [repository permission](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user).
    It counts reviewers with write or admin access, including maintainers
    whose base permission is write. Organization membership can stay private.
-   Resolve any outstanding requests for changes from those reviewers before
-   merging. Renew approval after changes.
+   Resolve requests for changes before merging. Renew approval after changes.
+
+   **Check access changes privately before merge and again before tagging
+   and dispatch.** GitHub reports current access. A later grant can qualify
+   an earlier review and a revocation can hide a blocking objection from
+   the automated check. Confirm the reviewer had write access or higher
+   when approving and at merge. Confirm any objections were resolved by
+   merge time, including those from reviewers who lost access. Stop if
+   that history is uncertain.
+
+   For dismissed reviews the workflow consults the
+   [PR timeline](https://docs.github.com/en/rest/using-the-rest-api/issue-event-types#review_dismissed).
+   A dismissed approval never counts. The PR author cannot clear an
+   objection by dismissing it, and a dismissal after merge cannot clear
+   it either. A later independent approval from the objecting reviewer
+   before merge can resolve their objection.
 
    Some checks run only on pull requests. On the merged `main` commit,
    confirm Verify passed and [the read-only approval check](testing.md#release-candidate-acceptance)

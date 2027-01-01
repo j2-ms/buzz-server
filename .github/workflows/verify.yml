@@ -31,18 +31,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          # A rebase push can include the version change before its final commit.
+          fetch-depth: 0
       - name: Check independent review and tree on a release version change
         env:
           GH_TOKEN: ${{ github.token }}
+          REVIEW_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           REVIEW_COMMIT: ${{ github.event.pull_request.base.sha || github.sha }}
         run: |
           set -euo pipefail
-          if git diff --quiet HEAD^1 HEAD -- buzz_server/__init__.py; then
+          if git diff --quiet "$REVIEW_BASE" "$GITHUB_SHA" -- buzz_server/__init__.py; then
             echo 'Package version file unchanged.'
             exit 0
-          else
-            test "$?" = 1
+          elif [ "$?" != 1 ]; then
+            echo 'Cannot compare the full push. Check the base commit before tagging.' >&2
+            exit 1
           fi
           timeout 120s /usr/bin/python3 -IB scripts/acceptance_review.py --disposable
 

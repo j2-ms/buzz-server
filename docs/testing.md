@@ -516,10 +516,13 @@ tests.
 
 ## Release candidate acceptance
 
-When a release changes `buzz_server/__init__.py`, [Verify](../.github/workflows/verify.yml)
-runs the [approval check](../scripts/acceptance_review.py) on the new
-`main` commit with a read-only Actions token. For the v0.19.1 PR it also
-repeats the check on the v0.19.0 merge where publication stopped.
+On a push to `main`, [Verify](../.github/workflows/verify.yml) compares
+the branch tip before and after the full push. If `buzz_server/__init__.py`
+changed, even before a final docs commit, it runs the
+[approval check](../scripts/acceptance_review.py) on the new tip with
+a read-only Actions token. An unavailable base stops the job.
+For the v0.19.1 PR it also repeats the check on the v0.19.0 merge
+where publication stopped.
 It uses the release workflow's own review and tree checks. Look for
 “Verified independent approval on the final PR commit and the matching
 merged tree” in the job log before tagging. The PR replay only checks

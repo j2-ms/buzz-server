@@ -9,9 +9,9 @@ import textwrap
 WORKFLOW = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text()
 
 
-def step(marker):
+def step(marker, workflow=WORKFLOW):
     """Use the workflow body itself without a YAML dependency."""
-    lines = WORKFLOW.split(marker + '\n', 1)[1].split('        run: |\n', 1)[1].splitlines()
+    lines = workflow.split(marker + '\n', 1)[1].split('        run: |\n', 1)[1].splitlines()
     body = itertools.takewhile(lambda line: not line or line.startswith('          '), lines)
     return textwrap.dedent('\n'.join(body))
 
