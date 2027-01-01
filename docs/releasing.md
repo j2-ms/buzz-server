@@ -15,7 +15,10 @@ verification in place and tell operators to wait. Once the signed release
 is available, direct anyone on v0.18.0 or earlier to the
 [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
 with the original login and installation paths. Their installed updaters
-cannot authenticate the publisher.
+cannot authenticate the publisher. In the first release PR after v0.19.0,
+remove this paragraph and the temporary “Before installing” wait notice
+in the [README](../README.md#install-the-cli). Retain the
+[upgrade instructions for older installations](releases.md#move-to-signed-releases).
 
 ## Build and compare offline
 

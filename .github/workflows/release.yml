@@ -272,7 +272,7 @@ jobs:
           source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
           links="[Install the CLI](https://github.com/j2-ms/buzz-server#install-the-cli) · [Before upgrading]($source/docs/releases.md#before-upgrading) · [Verify the download]($source/docs/releases.md#verify-the-download)"
           mapfile -t summary <<'NOTES'
-          **On v0.18.0 or earlier?** Decline update offers and skip `buzz-server update`. Older versions cannot check publisher signatures. Finish pending work with your current CLI and keep the build that made each backup. Use the current README command above with the same login and paths. Append `--skip-dependencies` to leave optional tools alone.
+          **On v0.18.0 or earlier?** Decline update offers and skip `buzz-server update`. Older versions cannot check publisher signatures. Finish pending work with your current CLI and keep the build that made each backup. Run the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli) with the same login and paths. Append `--skip-dependencies` to leave optional tools alone.
 
           For a default install, check `~/.local/bin/buzz-server --version` and `~/.local/bin/buzz-server fleet --attention`. For custom paths, use `bin/buzz-server` under your prefix with the same state and unit directories. The upgrade keeps your agents, private files and update preference. It leaves running workers in place.
 
