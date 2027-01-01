@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-__version__ = '0.19.0'
+__version__ = '0.19.1'
 REPO = 'repos/j2-ms/buzz-server'
 ASSET = 'buzz-server.pyz'
 INSTALLER = 'install-buzz-server.py'

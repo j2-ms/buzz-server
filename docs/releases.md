@@ -15,18 +15,23 @@ sudo or a systemd session. Runtime requirements depend on the
 
 ## First install
 
-Use the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli) on a fresh host.
+Wait until [Latest](https://github.com/j2-ms/buzz-server/releases/latest)
+shows **v0.19.1 or later**. Then use the
+[current README command](https://github.com/j2-ms/buzz-server#install-the-cli).
 It runs as you. No GitHub account or root login is needed.
 
 1. **Read the prompts.** Press Enter to accept the [private worker tools](#optional-private-prerequisites).
    If the installer asks about changing access to a folder, check the
    [path and permissions](#custom-paths-and-automation) before agreeing.
-2. **Check the installation.** Run `buzz-server --help`. If Bash says
-   “command not found”, [try the full path](#find-the-launcher).
-   If the help lists `create` without `setup`, [use the manual setup guide](https://github.com/j2-ms/buzz-server/blob/v0.14.0/docs/quickstart.md).
+2. **Check the installation.** Run `--version` with the
+   [full path to the launcher](#find-the-launcher). Expect `0.19.1` or later.
+   If installation stopped, [check what happened](#verify-the-download).
 3. **Give your agent a job.** Run [`buzz-server setup`](setup.md)
    to check the account, prepare the host and choose when to go online.
    Installing the CLI alone starts no agents.
+
+If you're still using an older CLI that lists `create` without `setup`
+in `buzz-server --help`, [use the manual setup guide](https://github.com/j2-ms/buzz-server/blob/v0.14.0/docs/quickstart.md).
 
 ### Verify the download
 
@@ -38,7 +43,7 @@ first download against substitution. Someone who can replace the README
 can also replace the pin. Review the source and the
 [release procedure](releasing.md) before trusting the publisher with your login.
 
-Starting with v0.19.0, the installer and the installed updater require both
+Starting with v0.19.1, the installer and the installed updater require both
 publisher signatures. They check the CLI and the published installer against the
 exact release workflow, stable tag and reviewed commit. They verify the
 publisher independently of GitHub’s asset digests. A signature tells you
@@ -58,17 +63,21 @@ the current README. If the check still fails, stop and contact the maintainer.
 Never change the expected hash to match a download.
 
 **If publisher verification stops**, keep any existing CLI in place.
-Just after publication, the installer may still see unsigned v0.18.0 even
-when the Releases page shows v0.19.0. Wait five minutes and retry from the
-current README. Check access to GitHub and Sigstore and available disk space.
-If verification still fails, ask the maintainer to check the published
-evidence. Don't run a downloaded file to diagnose a signature failure.
+If [Latest](https://github.com/j2-ms/buzz-server/releases/latest) still
+shows unsigned v0.18.0, wait for the first signed release. If it already
+shows v0.19.1 or later, GitHub may still be serving older files. Wait
+five minutes and retry from the current README. Check access to GitHub and
+Sigstore and available disk space. If verification still fails, ask the
+maintainer to check the published evidence. Don't run a downloaded file
+to diagnose a signature failure.
 A failed verification never switches the active CLI or restarts workers.
 
 **After an interruption**, run `--version` with the
 [full path to the same launcher](#find-the-launcher). A different copy
-may come first on your PATH. Retry with the same account, prefix and
-directories. If the installer refuses a retry, keep the files in place
+may come first on your PATH. If installation didn't finish or the launcher
+is missing, retry the current README command with the same login,
+[prefix and directories](#custom-paths-and-automation).
+If the installer refuses a retry, keep the files in place
 and [check what happened during activation](#what-happens-during-activation).
 
 <details>
@@ -303,28 +312,33 @@ That command immediately installs a newer version without a signature
 check. Keep your installation in place.
 
 1. [Prepare your agents](#prepare-your-agents) with the CLI you have.
-   If [Latest](https://github.com/j2-ms/buzz-server/releases/latest) still
-   shows v0.18.0, wait for v0.19.0. The new installer rejects even the
-   original unsigned v0.18.0 files.
+   Wait until [Latest](https://github.com/j2-ms/buzz-server/releases/latest)
+   shows **v0.19.1 or later**. The v0.19.0 tag was never published as a
+   release. The new installer rejects even the original unsigned v0.18.0 files.
 2. Run the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
-   as the original operator. Keep your [custom paths](#custom-paths-and-automation)
-   if you used them. Append `--skip-dependencies` after the closing quote
-   on the last line to leave optional tools alone. Your update preference,
+   as the original operator. For default paths, append `--skip-dependencies`
+   after the closing quote on the last line to leave optional tools alone.
+   For [custom paths](#custom-paths-and-automation), use the full set of
+   arguments there, including `--skip-dependencies`. Your update preference,
    running workers and private files stay in place.
-3. Check the same launcher after installation. For a custom prefix, use
-   its `bin/buzz-server` and the same state and unit directories.
+3. Check the same launcher after installation. Use the commands below
+   for default paths or [these checks for custom paths](#custom-paths-and-automation).
 
 ```sh
 ~/.local/bin/buzz-server --version
 ~/.local/bin/buzz-server fleet --attention
 ```
 
-Expect 0.19.0 or later. If the old version is still active, keep declining
+Expect `0.19.1` or later. If the old version is still active, keep declining
 offers and check the installer result and launcher path. A version number
 alone cannot prove how an installation was verified. After a verified
 install, use that same launcher for [future updates](#update-the-cli).
 
 ### Prepare your agents
+
+For [custom paths](#custom-paths-and-automation), use your original
+launcher and put `--state-dir` and `--unit-dir` with their original values
+before each command below, including when opening the home screen.
 
 1. **Finish work in progress with the CLI you started with.** Run
    `buzz-server` to find pending setup. For an approved setup, use
@@ -341,7 +355,9 @@ install, use that same launcher for [future updates](#update-the-cli).
    that listener.
 
 After the update, use the [same launcher](#find-the-launcher) for
-`--version` and `fleet --attention`. The CLI update leaves running workers,
+`--version` and `fleet --attention`. The attention list omits normally
+stopped agents. To find saved setups, run the launcher in a terminal
+with your usual paths and no subcommand. The CLI update leaves running workers,
 their identities, grants, private state and external tools in place.
 [Check worker compatibility](quickstart.md#channel-sessions-and-core-memory)
 before changing session or memory settings.
