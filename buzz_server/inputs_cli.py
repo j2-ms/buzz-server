@@ -182,7 +182,7 @@ def review(summary, data):
     prompt = "local file" if origin["kind"] == "local" else f"{origin['files']} Git file(s) at {origin['commit']}"
     summary.section(f"Pi for {data['purpose']} · {data['id']}")
     summary.field("Relay host", data["relay_host"])
-    summary.field("Owner", data["owner"])
+    summary.field("Owner", data["owner"], literal=True)
     summary.field("Public name", setting("name", profile["name"]))
     summary.field("About", setting("about", about))
     summary.field("Avatar", setting("avatar", profile["avatar"] or "none"))
@@ -191,8 +191,8 @@ def review(summary, data):
     summary.field("Auto memory", setting("memory_enabled", "on" if data["memory_enabled"] else "off"))
     summary.section("Private instructions")
     summary.line(f"{prompt}, {origin['additions']} additions, {data['prompt_bytes']} bytes")
-    summary.field("Instructions SHA-256", data["prompt_sha256"])
-    summary.field("Whole set SHA-256", data["check"])
+    summary.field("Instructions SHA-256", data["prompt_sha256"], literal=True)
+    summary.field("Whole set SHA-256", data["check"], literal=True)
 
 
 def render(data):
@@ -213,5 +213,5 @@ def render(data):
                      "You still need adopt preview.")
     else:
         summary.line("Replace ACCOUNT with the existing dedicated Linux login.")
-    summary.line("  " + data["next"], literal=True)
+    summary.command(data["next"])
     return summary

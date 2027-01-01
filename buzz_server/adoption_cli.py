@@ -11,7 +11,9 @@ from .storage import agent_id
 def register(commands, parser):
     root = commands.add_parser("adopt", help="Move one standalone buzz-acp identity to a dedicated Pi account",
         description="Inspect the standalone worker on the source. Compare settings on the destination. Run one copy only.",
-        epilog="Begin with adopt inspect and adopt compare. See docs/adopt.md for transfer and exclusion.")
+        epilog="See docs/adopt.md for transfer and exclusion.",
+        examples=(("Check the original service", "buzz-server adopt inspect --help"),
+                  ("Compare settings before transfer", "buzz-server adopt compare --help")))
     actions = root.add_subparsers(dest="action", required=True, parser_class=parser, metavar="STEP")
 
     def command(action, purpose):
@@ -198,9 +200,9 @@ def render(data):
         title = "Stop requested · verify the service before retrying"
     report = terminal.Report(f"{data['id']} · {title}", "warning" if data.get("stop_requested") else "heading")
     report.line(f"Standalone {config.HARNESS_NAMES[data['source_harness']]} → Pi as {data['account']}")
-    report.field("Buzz key", data["identity"])
+    report.field("Buzz key", data["identity"], literal=True)
     if step == "preview":
-        report.field("Owner", data["owner"])
+        report.field("Owner", data["owner"], literal=True)
         report.field("Channel", data["channel"])
         report.field("Senders", terminal.sender_access(data["sender_policy"]))
         report.line(f"Pi sessions by {data['session_policy']}")
@@ -215,7 +217,7 @@ def render(data):
         if step == "preview":
             report.line("Proceed only if you trust this host, account and Pi tools with that authority.")
     if "reply_event" in data:
-        report.field("Signed reply", data["reply_event"])
+        report.field("Signed reply", data["reply_event"], literal=True)
     if "receipt" in data:
         report.section("Receipt")
         report.field("Attempt", data["attempt"])

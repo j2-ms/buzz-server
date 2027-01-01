@@ -92,6 +92,7 @@ class SetupTests(HostFixture):
         with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
               patch("sys.stdin.isatty", return_value=tty),
               patch("builtins.input", side_effect=respond),
+              patch.object(terminal, "_decision_line", side_effect=lambda: (respond("") + "\n").encode()),
               patch.object(terminal, "_private_line", side_effect=respond)):
             result = cli.main([*self.argv, *args])
         text = out.getvalue() + err.getvalue()

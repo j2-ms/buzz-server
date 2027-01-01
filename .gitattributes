@@ -1,0 +1,2 @@
+# Keep the reviewed upstream file byte-for-byte identical on every checkout.
+buzz_server/shared_cli.py text eol=lf

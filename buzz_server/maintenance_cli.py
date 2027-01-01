@@ -1,5 +1,4 @@
 """Maintenance command surface. Keep every service-changing step explicit."""
-import argparse
 from collections import Counter
 import sys
 
@@ -11,15 +10,13 @@ from .storage import agent_id
 def register(commands, parser):
     root = commands.add_parser("maintain", help="Renew sign-ins privately or pilot a qualified worker upgrade",
         description="Plan maintenance on this host. A preview never installs, stops or signs in.",
-        formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False,
-        epilog="""Choose a starting point
-  buzz-server maintain renew preview     See sign-ins due through next Monday
-  buzz-server maintain preview           Check bundles, shared dependencies and rollback
-  buzz-server maintain status            Find saved worker plans after a disconnect
-
-Plan saves a private receipt. Only pilot, apply, resume and rollback can
-switch workers. Confirm idle agents individually after checking active turns.
-See docs/maintenance.md for recovery, Iron checks and safe automation.""")
+        allow_abbrev=False,
+        epilog="Plan saves a private receipt. Only pilot, apply, resume and rollback can switch workers. "
+               "Confirm idle agents individually after checking active turns. See docs/maintenance.md "
+               "for recovery, Iron checks and safe automation.",
+        examples=(("See sign-ins due through next Monday", "buzz-server maintain renew preview"),
+                  ("Check bundles, shared dependencies and rollback", "buzz-server maintain preview"),
+                  ("Find saved plans after a disconnect", "buzz-server maintain status")))
     steps = root.add_subparsers(dest="action", required=True, parser_class=parser, metavar="STEP")
     maintenance_renew.register(steps, parser)
 

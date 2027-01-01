@@ -295,9 +295,9 @@ class TerminalTests(unittest.TestCase):
         terminal.say("No settings changed.", kind="warning")
         self.assertIn("\x1b[1;33m! No settings changed.", self.out.getvalue())
         self.assertIn("\x1b[1;31m× Error", terminal.cue("Error", "error"))
-        with patch("builtins.input", return_value="") as answer:
+        with patch.object(terminal, "_decision_line", return_value=b"\n") as answer:
             self.assertFalse(terminal.confirm("Continue?"))
-        answer.assert_called_once_with("")
+        answer.assert_called_once_with()
         self.assertIn("\n\x1b[1m? Continue? [y/N]", self.out.getvalue())
         with patch.dict(os.environ, TERM="linux"):
             self.assertIn("+ Completed", terminal.cue("Completed", "success"))

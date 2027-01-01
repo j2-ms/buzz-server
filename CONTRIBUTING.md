@@ -23,16 +23,27 @@ updates, recovery or removal, follow the [installed software guide](https://gith
 Try both a new setup and a return to an existing agent.
 
 Follow the [CLI guidance](https://github.com/j2-ms/handbook/blob/main/experiences/cli.md)
-for operator commands. Use the existing [help and reports](buzz_server/cli.py)
-and [terminal helpers](buzz_server/terminal.py) for routine changes.
-Buzz Server owns private input, permissions and actions.
+for operator commands. Start with the [help and reports](buzz_server/cli.py)
+and [terminal helpers](buzz_server/terminal.py). Use the
+[shared Python components](https://github.com/j2-ms/cli/blob/dd36dd9acbd0a893b5abd8b73efeaf50f31ac9dd/USAGE.md)
+for human output. Give a command or literal its own row. Buzz Server
+validates targets, quotes shell arguments and owns private input, consent,
+permissions, actions and machine output.
 
-Buzz Server doesn't yet bundle the [shared Python components](https://github.com/j2-ms/cli/blob/main/USAGE.md).
-[Issue #111](https://github.com/j2-ms/buzz-server/issues/111) covers the
-migration, including [bundling a reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision)
-of `shared_cli.py` with the operator CLI while leaving the worker bundle
-unchanged. You can propose reusable behavior in [j2-ms/cli](https://github.com/j2-ms/cli)
-in the meantime.
+### Update the shared CLI
+
+Propose reusable changes in [j2-ms/cli](https://github.com/j2-ms/cli).
+Copy [shared_cli.py](buzz_server/shared_cli.py) unchanged from a reviewed
+revision. Check its Apache license and attribution. Update the full commit,
+SHA-256 and notice in [release.py](buzz_server/release.py), the guide link
+above and the [notice](NOTICE) together. Compare the file with the upstream
+Git blob before review. No checkout or network access is needed at build time.
+
+Build twice, run the [upgrade trial](docs/testing.md#release-candidate-acceptance)
+and check `buzz-server licenses` offline. The operator archive groups the
+component with the commands to stay within 64 members and 8 MiB. Leave the
+[worker allowlist](buzz_server/worker_payload.py) unchanged and compare
+the worker bytes at the same version.
 
 ### Test and submit your change
 

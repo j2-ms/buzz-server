@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from . import __version__, account_lifecycle, config, hold, iron, observations
 from .accounts import Bindings, continuation, pending_approval, setup_hints, setup_record
 from .errors import Error
+from .shared_cli import NextStep
 from .storage import Store, agent_id, atomic, private_dir, read_private
 from .supervisor import Systemd, cgroup_empty
 
@@ -62,8 +63,12 @@ REASONS = {
 def register(commands, parser):
     sub = commands.add_parser("fleet", help="See what needs attention across this host, read-only",
                               description="Check local services and recent evidence without sudo or model calls.",
-                              epilog="Use fleet ID for details. Set reminders with buzz-server inference remind ID YYYY-MM-DD. "
-                                     "No provider login is checked and no reply is sent.")
+                              epilog="No provider login is checked and no reply is sent. Even if the scan succeeds, "
+                              "check data.complete before relying on counts in scripts.",
+                              examples=(("Inspect one agent", "buzz-server fleet scout"),
+                                        ("Check coverage from a script", "buzz-server --json fleet"),
+                                        ("Set a local reminder for a UTC date",
+                                         "buzz-server inference remind scout YYYY-MM-DD")))
     select = sub.add_mutually_exclusive_group()
     select.add_argument("id", nargs="?", type=agent_id, help="Show this agent's evidence and isolation limits")
     select.add_argument("--attention", action="store_true", help="Only show issues and upcoming login reminders")
@@ -481,7 +486,11 @@ def coverage(data):
 def welcome(data, *, verbose=False):
     """Keep the useful part of a large fleet within the first screen."""
     from .first_reply import continue_check
-    from .terminal import cue, paint, wrap
+    from .terminal import cue, paint, paused, steps, wrap
+
+    def suggest(title, command):
+        return steps(NextStep(title, literal=command), stream=sys.stdout)
+
     rows, setups, checks = data["agents"], data["setups"], data["checks"]
     if verbose:
         lines = [render(data, verbose=True)]
@@ -494,17 +503,17 @@ def welcome(data, *, verbose=False):
             reason = f"{row['id']} · {GROUPS[row['priority']]} · {REASONS[row['reasons'][0]]}"
             lines.extend(("", cue(reason, kind), wrap(next_step(row))))
         if len(attention) > 3:
-            lines.extend(("", "See all alerts", "  buzz-server fleet --attention"))
+            lines.extend(("", suggest("See all alerts", "buzz-server fleet --attention")))
         for ident in checks:
             lines.extend(("", cue(f"{ident} · {continue_check(ident)}", "progress")))
         for ident, stage in setups.items():
-            lines.extend(("", cue(continuation(ident, stage), "heading")))
+            lines.extend(("", str(paused(ident, stage))))
         if not data["complete"]:
             lines.extend(("", cue(coverage(data), "warning")))
             lines.extend(cue(WARNINGS[w], "warning") for w in data["warnings"])
         elif not rows:
-            lines.extend(("", wrap("Ready for your first agent? I'll guide you to a reply in Buzz."),
-                          "  buzz-server setup"))
+            lines.extend(("", suggest("Ready for your first agent? I'll guide you to a reply in Buzz.",
+                                      "buzz-server setup")))
         if rows:
             lines.extend(("", totals(data["summary"], shutil.get_terminal_size().columns)))
         if rows and not attention:
@@ -523,15 +532,15 @@ def welcome(data, *, verbose=False):
                 lines.append(wrap(f"  {row['id']} · {state}"))
             if data["complete"] and not setups and not checks:
                 first = rows[0]
-                lines.extend(("", "Check one agent and its instructions", f"  buzz-server status {first['id']}"))
+                lines.extend(("", suggest("Check one agent and its instructions", f"buzz-server status {first['id']}")))
                 if first["scope"] == "system" and first["runtime_started"] and not first["diagnostics"]["reply"]["observed_at"]:
-                    lines.extend(("Check a first reply in Buzz", f"  buzz-server check {first['id']}"))
+                    lines.append(suggest("Check a first reply in Buzz", f"buzz-server check {first['id']}"))
                 if len(rows) == 1 and first["runtime_started"]:
-                    lines.extend(("Take this agent offline", f"  buzz-server stop {first['id']}"))
+                    lines.append(suggest("Take this agent offline", f"buzz-server stop {first['id']}"))
     if not data["complete"]:
-        lines.extend(("", "See the entries I could read", "  buzz-server fleet"))
+        lines.extend(("", suggest("See the entries I could read", "buzz-server fleet")))
     elif rows:
-        lines.extend(("", "See all agents", "  buzz-server list", "Add another agent", "  buzz-server setup"))
+        lines.extend(("", suggest("See all agents", "buzz-server list"), suggest("Add another agent", "buzz-server setup")))
     return "\n".join(lines)
 
 

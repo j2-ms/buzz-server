@@ -312,7 +312,7 @@ def render(data):
             summary.line("Work files may include your own notes or secrets. Check them privately first.", "warning")
         summary.line("Removing the selected files cannot be undone. Compare the full public key with a trusted record.", "warning")
         summary.line("Only if it matches, confirm this selection with")
-        summary.line("  " + data["next"], literal=True)
+        summary.command(data["next"])
     else:
         summary.line("This removes local files only. Revoke any external access separately.")
     return summary

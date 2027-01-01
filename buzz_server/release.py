@@ -30,11 +30,16 @@ REPO = 'repos/j2-ms/buzz-server'
 MAX_SIZE = 8 * 1024 * 1024
 DAY = 86400
 
+# Update source, pin and attribution together. See CONTRIBUTING.md.
+SHARED_CLI_REVISION = 'dd36dd9acbd0a893b5abd8b73efeaf50f31ac9dd'
+SHARED_CLI_SHA256 = 'fd9e1e7f1c58d97804b177689101d08ce24882ca3e431df5df56cd5184af7421'
+SHARED_CLI_NOTICE = 'j2-ms CLI (https://github.com/j2-ms/cli) is licensed under Apache-2.0.'
+
 # Group the command surfaces in the operator CLI. Older installers
 # accept at most 64 members. Keep the plain Python sources intact, including
 # relative imports, instead of rewriting them or unpacking files at runtime.
 COMMAND_MODULES = ('adoption_cli', 'adoption_source', 'charter_cli', 'maintenance_cli', 'recovery_cli',
-                   'limits', 'inputs', 'inputs_cli', 'purge', 'purge_checks', 'senders')
+                   'limits', 'inputs', 'inputs_cli', 'purge', 'purge_checks', 'senders', 'shared_cli')
 COMMAND_LOADER = b'''
 import importlib.abc
 import importlib.util
@@ -71,6 +76,8 @@ def build(source, target, number):
     version('v' + number)
     source, target = Path(source), Path(target)
     files = {p.relative_to(source).as_posix(): p.read_bytes() for p in sorted((source / 'buzz_server').glob('*.py'))}
+    if hashlib.sha256(files.get('buzz_server/shared_cli.py', b'')).hexdigest() != SHARED_CLI_SHA256:
+        raise ValueError(f'Check shared_cli.py against the reviewed j2-ms/cli revision {SHARED_CLI_REVISION}.')
     # Installed updaters and the bootstrap allow at most 64 members. The fixed
     # target helper is *never* imported by the operator. Ship it as plain source
     # data beside the code that sends it to the unprivileged target interpreter.

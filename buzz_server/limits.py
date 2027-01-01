@@ -19,7 +19,7 @@ def register(commands, parser):
         allow_abbrev=False, description="Wait for work to finish and stop this agent first. "
         "Only the limits you name will change. Use default to remove any one limit. "
         "The agent stays stopped until the next explicit start.",
-        epilog="buzz-server limits set scout --memory 1G --swap 0 --cpu 75 --tasks 64")
+        examples=(("Example for a stopped agent", "buzz-server limits set scout --memory 1G --swap 0 --cpu 75 --tasks 64"),))
     change.add_argument("id", type=agent_id)
     change.add_argument("--memory", dest="memory_bytes", action="append", metavar="SIZE",
                         help="Memory cap in whole MiB or GiB, e.g. 512M or 1G")
