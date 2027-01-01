@@ -328,6 +328,10 @@ def resume(ident):
     return NextStep(f"Continue setting up {ident}", literal=f"buzz-server setup {ident}")
 
 
+def check_start(ident):
+    return NextStep(f"Check {ident} before retrying", literal=f"buzz-server status {ident}")
+
+
 def paused(ident, phase):
     report = Report(accounts.setup_summary(ident, phase))
     report.action(resume(ident))
@@ -351,8 +355,7 @@ def interrupted_setup(args):
         return Guidance("interrupted", "Reply check paused.",
                         NextStep("Continue the same check", literal=f"buzz-server check {ident}"))
     if step == "start":
-        return Guidance("interrupted", "I couldn't confirm the start.",
-                        NextStep(f"Check {ident} before retrying", literal=f"buzz-server status {ident}"))
+        return Guidance("interrupted", "I couldn't confirm the start.", check_start(ident))
     if step == "saving":
         try:
             store = Store(args.state_dir, create=False)

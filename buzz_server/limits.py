@@ -189,7 +189,7 @@ def render(data, *, verbose=False):
         report = terminal.Report(f"{data['id']} · Interrupted change", "warning")
         report.field("Previous request", summary(data["previous"]))
         report.field("Pending request", summary(data["pending"]))
-        report.line(f"Installation unconfirmed. Finish the change with\n  {data['next']}")
+        report.step("Installation unconfirmed. Finish the change with", data["next"])
         return report
     info = data["resource_limits"]
     ident = data["id"]
@@ -202,9 +202,11 @@ def render(data, *, verbose=False):
         effective = display(key, info["effective"].get(key)) if data["service_state"] == "active" else "—"
         rows.append((name if name == "CPU" else name.capitalize(), requested, effective))
     width = max(13, max(len(requested) for _, requested, _ in rows) + 2)
-    report.section(f"{'':8}{'Requested':<{width}}Effective")
+    # Unlike a prose section title, these spaces align the numeric columns.
+    report.line("")
+    report.line(f"{'':8}{'Requested':<{width}}Effective", "section")
     for name, requested, effective in rows:
-        report.line(f"{name:<8}{requested:<{width}}{effective}")
+        report.line(f"{name:<8}{requested:<{width}}{effective}", literal=True)
     report.line("")
     for warning in alerts(data, show_command=False):
         report.line(warning, "warning")
@@ -217,10 +219,10 @@ def render(data, *, verbose=False):
         report.field("Unavailable or unreadable", ", ".join(resources.NAMES[k] for k in info["unavailable"]))
     if info["enforcement"] in {"mismatch", "unverified", "unavailable"}:
         if data["service_state"] == "active":
-            report.line(f"To stop this agent and disable automatic starts, run\n  buzz-server stop {ident}")
+            report.step("To stop this agent and disable automatic starts, run", f"buzz-server stop {ident}")
         report.line("Ask the host administrator to check cgroup v2 before starting.")
     elif data["service_state"] != "active":
-        report.line(f"Check live limits after the next start\n  buzz-server limits show {ident}")
+        report.step("Check live limits after the next start", f"buzz-server limits show {ident}")
     if verbose:
         report.line("100% is one CPU. Tasks include threads. Swap is separate from memory.")
     return report

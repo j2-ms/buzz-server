@@ -19,6 +19,10 @@ them. Any tools you already installed stay on the host.
 buzz-server setup
 ```
 
+**Want to see the choices first?** Run `buzz-server setup --help` offline.
+Each example is on its own line so you can copy it in a narrow terminal.
+Use your own agent ID and the login your administrator confirmed.
+
 ## From your terminal to a thread
 
 1. **Pick the account.** Your host administrator supplies a
@@ -83,9 +87,9 @@ buzz-server setup
    explain regular membership.
 
    Still waiting? Press Enter to exit with Scout stopped. Once admission
-   is confirmed, resume with `buzz-server setup scout`. Approve start when
-   you're ready to publish the profile and run Scout after reboot. Starting
-   the worker never grants membership.
+   is confirmed, resume with `buzz-server setup scout`. Type `yes` and press
+   Enter when you're ready to publish the profile, start Scout now and run
+   it after reboot. Starting the worker never grants membership.
 
    **Want only your own key or one coordinator to wake Scout?** The default
    also admits verified agents you own. Press Enter to leave Scout stopped,

@@ -5,10 +5,12 @@ import json
 import os
 import re
 import shlex
+import sys
 import unittest
 from unittest.mock import patch
 
 from buzz_server import cli, first_reply, terminal
+from buzz_server.shared_cli import Question, Section
 
 
 class Screen(io.StringIO):
@@ -208,6 +210,99 @@ class TerminalTests(unittest.TestCase):
                 captured = io.StringIO()
                 parser.print_help(file=captured)
                 self.assertEqual(captured.getvalue(), parser.format_help())
+
+    def test_subcommand_examples_keep_their_own_lines_on_screens_and_pipes(self):
+        parser = cli.parser()
+        for width in (44, 80):
+            for path, commands in (
+                (["setup"], ["setup scout --account buzz-scout", "setup scout", "status scout", "iron --help"]),
+                (["senders"], ["senders scout", "--json status scout"]),
+                (["limits", "set"], ["limits set scout --memory 1G --swap 0 --cpu 75 --tasks 64"]),
+                (["maintain", "renew"], ["maintain renew preview", "maintain renew plan", "maintain renew status"]),
+                (["monitor", "setup"], ["monitor setup --host east --agent assistant=helper --kuma --webhook"]),
+            ):
+                with self.subTest(width=width, path=path), patch.dict(os.environ, COLUMNS=str(width)):
+                    for output, settings in ((Screen(), {}), (Screen(), {"TERM": "dumb"}),
+                                             (Screen(), {"NO_COLOR": ""}), (io.StringIO(), {})):
+                        with (contextlib.redirect_stdout(output), patch.dict(os.environ, settings),
+                              self.assertRaises(SystemExit) as completed):
+                            parser.parse_args([*path, "--help"])
+                        self.assertEqual(completed.exception.code, 0)
+                        text = output.getvalue()
+                        self.assertEqual("\x1b[1;36m" in text, output.isatty() and not settings)
+                        for command in commands:
+                            self.assertIn("  buzz-server " + command, text.splitlines())
+        self.assertEqual(self.err.getvalue(), "")
+
+    def test_a_typo_offers_help_for_a_known_command_without_replaying_input(self):
+        for args, expected in (
+            (["setpu"], "setup --help"),
+            (["setup", "scout", "--acount", "SYNTHETIC-PRIVATE"], "setup --help"),
+            (["inference", "conect"], "inference connect --help"),
+            (["setpu\nSYNTHETIC-PRIVATE"], "--help"),
+        ):
+            for width in (44, 80):
+                with (self.subTest(args=args, width=width), patch.dict(os.environ, COLUMNS=str(width)),
+                      patch.object(cli, "execute", side_effect=AssertionError("unexpected action"))):
+                    for error in (Screen(), io.StringIO()):
+                        with contextlib.redirect_stderr(error):
+                            self.assertEqual(cli.main(args), 1)
+                        text = error.getvalue()
+                        self.assertEqual("\x1b" in text, error.isatty())
+                        self.assertIn("  buzz-server " + expected, text.splitlines())
+                        self.assertNotIn("SYNTHETIC", text)
+                    with contextlib.redirect_stderr(Screen()) as error:
+                        self.assertEqual(cli.main(["--json", *args]), 1)
+                    response = json.loads(error.getvalue())
+                    self.assertEqual((response["schema_version"], response["ok"], response["operation"],
+                                      response["error"]["code"]), (1, False, "unknown", "usage"))
+                    self.assertNotIn("SYNTHETIC", response["error"]["message"])
+                    self.assertNotIn("\x1b", response["error"]["message"])
+        self.assertEqual(self.out.getvalue(), "")
+
+    def test_explicit_copy_rows_do_not_need_a_known_prefix_or_shape(self):
+        command = "inspect --path 'a fictional folder/with  two spaces/and a long tail'"
+        value = "a public value with   spaces and a very long suffix"
+        with patch.dict(os.environ, COLUMNS="44"):
+            report = terminal.Report("Check the public values")
+            report.command(command)
+            report.field("Literal", value, literal=True)
+            report.step("Read the guide", "https://example.test/\u202eunsafe")
+            report.command("inspect\nchanged")
+            report.line("unsafe\x1b[2J", literal=True)
+            lines = str(report).splitlines()
+            self.assertIn("  " + command, lines)
+            self.assertIn(value, lines)
+            self.assertEqual(str(report).count("[unsafe value omitted]"), 3)
+            self.assertNotIn("changed", str(report))
+            self.assertNotIn("\x1b[2J", str(report))
+
+    def test_an_interrupted_start_review_never_approves(self):
+        question = Question(Section(text="Publish the profile for scout."), "Start scout?", "leave scout stopped")
+        for fragment in (b"", b"y", b"yes", b"yes\r", b"yes\x00\n", b"yes\nno\n"):
+            with (self.subTest(fragment=fragment), patch.object(terminal, "_decision_line", return_value=fragment),
+                  self.assertRaises(KeyboardInterrupt)):
+                terminal.review(question)
+        with patch.object(terminal, "_decision_line", side_effect=[b"SYNTHETIC-PRIVATE\n", b"\n"]):
+            self.assertFalse(terminal.review(question))
+        self.assertNotIn("SYNTHETIC", self.out.getvalue())
+        self.assertIn("Press Enter to leave scout stopped.", self.out.getvalue())
+        self.assertIn("Enter y for yes or n for no.", self.out.getvalue())
+        with (patch.object(sys.stdin, "isatty", return_value=False),
+              patch.object(terminal, "_decision_line", side_effect=AssertionError("unexpected read")),
+              self.assertRaises(cli.Error) as declined):
+            terminal.review(question)
+        self.assertEqual(declined.exception.code, "interactive_required")
+
+    def test_approved_setup_in_a_narrow_terminal_returns_to_the_same_agent(self):
+        ident = "scout-" + "a" * 34
+        with patch.dict(os.environ, COLUMNS="44"):
+            for phase, state in (("creating", "Approved setup paused"), ("connect", "saved and stopped"),
+                                 ("admit", "saved and stopped")):
+                report = cli.render("setup", {"message": terminal.paused(ident, phase)})
+                self.assertIn(state, " ".join(re.sub(r"\x1b\[[0-9;]*m", "", report).split()))
+                self.assertEqual(report.splitlines()[-1], "  buzz-server setup " + ident)
+                self.assertNotIn("buzz-server start", report)
 
     def test_doctor_and_limits_emphasize_the_warning_and_preserve_the_next_command(self):
         doctor = {"service_account": {"name": "buzz-hollis"},

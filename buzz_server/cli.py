@@ -1488,6 +1488,11 @@ def main(argv=None):
         elif operation == "setup" and args.id and code == "stop_unverified":
             message = f"I couldn't confirm that {args.id} is stopped and automatic starts are off."
             actions.append(NextStep("Check the service before resuming", literal=f"buzz-server status {args.id}"))
+        elif (operation == "setup" and getattr(args, "setup_step", None) == "start"
+              and code in {"account_command_failed", "local_failure", "start_unverified"}):
+            # A failed acknowledgement doesn't tell us whether the service started.
+            message = f"I couldn't confirm that {args.id} started."
+            actions.append(terminal.check_start(args.id))
         elif operation == "setup" and args.id and f"buzz-server setup {args.id}" not in message and code in {
                 "prerequisite_missing", "setup_paused", "provider_changed", "account_command_failed", "private_input",
                 "local_failure", "stage_failed", "setup_progress", "dependency_refused"}:
