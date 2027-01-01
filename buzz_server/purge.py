@@ -291,7 +291,7 @@ def render(data):
               "complete": "Local removal verified" if data["changed"] else "Local absence verified again"}
     summary = terminal.Report(status[data["step"]], "success" if data["step"] == "complete" else "warning")
     summary.field("Host", data["host"], literal=True)
-    summary.field("Account", f"{data['account']} (UID {data['uid']})")
+    summary.field("Account", f"{data['account']} (UID {data['uid']})", literal=True)
     summary.field("Agent", data["id"], literal=True)
     summary.line("Full Buzz public key", "heading")
     summary.line(data["identity"], literal=True)

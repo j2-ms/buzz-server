@@ -532,7 +532,8 @@ def render(data):
         service = row["service"] or "unknown"
         if row["prior"] and row["prior"] != service:
             service = f"{row['prior']} → {service}"
-        report.section(row["id"])
+        report.line("")
+        report.field("Agent", row["id"], literal=True)
         report.line(status, "warning" if row["step"] == "signing_in" else "ready" if row["step"] == "done" else "heading")
         report.field("Service", f"{service} · {row['harness'] or 'unknown'}")
         report.field("Reminder", row["deadline"] or "unknown")

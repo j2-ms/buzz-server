@@ -147,7 +147,8 @@ class TerminalTests(unittest.TestCase):
                              ["  buzz-server stop hollis"])
 
     def test_private_reviews_keep_keys_checksums_paths_and_commands_on_their_own_lines(self):
-        inputs = {"action": "verify", "id": "hollis", "purpose": "create",
+        ident = "hollis-" + "a" * 33
+        inputs = {"action": "verify", "id": ident, "purpose": "create",
                   "config_path": "/tmp/example with spaces/private/input set/config.json",
                   "profile": {"name": "Hollis", "about": "", "avatar": ""},
                   "owner": "ab" * 32, "relay_host": "relay.example.test",
@@ -155,9 +156,9 @@ class TerminalTests(unittest.TestCase):
                   "session_policy": "thread", "memory_enabled": False, "defaults": [],
                   "origin": {"kind": "local", "additions": 0}, "prompt_bytes": 10,
                   "prompt_sha256": "01" * 32, "check": "02" * 32,
-                  "next": "buzz-server create hollis --account ACCOUNT --config 'path with spaces'"}
-        ident = "hollis-" + "a" * 33
-        removal = {"step": "preview", "changed": False, "host": "fixture", "account": "buzz-hollis", "uid": 1001,
+                  "next": f"buzz-server create {ident} --account ACCOUNT --config 'path with spaces'"}
+        login = "operator-" + "b" * 32 + "  local"
+        removal = {"step": "preview", "changed": False, "host": "fixture", "account": login, "uid": 1001,
                    "id": ident, "identity": "cd" * 32, "selected": {"key": 1}, "remaining": {"key": 1},
                    "retained": ["Work files"], "outside_verification": ["Community messages"],
                    "next": f"buzz-server purge remove {ident} --confirm-key " + "cd" * 32}
@@ -165,16 +166,21 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
                 review = cli.render("inputs", inputs)
                 self.assertIn("\x1b[1;36mPrivate instructions\x1b[0m", review)
-                for field in ("owner", "prompt_sha256", "check"):
+                for field in ("id", "owner", "prompt_sha256", "check"):
                     self.assertIn(inputs[field], review.splitlines())
                 for field in ("config_path", "next"):
                     self.assertIn("  " + inputs[field], review.splitlines())
                 preview = cli.render("purge", removal)
                 self.assertIn(ident, preview.splitlines())
+                self.assertIn(login + " (UID 1001)", preview.splitlines())
                 self.assertIn(removal["identity"], preview.splitlines())
                 self.assertIn("  " + removal["next"], preview.splitlines())
                 warning = preview.split("\x1b[1;33m! ")[-1].split("\x1b[0m")[0]
                 self.assertIn("Compare the full public key with a trusted record.", " ".join(warning.split()))
+        with contextlib.redirect_stdout(io.StringIO()):
+            lines = cli.render("purge", removal).splitlines()
+            self.assertIn("Account: " + login + " (UID 1001)", lines)
+            self.assertIn("Agent: " + ident, lines)
 
     def test_terminal_does_not_style_literal_examples_or_profile_data(self):
         for command, data in (("charter", {"action": "example", "manifest": {"text": "a long line " * 10}}),
@@ -384,7 +390,8 @@ class TerminalTests(unittest.TestCase):
 
     def test_long_sign_in_rows_and_recovery_instructions_keep_actions_together(self):
         from buzz_server import recovery_cli
-        agent = {"id": "hollis", "identity": "ab" * 32, "account": "buzz-hollis", "step": "exited",
+        ident = "hollis-" + "a" * 33
+        agent = {"id": ident, "identity": "ab" * 32, "account": "buzz-hollis", "step": "exited",
                  "prior": "running", "service": "stopped", "harness": "goose", "deadline": "2027-01-01T12:00:00Z",
                  "reason": None, "restart_available": True}
         plan = {"action": "renew", "step": "status", "plan": "ab" * 10, "through": "2027-01-02",
@@ -392,13 +399,14 @@ class TerminalTests(unittest.TestCase):
         challenge = "reply-" + "ab" * 16
         action = recovery_cli.next_action({"id": "hollis", "step": "trial", "challenge": challenge,
                                            "iron_required": True, "invocation": "cd" * 16})
-        for width in (44, 80):
+        for width in (32, 44, 80):
             with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
                 text = cli.render("maintain", plan)
+                self.assertIn(ident, text.splitlines())
                 self.assertIn("\x1b[1msetup exited\x1b[0m", text.splitlines())
                 self.assertIn(agent["identity"], text.splitlines())
                 self.assertIn("  buzz-server maintain renew confirm " + plan["plan"] +
-                              " hollis --verified --next YYYY-MM-DD", text.splitlines())
+                              f" {ident} --verified --next YYYY-MM-DD", text.splitlines())
                 for line in action.splitlines():
                     if line.startswith("  "):
                         self.assertIn(line, terminal.wrap(action).splitlines())

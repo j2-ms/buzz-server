@@ -180,7 +180,8 @@ def review(summary, data):
     about = json.dumps(profile["about"], ensure_ascii=False) if profile["about"] else "none"
     origin = data["origin"]
     prompt = "local file" if origin["kind"] == "local" else f"{origin['files']} Git file(s) at {origin['commit']}"
-    summary.section(f"Pi for {data['purpose']} · {data['id']}")
+    summary.section(f"Pi for {data['purpose']}")
+    summary.field("Agent", data["id"], literal=True)
     summary.field("Relay host", data["relay_host"], literal=True)
     summary.field("Owner", data["owner"], literal=True)
     summary.field(setting("name", "Public name"), profile["name"], literal=True)

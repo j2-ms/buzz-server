@@ -74,6 +74,8 @@ class AdoptionTests(unittest.TestCase):
         self.assertIs(doc["memory_enabled"], False)
 
     def test_preview_and_receipt_keep_identifiers_on_their_own_lines(self):
+        with patch("sys.stdin.isatty", return_value=False):
+            self.assertIn("Channel: " + CHANNEL, self.call("preview", *self.options, structured=False).splitlines())
         for width in (32, 44, 80):
             with (self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)),
                   patch("sys.stdin.isatty", return_value=True)):
@@ -81,6 +83,8 @@ class AdoptionTests(unittest.TestCase):
                 self.assertIn(CHANNEL, lines)
                 self.assertIn(self.key, lines)
         staged = self.stage()
+        with patch("sys.stdin.isatty", return_value=False):
+            self.assertIn("Attempt: " + staged["attempt"], self.call("status", structured=False).splitlines())
         for width in (32, 44, 80):
             with (self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)),
                   patch("sys.stdin.isatty", return_value=True)):
