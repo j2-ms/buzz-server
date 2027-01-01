@@ -112,7 +112,8 @@ def reviewed(store, tools, selected):
           patch.object(cli.Systemd, "call", side_effect=AssertionError("unexpected service action")),
           patch.object(terminal, "interactive", return_value=True),
           patch.object(runtime.dependencies, "resolve", side_effect=lambda name, root: str(tools / name)),
-          patch("builtins.input", side_effect=["selected", "yes"]),
+          patch("builtins.input", return_value="selected"),
+          patch.object(terminal, "_decision_line", return_value=b"yes\n"),
           patch.object(terminal, "_private_line", side_effect=[*selected, ""]),
           redirect_stdout(screen), redirect_stderr(screen)):
         require(cli.main([*args, "senders", "trial"]) == 0)

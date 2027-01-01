@@ -17,7 +17,8 @@ from .account_commands import Commands
 from .account_deployment import Deployment, SUFFIX as DEPLOYMENT_SUFFIX
 from .account_supervisor import AccountSystemd
 from .supervisor import service_warnings
-from .terminal import notice
+from .shared_cli import NextStep
+from .terminal import Guidance, cancel_start, check_start, notice
 from .errors import Error
 from .runtime import SELECTED_REQUIREMENT, STARTUP_EXIT, check_harness
 from .storage import _unique_keys, read_json, read_private, write_json
@@ -604,15 +605,16 @@ class Lifecycle:
             if state["Type"] == "notify" and state["ActiveState"] == "failed":
                 report = self.startup(state)
                 stage = report["failure_stage"]
-                raise Error(stage, f"{STARTUP_ACTIONS[stage]} Automatic retries ended. After correction, run buzz-server start {doc['id']}.")
+                raise Guidance(stage, f"{STARTUP_ACTIONS[stage]} Automatic retries ended.",
+                               NextStep("After correction, run", literal=f"buzz-server start {doc['id']}"))
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.1)
         report = self.startup(state)
         stage = report["failure_stage"]
-        if stage:
-            raise Error(stage, f"{STARTUP_ACTIONS[stage]} Systemd is retrying within its startup limit. Run buzz-server status {doc['id']} for the latest stage or buzz-server stop {doc['id']} to cancel.")
-        raise Error("start_unverified", f"Startup was not observed within ten seconds. Run buzz-server status {doc['id']} to check systemd or buzz-server stop {doc['id']} to cancel.")
+        detail = (f"{STARTUP_ACTIONS[stage]} Systemd is retrying within its startup limit."
+                  if stage else "Startup was not observed within ten seconds.")
+        raise Guidance(stage or "start_unverified", detail, check_start(doc["id"]), cancel_start(doc["id"]))
 
     def stop_for_limits(self, doc, error):
         """Contain a new launch even if operator storage or the target fails."""

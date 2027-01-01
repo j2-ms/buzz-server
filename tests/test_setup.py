@@ -92,6 +92,7 @@ class SetupTests(HostFixture):
         with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
               patch("sys.stdin.isatty", return_value=tty),
               patch("builtins.input", side_effect=respond),
+              patch.object(terminal, "_decision_line", side_effect=lambda: (respond("") + "\n").encode()),
               patch.object(terminal, "_private_line", side_effect=respond)):
             result = cli.main([*self.argv, *args])
         text = out.getvalue() + err.getvalue()
@@ -654,7 +655,12 @@ class SetupTests(HostFixture):
             return result
 
         self.host.run.side_effect = interrupt
-        self.run_cli(*CREATE, answers=[*ANSWERS, "yes"], success=False)
+        with patch.dict(os.environ, COLUMNS="44", TERM="xterm"):
+            unknown = self.run_cli(*CREATE, answers=[*ANSWERS, "yes"], success=False)
+        self.assertIn("  buzz-server status scout", unknown.splitlines())
+        self.assertNotIn("buzz-server setup", unknown)
+        self.assertNotIn("buzz-server start", unknown)
+        self.assertNotIn("saved and stopped", unknown)
         self.host.run.side_effect = self.host.system_run
         for message in (self.run_cli("setup", ID, success=False), self.run_cli("status", ID)):
             self.assertIn("buzz-server start scout", message)
@@ -662,6 +668,46 @@ class SetupTests(HostFixture):
         self.assertFalse(self.host.model.active)
         self.assertFalse(self.host.model.enabled)
         self.assertEqual(self.host.call("stop", ID)["desired"], "stopped")
+
+    def test_lost_start_acknowledgement_checks_status_before_a_retry(self):
+        start = account_lifecycle.Lifecycle.start
+
+        def lose_ack(manager, doc):
+            start(manager, doc)
+            raise cli.Error("account_command_failed", "Synthetic lost reply.")
+
+        with patch.object(account_lifecycle.Lifecycle, "start", lose_ack):
+            error = self.run_cli(*CREATE, answers=[*ANSWERS, "yes"], success=False)
+        self.assertIn("account_command_failed", error)
+        self.assertIn("  buzz-server status scout", error.splitlines())
+        self.assertNotIn("buzz-server setup", error)
+        self.assertNotIn("buzz-server start", error)
+        self.assertNotIn("saved and stopped", error)
+        self.assertTrue(self.host.model.active and self.host.model.enabled)
+        self.assertIn("already running", self.run_cli("setup", ID))
+        self.assertEqual(self.host.model.effects.count("start"), 1)
+
+    def test_startup_timeout_keeps_the_reason_and_a_way_to_cancel(self):
+        start = account_lifecycle.AccountSystemd.start
+
+        def waiting(supervisor, **options):
+            launched = start(supervisor, **options)
+            self.host.model.overrides.update(ActiveState="activating", SubState="start")
+            return launched
+
+        clock = SimpleNamespace(monotonic=iter((0, 11)).__next__)
+        with (patch.object(account_lifecycle.AccountSystemd, "start", waiting),
+              patch.object(account_lifecycle, "time", clock),
+              patch.dict(os.environ, COLUMNS="44", TERM="dumb")):
+            error = self.run_cli(*CREATE, answers=[*ANSWERS, "yes"], success=False)
+        self.assertIn("Startup was not observed within ten seconds", " ".join(error.split()))
+        self.assertIn("  buzz-server status scout", error.splitlines())
+        self.assertIn("  buzz-server stop scout", error.splitlines())
+        self.assertLess(error.index("buzz-server status"), error.index("buzz-server stop"))
+        self.assertNotIn("buzz-server start", error)
+        self.assertNotIn("buzz-server setup", error)
+        self.assertEqual(self.host.model.effects.count("start"), 1)
+        self.reply.assert_not_called()
 
     def test_other_harness_and_retained_data_each_get_a_safe_next_action(self):
         with (patch.object(release, "before_command"),
@@ -1012,6 +1058,22 @@ class SetupTests(HostFixture):
         self.assertNotIn("first agent", home)
         self.assertNotIn("Add another", home)
         self.assertIn("inventory_incomplete", self.run_cli("setup", success=False))
+
+    def test_partial_fleet_succeeds_but_list_requires_complete_coverage(self):
+        self.run_cli(*CREATE, answers=[*APPROVAL, "3"])
+        write_json(self.store.root / "accounts/SYNTHETIC-PRIVATE.json", {"version": 1})
+        for tty in (True, False):
+            with self.subTest(tty=tty), patch.dict(os.environ, TERM="xterm", COLUMNS="44"):
+                fleet = json.loads(self.run_cli("--json", "fleet", tty=tty))
+                self.assertEqual((fleet["schema_version"], fleet["operation"], fleet["ok"]), (1, "fleet", True))
+                self.assertFalse(fleet["data"]["complete"])
+                self.assertIn("system_inventory", fleet["data"]["warnings"])
+                self.assertEqual([row["id"] for row in fleet["data"]["agents"]], [ID])
+                self.assertNotIn("setups", fleet["data"])
+                listing = json.loads(self.run_cli("--json", "list", tty=tty, success=False))
+                self.assertEqual(self.output, "")
+                self.assertEqual((listing["schema_version"], listing["operation"], listing["ok"],
+                                  listing["error"]["code"]), (1, "list", False, "inventory_incomplete"))
 
     def test_incomplete_stop_overrides_every_start_hint(self):
         self.run_cli(*CREATE, answers=[*ANSWERS, "no"])

@@ -144,7 +144,9 @@ safe test commands, bug reports and private security reporting.
 
 ## License and upstream tools
 
-Buzz Server is licensed under [Apache-2.0](LICENSE). Buzz and Goose ship
-separately. The [installer](docs/releases.md#optional-private-prerequisites)
+Buzz Server is licensed under [Apache-2.0](LICENSE). Builds from this
+branch include [j2-ms CLI](NOTICE). They also include the offline command
+`buzz-server licenses`, which is unavailable in v0.18.0 and earlier.
+Buzz and Goose ship separately. The [installer](docs/releases.md#optional-private-prerequisites)
 can extract the two headless Buzz tools without installing Buzz Desktop.
 See [why we still use this archive](docs/qualification.md#can-we-get-buzz-acp-without-desktop).

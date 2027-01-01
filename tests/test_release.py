@@ -192,8 +192,11 @@ class ReleaseTests(unittest.TestCase):
         artifact = self.base / 'same.pyz'
         release.build(self.source, artifact, __version__)
         expected = worker_payload.build()
+        self.assertNotIn(b'shared_cli', expected)
         with zipfile.ZipFile(artifact) as archive:
             self.assertLessEqual(len(archive.namelist()), 64)
+            self.assertLessEqual(artifact.stat().st_size, 8 * 1024 * 1024)
+            self.assertNotIn('buzz_server/shared_cli.py', archive.namelist())
         # Start in a clean interpreter. Importing recovery and lifecycle
         # directly must work without relying on cli.py to register a loader.
         script = ("import sys; sys.path.insert(0, sys.argv[1]); "
@@ -203,6 +206,23 @@ class ReleaseTests(unittest.TestCase):
                                 cwd=self.base, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, expected)
+
+    def test_shared_cli_is_pinned_at_build_and_licensed_offline(self):
+        from buzz_server import shared_cli
+        notice = (self.source / 'NOTICE').read_text()
+        self.assertIn(release.SHARED_CLI_REVISION, notice)
+        self.assertIn(release.SHARED_CLI_NOTICE, notice)
+        self.assertEqual(shared_cli.LICENSE_TEXT.strip(), (self.source / 'LICENSE').read_text().strip())
+        result = subprocess.run(['/usr/bin/python3', '-I', str(self.a), 'licenses'],
+                                cwd=self.base, capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        self.assertIn(release.SHARED_CLI_NOTICE.encode(), result.stdout)
+        self.assertIn(release.SHARED_CLI_REVISION.encode(), result.stdout)
+        self.assertIn(shared_cli.LICENSE_TEXT.encode(), result.stdout)
+        with patch.object(release, 'SHARED_CLI_SHA256', '0' * 64):
+            with self.assertRaisesRegex(ValueError, release.SHARED_CLI_REVISION):
+                release.build(self.source, self.base / 'unreviewed.pyz', '1.0.0')
+        self.assertFalse((self.base / 'unreviewed.pyz').exists())
 
     def test_bundled_commands_are_exact_sources_and_run_with_the_older_archive_limit(self):
         with zipfile.ZipFile(self.a) as archive:

@@ -1,14 +1,19 @@
 """Color and spacing are additional cues. Copy lines stay machine-readable."""
+import argparse
 import contextlib
 import io
 import json
 import os
 import re
 import shlex
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from buzz_server import cli, first_reply, terminal
+from buzz_server.shared_cli import Question, Section
 
 
 class Screen(io.StringIO):
@@ -142,7 +147,8 @@ class TerminalTests(unittest.TestCase):
                              ["  buzz-server stop hollis"])
 
     def test_private_reviews_keep_keys_checksums_paths_and_commands_on_their_own_lines(self):
-        inputs = {"action": "verify", "id": "hollis", "purpose": "create",
+        ident = "hollis-" + "a" * 33
+        inputs = {"action": "verify", "id": ident, "purpose": "create",
                   "config_path": "/tmp/example with spaces/private/input set/config.json",
                   "profile": {"name": "Hollis", "about": "", "avatar": ""},
                   "owner": "ab" * 32, "relay_host": "relay.example.test",
@@ -150,24 +156,31 @@ class TerminalTests(unittest.TestCase):
                   "session_policy": "thread", "memory_enabled": False, "defaults": [],
                   "origin": {"kind": "local", "additions": 0}, "prompt_bytes": 10,
                   "prompt_sha256": "01" * 32, "check": "02" * 32,
-                  "next": "buzz-server create hollis --account ACCOUNT --config 'path with spaces'"}
-        removal = {"step": "preview", "changed": False, "host": "fixture", "account": "buzz-hollis", "uid": 1001,
-                   "id": "hollis", "identity": "cd" * 32, "selected": {"key": 1}, "remaining": {"key": 1},
+                  "next": f"buzz-server create {ident} --account ACCOUNT --config 'path with spaces'"}
+        login = "operator-" + "b" * 32 + "  local"
+        removal = {"step": "preview", "changed": False, "host": "fixture", "account": login, "uid": 1001,
+                   "id": ident, "identity": "cd" * 32, "selected": {"key": 1}, "remaining": {"key": 1},
                    "retained": ["Work files"], "outside_verification": ["Community messages"],
-                   "next": "buzz-server purge remove hollis --confirm-key " + "cd" * 32}
-        for width in (44, 80):
+                   "next": f"buzz-server purge remove {ident} --confirm-key " + "cd" * 32}
+        for width in (32, 44, 80):
             with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
                 review = cli.render("inputs", inputs)
                 self.assertIn("\x1b[1;36mPrivate instructions\x1b[0m", review)
-                for field in ("owner", "prompt_sha256", "check"):
+                for field in ("id", "owner", "prompt_sha256", "check"):
                     self.assertIn(inputs[field], review.splitlines())
                 for field in ("config_path", "next"):
                     self.assertIn("  " + inputs[field], review.splitlines())
                 preview = cli.render("purge", removal)
+                self.assertIn(ident, preview.splitlines())
+                self.assertIn(login + " (UID 1001)", preview.splitlines())
                 self.assertIn(removal["identity"], preview.splitlines())
                 self.assertIn("  " + removal["next"], preview.splitlines())
                 warning = preview.split("\x1b[1;33m! ")[-1].split("\x1b[0m")[0]
                 self.assertIn("Compare the full public key with a trusted record.", " ".join(warning.split()))
+        with contextlib.redirect_stdout(io.StringIO()):
+            lines = cli.render("purge", removal).splitlines()
+            self.assertIn("Account: " + login + " (UID 1001)", lines)
+            self.assertIn("Agent: " + ident, lines)
 
     def test_terminal_does_not_style_literal_examples_or_profile_data(self):
         for command, data in (("charter", {"action": "example", "manifest": {"text": "a long line " * 10}}),
@@ -208,6 +221,131 @@ class TerminalTests(unittest.TestCase):
                 captured = io.StringIO()
                 parser.print_help(file=captured)
                 self.assertEqual(captured.getvalue(), parser.format_help())
+
+    def test_subcommand_examples_keep_their_own_lines_on_screens_and_pipes(self):
+        parser = cli.parser()
+        for width in (44, 80):
+            for path, commands in (
+                (["setup"], ["setup scout --account buzz-scout", "setup scout", "status scout", "iron --help"]),
+                (["senders"], ["senders scout", "--json status scout"]),
+                (["update"], ["update", "update --auto on"]),
+                (["fleet"], ["fleet scout", "--json fleet", "inference remind --help"]),
+                (["iron", "connect"], ["iron connect scout --proxy http://10.0.0.7:8080 "
+                                       "--destination api.example.org --ca /etc/iron.crt --egress-restricted"]),
+                (["limits", "set"], ["limits set scout --memory 1G --swap 0 --cpu 75 --tasks 64"]),
+                (["maintain", "renew"], ["maintain renew preview", "maintain renew plan", "maintain renew status"]),
+                (["monitor", "setup"], ["monitor setup --host east --agent assistant=helper --kuma --webhook"]),
+            ):
+                with self.subTest(width=width, path=path), patch.dict(os.environ, COLUMNS=str(width)):
+                    for output, settings in ((Screen(), {}), (Screen(), {"TERM": "dumb"}),
+                                             (Screen(), {"NO_COLOR": ""}), (io.StringIO(), {})):
+                        with (contextlib.redirect_stdout(output), patch.dict(os.environ, settings),
+                              self.assertRaises(SystemExit) as completed):
+                            parser.parse_args([*path, "--help"])
+                        self.assertEqual(completed.exception.code, 0)
+                        text = output.getvalue()
+                        self.assertEqual("\x1b[1;36m" in text, output.isatty() and not settings)
+                        for command in commands:
+                            self.assertIn("  buzz-server " + command, text.splitlines())
+        self.assertEqual(self.err.getvalue(), "")
+
+    def test_a_typo_offers_help_for_a_known_command_without_replaying_input(self):
+        for args, expected in (
+            (["setpu"], "setup --help"),
+            (["setup", "scout", "--acount", "SYNTHETIC-PRIVATE"], "setup --help"),
+            (["inference", "conect"], "inference connect --help"),
+            (["setpu\nSYNTHETIC-PRIVATE"], "--help"),
+        ):
+            for width in (44, 80):
+                with (self.subTest(args=args, width=width), patch.dict(os.environ, COLUMNS=str(width)),
+                      patch.object(cli, "execute", side_effect=AssertionError("unexpected action"))):
+                    for error in (Screen(), io.StringIO()):
+                        with contextlib.redirect_stderr(error):
+                            self.assertEqual(cli.main(args), 1)
+                        text = error.getvalue()
+                        self.assertEqual("\x1b" in text, error.isatty())
+                        self.assertIn("  buzz-server " + expected, text.splitlines())
+                        self.assertNotIn("SYNTHETIC", text)
+                    with contextlib.redirect_stderr(Screen()) as error:
+                        self.assertEqual(cli.main(["--json", *args]), 1)
+                    response = json.loads(error.getvalue())
+                    self.assertEqual((response["schema_version"], response["ok"], response["operation"],
+                                      response["error"]["code"]), (1, False, "unknown", "usage"))
+                    self.assertNotIn("SYNTHETIC", response["error"]["message"])
+                    self.assertNotIn("\x1b", response["error"]["message"])
+        self.assertEqual(self.out.getvalue(), "")
+
+    def test_every_help_example_parses_without_dispatch(self):
+        root = cli.parser()
+        parsers = [root]
+        while parsers:
+            current = parsers.pop()
+            for action in current._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    parsers.extend(action.choices.values())
+            for example in current.examples:
+                with self.subTest(command=example.literal):
+                    name, *args = shlex.split(example.literal)
+                    self.assertEqual(name, "buzz-server")
+                    if "--help" in args:
+                        with self.assertRaises(SystemExit) as help_exit:
+                            root.parse_args(args)
+                        self.assertEqual(help_exit.exception.code, 0)
+                    else:
+                        self.assertTrue(root.parse_args(args).operation)
+
+    def test_explicit_copy_rows_do_not_need_a_known_prefix_or_shape(self):
+        command = "inspect --path 'a fictional folder/with  two spaces/and a long tail'"
+        value = "a public value with   spaces and a very long suffix"
+        with patch.dict(os.environ, COLUMNS="44"):
+            report = terminal.Report("Check the public values")
+            report.command(command)
+            report.field("Literal", value, literal=True)
+            report.step("Read the guide", "https://example.test/\u202eunsafe")
+            report.command("inspect\nchanged")
+            report.line("unsafe\x1b[2J", literal=True)
+            lines = str(report).splitlines()
+            self.assertIn("  " + command, lines)
+            self.assertIn(value, lines)
+            self.assertEqual(str(report).count("[unsafe value omitted]"), 3)
+            self.assertNotIn("changed", str(report))
+            self.assertNotIn("\x1b[2J", str(report))
+
+    def test_permission_recovery_preserves_the_quoted_path_without_decoration(self):
+        path = Path("/home/Example operator's directory/with  two spaces/.local/bin")
+        error = cli.release.UserBinPermissions(path, SimpleNamespace(st_dev=1, st_ino=2, st_mode=0o775))
+        for width in (44, 80):
+            with (self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)),
+                  patch.object(cli, "execute", side_effect=error), contextlib.redirect_stderr(Screen()) as err):
+                self.assertEqual(cli.main(["install", "--prefix", "/unused"]), 1)
+                self.assertIn("  chmod g-w,o-w -- " + shlex.quote(str(path)), err.getvalue().splitlines())
+
+    def test_an_interrupted_start_review_never_approves(self):
+        question = Question(Section(text="Publish the profile for scout."), "Start scout?", "leave scout stopped")
+        for fragment in (b"", b"y", b"yes", b"yes\r", b"yes\x00\n", b"yes\nno\n"):
+            with (self.subTest(fragment=fragment), patch.object(terminal, "_decision_line", return_value=fragment),
+                  self.assertRaises(KeyboardInterrupt)):
+                terminal.review(question)
+        with patch.object(terminal, "_decision_line", side_effect=[b"SYNTHETIC-PRIVATE\n", b"\n"]):
+            self.assertFalse(terminal.review(question))
+        self.assertNotIn("SYNTHETIC", self.out.getvalue())
+        self.assertIn("Press Enter to leave scout stopped.", self.out.getvalue())
+        self.assertIn("Enter y for yes or n for no.", self.out.getvalue())
+        with (patch.object(sys.stdin, "isatty", return_value=False),
+              patch.object(terminal, "_decision_line", side_effect=AssertionError("unexpected read")),
+              self.assertRaises(cli.Error) as declined):
+            terminal.review(question)
+        self.assertEqual(declined.exception.code, "interactive_required")
+
+    def test_approved_setup_in_a_narrow_terminal_returns_to_the_same_agent(self):
+        ident = "scout-" + "a" * 34
+        with patch.dict(os.environ, COLUMNS="44"):
+            for phase, state in (("creating", "Approved setup paused"), ("connect", "saved and stopped"),
+                                 ("admit", "saved and stopped")):
+                report = cli.render("setup", {"message": terminal.paused(ident, phase)})
+                self.assertIn(state, " ".join(re.sub(r"\x1b\[[0-9;]*m", "", report).split()))
+                self.assertEqual(report.splitlines()[-1], "  buzz-server setup " + ident)
+                self.assertNotIn("buzz-server start", report)
 
     def test_doctor_and_limits_emphasize_the_warning_and_preserve_the_next_command(self):
         doctor = {"service_account": {"name": "buzz-hollis"},
@@ -252,7 +390,8 @@ class TerminalTests(unittest.TestCase):
 
     def test_long_sign_in_rows_and_recovery_instructions_keep_actions_together(self):
         from buzz_server import recovery_cli
-        agent = {"id": "hollis", "identity": "ab" * 32, "account": "buzz-hollis", "step": "exited",
+        ident = "hollis-" + "a" * 33
+        agent = {"id": ident, "identity": "ab" * 32, "account": "buzz-" + "a" * 27, "step": "exited",
                  "prior": "running", "service": "stopped", "harness": "goose", "deadline": "2027-01-01T12:00:00Z",
                  "reason": None, "restart_available": True}
         plan = {"action": "renew", "step": "status", "plan": "ab" * 10, "through": "2027-01-02",
@@ -260,13 +399,15 @@ class TerminalTests(unittest.TestCase):
         challenge = "reply-" + "ab" * 16
         action = recovery_cli.next_action({"id": "hollis", "step": "trial", "challenge": challenge,
                                            "iron_required": True, "invocation": "cd" * 16})
-        for width in (44, 80):
+        for width in (32, 44, 80):
             with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
                 text = cli.render("maintain", plan)
+                self.assertIn(ident, text.splitlines())
+                self.assertIn(agent["account"], text.splitlines())
                 self.assertIn("\x1b[1msetup exited\x1b[0m", text.splitlines())
                 self.assertIn(agent["identity"], text.splitlines())
                 self.assertIn("  buzz-server maintain renew confirm " + plan["plan"] +
-                              " hollis --verified --next YYYY-MM-DD", text.splitlines())
+                              f" {ident} --verified --next YYYY-MM-DD", text.splitlines())
                 for line in action.splitlines():
                     if line.startswith("  "):
                         self.assertIn(line, terminal.wrap(action).splitlines())
@@ -274,6 +415,10 @@ class TerminalTests(unittest.TestCase):
                 self.assertEqual(terminal.cue(owner_command, "warning"), owner_command)
                 preview = cli.render("monitor", {"action": "enable", "timer": "active"})
                 self.assertIn("  buzz-server monitor status", preview.splitlines())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIn("Account: " + agent["account"], cli.render("maintain", plan).splitlines())
+            agent["account"] = None
+            self.assertIn("Account: operator login", cli.render("maintain", plan).splitlines())
 
     def test_stderr_notices_keep_prompts_and_copy_lines_on_their_stream(self):
         terminal.notice("Apply this change? [y/N]", kind="question")
@@ -295,9 +440,9 @@ class TerminalTests(unittest.TestCase):
         terminal.say("No settings changed.", kind="warning")
         self.assertIn("\x1b[1;33m! No settings changed.", self.out.getvalue())
         self.assertIn("\x1b[1;31m× Error", terminal.cue("Error", "error"))
-        with patch("builtins.input", return_value="") as answer:
+        with patch.object(terminal, "_decision_line", return_value=b"\n") as answer:
             self.assertFalse(terminal.confirm("Continue?"))
-        answer.assert_called_once_with("")
+        answer.assert_called_once_with()
         self.assertIn("\n\x1b[1m? Continue? [y/N]", self.out.getvalue())
         with patch.dict(os.environ, TERM="linux"):
             self.assertIn("+ Completed", terminal.cue("Completed", "success"))

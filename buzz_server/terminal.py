@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from . import __version__, accounts, config
 from .errors import Error
+from .shared_cli import Answer, Command, Field, NextStep, Question, Renderer, Section
 from .storage import Store, agent_id
 
 
@@ -43,6 +44,12 @@ def interactive():
     return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
 
 
+def _decision_line():
+    # Linux canonical mode returns one line per read. Keep its ending so a
+    # disconnect or Ctrl+D after an affirmative fragment is never approval.
+    return os.read(sys.stdin.fileno(), 4096)
+
+
 def require_terminal():
     if not interactive():
         raise Error("interactive_required", "Open a private terminal for this step. "
@@ -53,7 +60,34 @@ def columns():
     return max(32, min(76, shutil.get_terminal_size().columns))
 
 
+def renderer(stream=None, *, width=None, interactive=False):
+    """Use a plain renderer unless the caller explicitly selects a terminal."""
+    return Renderer(width=width or columns(), terminal=stream is not None and stream.isatty(),
+                    interactive=interactive)
+
+
+def steps(*items, stream=None, width=None):
+    """Render complete commands, URLs or other copyable values without reflow."""
+    return renderer(stream, width=width).render(Section(steps=items)).removesuffix("\n")
+
+
+def literal_row(value):
+    # The shared renderer withholds a whole unsafe literal. Removing control
+    # characters could silently change the value the operator copies.
+    return steps(NextStep("", literal=value)).removeprefix("  ")
+
+
+class Guidance(Error):
+    """A handled error with separate, trusted follow-up actions for people."""
+
+    def __init__(self, code, detail, *actions):
+        self.detail, self.actions = detail, actions
+        # Scripts receive the same fixed text and commands at every width.
+        super().__init__(code, "\n".join([detail, *(f"{a.title}\n  {a.literal}" for a in actions)]))
+
+
 def copy_line(line):
+    """Compatibility for older multiline messages. New rows specify their type."""
     return (line.lstrip().startswith(("buzz-server ", "buzz messages send ", "https://", "sha256sum ",
                                       "Reply in this thread with only this code "))
             or line.startswith("  ") and "/bin/buzz-server" in line
@@ -129,13 +163,24 @@ class Report:
         self.line(title, kind)
 
     def line(self, text, kind=None, *, literal=False):
-        if self.terminal and not literal:
+        if literal:
+            text = literal_row(text)
+        elif self.terminal:
             text = cue(text, kind) if kind else wrap(text)
         self.lines.append(text)
 
+    def command(self, command):
+        self.lines.append(renderer().render(Section(commands=[Command(command)])).removesuffix("\n"))
+
+    def step(self, title, value):
+        self.action(NextStep(title, literal=value))
+
+    def action(self, step):
+        self.lines.append(steps(step, stream=sys.stdout if self.terminal else None))
+
     def section(self, title):
         self.lines.append("")
-        self.line(title, "section")
+        self.lines.append(renderer(sys.stdout if self.terminal else None).render(Section(title)).removesuffix("\n"))
 
     def rows(self, messages):
         for text, kind in messages:
@@ -143,13 +188,12 @@ class Report:
 
     def field(self, label, value, *, literal=False):
         if not self.terminal:
-            self.lines.append(f"{label}: {value}")
+            self.lines.append(f"{label}: {literal_row(value) if literal else value}")
         elif literal:
-            self.lines.extend((paint(label), value))
-        elif len(label) + 2 + len(value) <= columns() and not copy_line(value):
-            self.lines.append(paint(label + ":") + " " + value)
+            self.lines.append(paint(label))
+            self.line(value, literal=True)
         else:
-            self.lines.extend((paint(label), wrap(value)))
+            self.lines.append(renderer(sys.stdout).render(Section(fields=[Field(label, str(value))])).removesuffix("\n"))
 
     def __str__(self):
         return "\n".join(self.lines)
@@ -164,6 +208,10 @@ def say(text="", *, literal=False, kind=None):
     elif not literal:
         text = wrap(text)
     print(text, flush=True)
+
+
+def say_step(title, value):
+    say(steps(NextStep(title, literal=value), stream=sys.stdout), literal=True)
 
 
 def choices(options):
@@ -224,7 +272,7 @@ def _private_line(label):
         raise Error("private_input", "Use a terminal with UTF-8 text.") from None
 
 
-def ask(label, default=None, *, hidden=False):
+def ask(label, default=None, *, hidden=False, decision=False):
     suffix = f" [{default}]" if default is not None else ""
     try:
         if hidden:
@@ -234,7 +282,13 @@ def ask(label, default=None, *, hidden=False):
             # read. Ctrl+C arriving as the prompt appears must be handled
             # before a C-level input(prompt) could block waiting for a line.
             _question(label + suffix)
-            value = input("")
+            if decision:
+                line = _decision_line()
+                if not line.endswith(b"\n"):
+                    raise KeyboardInterrupt
+                value = line[:-1].decode("utf-8", errors="replace")
+            else:
+                value = input("")
     except EOFError:
         raise KeyboardInterrupt from None
     return default if not value and default is not None else value
@@ -242,12 +296,23 @@ def ask(label, default=None, *, hidden=False):
 
 def confirm(label):
     while True:
-        answer = ask(label + " [y/N]").strip().lower()
+        answer = ask(label + " [y/N]", decision=True).strip().lower()
         if answer in ("y", "yes"):
             return True
         if answer in ("", "n", "no"):
             return False
         say("Enter y for yes or press Enter for no.", kind="warning")
+
+
+def review(question):
+    """Only a complete yes to this review lets the caller recheck and act."""
+    view = renderer(sys.stdout, interactive=interactive())
+    answer = view.ask(question, sys.stdout, _decision_line)
+    if answer is Answer.INTERRUPTED:
+        raise KeyboardInterrupt
+    if answer is Answer.NOT_ASKED:
+        raise Error("interactive_required", "I couldn't show the review. Use a private terminal and retry.")
+    return answer is Answer.YES
 
 
 def _new_answers(args):
@@ -256,36 +321,56 @@ def _new_answers(args):
         say("Setup saves your answers when you approve creation. Until then, Ctrl+C discards them.")
 
 
-def _discarded(ident):
-    command = "buzz-server setup" + (f" {ident}" if ident else "")
-    return ("Setup answers discarded. No agent created. Any installed host tools stay in place.\n"
-            f"Start again with\n  {command}")
+DISCARDED = "Setup answers discarded. No agent created. Any installed host tools stay in place."
+
+
+def resume(ident):
+    return NextStep(f"Continue setting up {ident}", literal=f"buzz-server setup {ident}")
+
+
+def check_start(ident):
+    return NextStep(f"Check {ident} before retrying", literal=f"buzz-server status {ident}")
+
+
+def cancel_start(ident):
+    return NextStep("To cancel startup and disable automatic starts", literal=f"buzz-server stop {ident}")
+
+
+def paused(ident, phase):
+    report = Report(accounts.setup_summary(ident, phase))
+    report.action(resume(ident))
+    return report
 
 
 def interrupted_setup(args):
     """Only describe confirmed steps. Approval and start can lose their acknowledgement."""
     step, ident = getattr(args, "setup_step", None), args.id
     if step == "collect":
-        return _discarded(ident)
+        command = "buzz-server setup" + (f" {ident}" if ident else "")
+        return Guidance("interrupted", DISCARDED, NextStep("Start again", literal=command))
     if not ident:
-        return "Setup interrupted. Check saved steps with\n  buzz-server"
+        return Guidance("interrupted", "Setup interrupted.", NextStep("Check saved steps", literal="buzz-server"))
     if step == "creating":
-        return accounts.continuation(ident, "creating")
+        return Guidance("interrupted", accounts.setup_summary(ident, step), resume(ident))
     if step in {"connect", "admit"}:
-        return "Last confirmed before the pause\n" + accounts.continuation(ident, step)
+        return Guidance("interrupted", "Last confirmed before the pause\n" + accounts.setup_summary(ident, step),
+                        resume(ident))
     if step == "check":
-        return f"Reply check paused. Continue with\n  buzz-server check {ident}"
+        return Guidance("interrupted", "Reply check paused.",
+                        NextStep("Continue the same check", literal=f"buzz-server check {ident}"))
     if step == "start":
-        return f"I couldn't confirm the start. Check {ident} before retrying\n  buzz-server status {ident}"
+        return Guidance("interrupted", "I couldn't confirm the start.", check_start(ident))
     if step == "saving":
         try:
             store = Store(args.state_dir, create=False)
             if accounts.pending_approval(store, ident, accounts.setup_record(store, ident)):
-                return accounts.continuation(ident, "creating")
+                return Guidance("interrupted", accounts.setup_summary(ident, "creating"), resume(ident))
         except (Error, OSError, TypeError, ValueError, KeyError, RecursionError):
             pass
-        return f"I couldn't confirm that setup was saved. Check {ident} before retrying\n  buzz-server fleet"
-    return f"Setup interrupted. Check the saved state for {ident}\n  buzz-server status {ident}"
+        return Guidance("interrupted", "I couldn't confirm that setup was saved.",
+                        NextStep(f"Check {ident} before retrying", literal="buzz-server fleet"))
+    return Guidance("interrupted", "Setup interrupted.",
+                    NextStep(f"Check the saved state for {ident}", literal=f"buzz-server status {ident}"))
 
 
 def _choose_id(args):
@@ -496,8 +581,8 @@ def _collect(args, store, binding):
         if args.verbose:
             say("Missing worker tools come from pinned Buzz and Goose releases on GitHub. "
                 "The system service runs as the dedicated login. No new Linux account or sudo grant.")
-        say(f"After approval, resume this same agent with\n  buzz-server setup {binding.id}")
-        answer = ask("Create this agent? [y/N/back]").strip().lower()
+        say_step("After approval, resume this same agent with", f"buzz-server setup {binding.id}")
+        answer = ask("Create this agent? [y/N/back]", decision=True).strip().lower()
         if answer in ("y", "yes"):
             return name, owner, relay, prompt, filename
         if answer in ("", "n", "no"):
@@ -595,23 +680,22 @@ def _iron_steps(binding):
     report = Report(f"{ident} is saved and stopped. Iron Proxy is not configured yet.")
     report.line("Keep the agent stopped. If you start it before connecting Iron, "
                 "it can still use a saved direct connection.", "warning")
-    report.line("  https://github.com/j2-ms/buzz-server/blob/main/docs/iron.md")
+    report.line("  https://github.com/j2-ms/buzz-server/blob/main/docs/iron.md", literal=True)
     report.section("1. Prepare the proxy")
     report.line("Ask the proxy administrator to set the provider key and access rules. "
                 "Get the proxy address, provider hostname, public CA and key placeholder.")
     report.section(f"2. Prepare the agent account · {binding.account}")
     report.line("Ask the host administrator to verify the public CA and test that direct provider access is blocked.")
     report.line("Skip direct sign-in. Use only the placeholder in Pi. Connecting Iron does not remove saved API keys.")
-    report.line("Find the agent's data directory with")
-    report.line(f"  buzz-server account-plan --account {binding.account} --id {ident}")
+    report.step("Find the agent's data directory", f"buzz-server account-plan --account {binding.account} --id {ident}")
     report.section("3. Connect and check")
     report.line("Follow the guide to connect while stopped. Use --egress-restricted only after testing the block.")
-    report.line(f"  buzz-server iron connect {ident} --help")
-    report.line(f"  buzz-server status {ident}")
+    report.command(f"buzz-server iron connect {ident} --help")
+    report.command(f"buzz-server status {ident}")
     report.line("Start only after status shows Iron required and you have checked community admission.")
-    report.line(f"  {ADMISSION_URL}")
+    report.line(f"  {ADMISSION_URL}", literal=True)
     report.line("Once running, match a fresh model request to the proxy audit before confirming traffic.")
-    report.line(f"  buzz-server iron verify {ident}")
+    report.command(f"buzz-server iron verify {ident}")
     return report
 
 
@@ -638,14 +722,20 @@ def _start(store, args, snapshot, record, manager):
     label = accounts.file_label(record.get("name")) or "this agent"
     say()
     say(f"Please add {label} to [community name] as a regular member.\nAgent public key")
-    say(doc["identity"], literal=True)
+    say(literal_row(doc["identity"]), literal=True)
     say()
-    say(f"For the relay administrator\n  {ADMISSION_URL}")
-    say(f"Need the key later? Look for Buzz identity in\n  buzz-server show {args.id}")
-    say(f"Still waiting? Press Enter to exit with {args.id} stopped. After admission, run\n  buzz-server setup {args.id}")
-    if not confirm(f"Ready to publish the profile, start {args.id} and enable it after reboot?"):
+    say_step("For the relay administrator", ADMISSION_URL)
+    say_step("Find the key later under Buzz identity", f"buzz-server show {args.id}")
+    say()
+    question = Question(
+        review=Section(text=f"Starting {args.id} keeps the same key and instructions.",
+                       steps=[NextStep("Return after admission", literal=f"buzz-server setup {args.id}")]),
+        prompt=f"Ready to publish the profile, start {args.id} and enable it after reboot?",
+        on_enter=f"exit with {args.id} stopped",
+    )
+    if not review(question):
         _confirm_stopped(store, args, snapshot, record)
-        return {"message": accounts.continuation(args.id, "admit")}
+        return {"message": paused(args.id, "admit")}
     manager.commands.authenticate()
     with store.lock():
         manager, current = _current(accounts.Bindings(store), args, snapshot)
@@ -658,7 +748,7 @@ def _start(store, args, snapshot, record, manager):
         result = manager.start(current)
         accounts.note_setup(store, current, "done")
     if not result["runtime_started"]:
-        raise Error("start_unverified", f"I couldn't confirm local readiness. Run\n  buzz-server status {args.id}")
+        raise Guidance("start_unverified", "I couldn't confirm local readiness.", check_start(args.id))
     args.setup_step = "check"
     say(f"{args.id} is running.", kind="success")
     say()
@@ -702,9 +792,9 @@ def setup(args):
             if doc["desired"] == "running":
                 report = manager.view(doc)
                 if not report["runtime_started"]:
-                    action = (f"Retry with\n  buzz-server start {ident}\nOr cancel with\n  buzz-server stop {ident}"
-                              if report["service_state"] == "inactive" else f"Check\n  buzz-server status {ident}")
-                    raise Error("start_unverified", f"{ident} was asked to run but isn't ready. {action}")
+                    actions = ((NextStep("Retry startup", literal=f"buzz-server start {ident}"), cancel_start(ident))
+                               if report["service_state"] == "inactive" else (check_start(ident),))
+                    raise Guidance("start_unverified", f"{ident} was asked to run but isn't ready.", *actions)
             else:
                 manager.supervisor.require_disabled(manager.supervisor.inspect())
     if exists and not creating and doc["desired"] == "running":
@@ -738,13 +828,15 @@ def setup(args):
             adoption.unshared(bindings, binding, None)
         choices = _collect(args, store, binding)
         if choices is None:
-            return {"message": _discarded(ident)}
+            discarded = Report(DISCARDED)
+            discarded.step("Start again", f"buzz-server setup {ident}")
+            return {"message": discarded}
     elif creating:
         if binding.document() != record["binding"]:
             accounts.refused()
         if not getattr(args, "resuming", False) and not confirm(
                 f"Continue creating {ident} as {account} with the same approved instructions?"):
-            return {"message": accounts.continuation(ident, "creating")}
+            return {"message": paused(ident, "creating")}
     if not exists or creating:
         with store.lock():
             _guard(store, args)
@@ -763,7 +855,7 @@ def setup(args):
         args.setup_step = "connect"
         say(f"{ident} is saved and stopped. Its Buzz key is ready.", kind="success")
         say(f"Approved instructions · {manager.deployment.report(False)['prompt_revision']}")
-        say(f"Match this revision later with\n  buzz-server status {ident}")
+        say_step("Match this revision later", f"buzz-server status {ident}")
     else:
         revision = manager.deployment.report(False)["prompt_revision"]
         source = f"approved snapshot {revision}" if revision else "configured instructions"
@@ -791,7 +883,7 @@ def setup(args):
             _confirm_stopped(store, args, snapshot, record)
             if access == "iron":
                 return {"message": _iron_steps(binding)}
-            return {"message": accounts.continuation(ident, "connect")}
+            return {"message": paused(ident, "connect")}
         record = {}
         pi_provider.connect(store, ident, expected=snapshot, verbose=args.verbose, admission=record)
         say("The model answered. Connection saved privately.", kind="success")

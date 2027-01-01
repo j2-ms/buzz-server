@@ -290,9 +290,9 @@ def render(data):
               "incomplete": "Removal interrupted · review before retrying",
               "complete": "Local removal verified" if data["changed"] else "Local absence verified again"}
     summary = terminal.Report(status[data["step"]], "success" if data["step"] == "complete" else "warning")
-    summary.field("Host", data["host"])
-    summary.field("Account", f"{data['account']} (UID {data['uid']})")
-    summary.field("Agent", data["id"])
+    summary.field("Host", data["host"], literal=True)
+    summary.field("Account", f"{data['account']} (UID {data['uid']})", literal=True)
+    summary.field("Agent", data["id"], literal=True)
     summary.line("Full Buzz public key", "heading")
     summary.line(data["identity"], literal=True)
     summary.line("Managed service absent. Automatic starts are off.")
@@ -312,7 +312,7 @@ def render(data):
             summary.line("Work files may include your own notes or secrets. Check them privately first.", "warning")
         summary.line("Removing the selected files cannot be undone. Compare the full public key with a trusted record.", "warning")
         summary.line("Only if it matches, confirm this selection with")
-        summary.line("  " + data["next"], literal=True)
+        summary.command(data["next"])
     else:
         summary.line("This removes local files only. Revoke any external access separately.")
     return summary

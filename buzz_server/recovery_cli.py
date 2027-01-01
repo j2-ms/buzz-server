@@ -11,7 +11,8 @@ from .terminal import Report
 def register(commands, parser):
     root = commands.add_parser("recover", help="Back up or move a dedicated Pi agent, one host at a time",
         description="Run locally on each host. You handle encrypted transfer, host fencing and fresh sign-ins.",
-        epilog="Begin with buzz-server recover capture ID --output DIR or use your existing config. See docs/recover.md.")
+        epilog="Capture the source or use your existing configuration. See docs/recover.md.",
+        examples=(("Capture a private copy on the source", "buzz-server recover capture scout --output review"),))
     actions = root.add_subparsers(dest="action", required=True, parser_class=parser, metavar="STEP")
 
     def command(name, help_text):
@@ -164,7 +165,7 @@ def render(data):
                "approved snapshot" if data["approved_snapshot"] else "configured prompt"]
     report = Report(f"{ident} · {title}")
     report.line(" · ".join(details))
-    report.field("Buzz key", data["identity"])
+    report.field("Buzz key", data["identity"], literal=True)
     report.line(f"{counts['files']:,} files · {counts['sessions']:,} Pi sessions · {counts['bytes']:,} bytes")
     if "requested_limits" in data:
         from .limits import summary
@@ -183,7 +184,7 @@ def render(data):
         report.field("Proof", argument(data["proof"]), literal=True)
         report.line("The account, keys, sessions, work and external access remain.")
     if step == "complete":
-        report.field("Signed reply", data["reply_event"])
+        report.field("Signed reply", data["reply_event"], literal=True)
         report.field("Proof", argument(data["proof"]), literal=True)
     if "receipt" in data:
         report.line(f"Last recorded on this {data['role']}. Check live state separately with\n  buzz-server status {ident}")

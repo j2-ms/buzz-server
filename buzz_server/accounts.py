@@ -192,15 +192,18 @@ def setup_origin(origin):
     return "a private line"
 
 
-def continuation(ident, phase):
-    """One instruction for the last confirmed step, in every operator view."""
+def setup_summary(ident, phase):
+    """Only describe the last confirmed setup step."""
     if phase == "creating":
-        description = f"{ident} · Approved setup paused. Keep the same ID."
-    else:
-        step = ("Confirm community admission if required." if phase == "admit"
-                else "Choose how to connect a model when you're ready.")
-        description = f"{ident} is saved and stopped. {step}"
-    return f"{description}\n  buzz-server setup {ident}"
+        return f"{ident} · Approved setup paused. Keep the same ID."
+    step = ("Confirm community admission if required." if phase == "admit"
+            else "Choose how to connect a model when you're ready.")
+    return f"{ident} is saved and stopped. {step}"
+
+
+def continuation(ident, phase):
+    """Plain error text also used in v1 responses."""
+    return f"{setup_summary(ident, phase)}\n  buzz-server setup {ident}"
 
 
 def setup_hints(store, binding, doc, *, revision=None):

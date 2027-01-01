@@ -20,6 +20,8 @@ import urllib.request
 import zipfile
 
 from .errors import Error
+from . import terminal
+from .shared_cli import NextStep
 from .storage import Store, agent_id, atomic, private_dir, read_json, read_private, write_json
 from .supervisor import Systemd
 from .terminal import notice
@@ -30,11 +32,16 @@ REPO = 'repos/j2-ms/buzz-server'
 MAX_SIZE = 8 * 1024 * 1024
 DAY = 86400
 
+# Update source, pin and attribution together. See CONTRIBUTING.md.
+SHARED_CLI_REVISION = 'dd36dd9acbd0a893b5abd8b73efeaf50f31ac9dd'
+SHARED_CLI_SHA256 = 'fd9e1e7f1c58d97804b177689101d08ce24882ca3e431df5df56cd5184af7421'
+SHARED_CLI_NOTICE = 'j2-ms CLI (https://github.com/j2-ms/cli) is licensed under Apache-2.0.'
+
 # Group the command surfaces in the operator CLI. Older installers
 # accept at most 64 members. Keep the plain Python sources intact, including
 # relative imports, instead of rewriting them or unpacking files at runtime.
 COMMAND_MODULES = ('adoption_cli', 'adoption_source', 'charter_cli', 'maintenance_cli', 'recovery_cli',
-                   'limits', 'inputs', 'inputs_cli', 'purge', 'purge_checks', 'senders')
+                   'limits', 'inputs', 'inputs_cli', 'purge', 'purge_checks', 'senders', 'shared_cli')
 COMMAND_LOADER = b'''
 import importlib.abc
 import importlib.util
@@ -71,6 +78,8 @@ def build(source, target, number):
     version('v' + number)
     source, target = Path(source), Path(target)
     files = {p.relative_to(source).as_posix(): p.read_bytes() for p in sorted((source / 'buzz_server').glob('*.py'))}
+    if hashlib.sha256(files.get('buzz_server/shared_cli.py', b'')).hexdigest() != SHARED_CLI_SHA256:
+        raise ValueError(f'Check shared_cli.py against the reviewed j2-ms/cli revision {SHARED_CLI_REVISION}.')
     # Installed updaters and the bootstrap allow at most 64 members. The fixed
     # target helper is *never* imported by the operator. Ship it as plain source
     # data beside the code that sends it to the unprivileged target interpreter.
@@ -286,38 +295,38 @@ def check_user_bin(home, *, installing, approved=None):
             if mode & 0o022:
                 desired = mode & ~0o022
                 if directory != home / '.local/bin' or approved != (info.st_dev, info.st_ino, mode):
-                    message = (f'{directory} has mode {mode:04o} and is writable by group or others. '
-                               'If this folder is shared or you are unsure, ask the host administrator. '
-                               'If these permissions are unintended, run\n'
-                               f'  chmod g-w,o-w -- {shlex.quote(str(directory))}\nThen retry installation.')
-                    raise UserBinPermissions(message, directory, info)
+                    raise UserBinPermissions(directory, info)
                 os.fchmod(fd, desired)
             parent = fd
 
 
-class UserBinPermissions(Error):
-    def __init__(self, message, path, info):
-        super().__init__('release_refused', message)
+class UserBinPermissions(terminal.Guidance):
+    def __init__(self, path, info):
         self.path = path
         self.mode = stat.S_IMODE(info.st_mode)
         self.approval = (info.st_dev, info.st_ino, self.mode)
+        self.repair = f'chmod g-w,o-w -- {shlex.quote(str(path))}'
+        message = (f'{path} has mode {self.mode:04o} and is writable by group or others. '
+                   'If this folder is shared or you are unsure, ask the host administrator.')
+        super().__init__('release_refused', message,
+                         NextStep('If these permissions are unintended, run this before retrying installation',
+                                  literal=self.repair))
 
     def explain(self, *, verbose):
-        from .terminal import cue, wrap
         who = {0o020: "Other members of this folder's group",
                0o002: "Users outside this folder's group",
                0o022: "Other group members and everyone else on this host"}[self.mode & 0o022]
-        print("\n" + cue("Check who shares this folder", "warning", stream=sys.stderr), file=sys.stderr)
+        print("\n" + terminal.cue("Check who shares this folder", "warning", stream=sys.stderr), file=sys.stderr)
         print(f"  {self.path}", file=sys.stderr)
-        print(wrap(f"{who} can change commands here. Yes removes their write access to this folder only. "
-                   "Your access and the files inside stay the same.\n"
-                   "Press Enter to stop installation without changing permissions. "
-                   "If this folder is shared or you're unsure, ask the host administrator."), file=sys.stderr)
+        print(terminal.wrap(f"{who} can change commands here. Yes removes their write access to this folder only. "
+                            "Your access and the files inside stay the same.\n"
+                            "Press Enter to stop installation without changing permissions. "
+                            "If this folder is shared or you're unsure, ask the host administrator."), file=sys.stderr)
         if verbose:
             print(f"Mode {self.mode:04o} would become {self.mode & ~0o022:04o}. "
                   "Equivalent manual change, if approved\n"
-                  f"  chmod g-w,o-w -- {shlex.quote(str(self.path))}", file=sys.stderr)
-        print("\n" + cue("Remove their write access? [y/N]", "question", stream=sys.stderr),
+                  f"  {self.repair}", file=sys.stderr)
+        print("\n" + terminal.cue("Remove their write access? [y/N]", "question", stream=sys.stderr),
               end=" ", file=sys.stderr, flush=True)
 
 

@@ -279,6 +279,33 @@ class SetupPtyTests(provider.Loopback):
             (b"API base URL", self.url), (b"Model ID", provider.MODEL),
             (b"API key (hidden", provider.KEY), (b"[y/N/back]", "yes"), (b"[y/N]", "")])
 
+    def test_partial_yes_at_eof_is_not_approval_to_create_test_or_start(self):
+        self.enterContext(patch.dict(os.environ, TERM="dumb", COLUMNS="44"))
+        review = [(b"Name people", "Trial"), (b"Your public key (", self.events.owner[1]),
+                  (b"Community relay URL", test_setup.RELAY), (b"Instructions (hidden", test_setup.PROMPT)]
+        partial = b"yes\x04"
+        discarded = self.drive("setup", "trial", "--account", "fixture", expected=1,
+                               steps=[*review, (b"Create this agent?", partial)])
+        self.assertIn("Setup answers discarded", " ".join(discarded.split()))
+        self.assertFalse(accounts.setup_path(self.store, "trial").exists())
+        self.assertFalse((self.root / "manager.json").exists())
+        paused = self.drive("setup", "trial", "--account", "fixture", expected=1, steps=[
+            *review, (b"Create this agent?", "yes"), (b"Your choice", ""),
+            (b"API base URL", self.url), (b"Model ID", provider.MODEL),
+            (b"API key (hidden", provider.KEY), (b"[y/N/back]", partial)])
+        self.assertIn("  buzz-server setup trial", paused.splitlines())
+        self.assertEqual(self.counts["requests"], 0)
+        self.assertFalse(read_json(self.root / "manager.json")["active"])
+        interrupted = self.drive("setup", "trial", expected=1, steps=[
+            (b"Your choice", ""), (b"API base URL", self.url), (b"Model ID", provider.MODEL),
+            (b"API key (hidden", provider.KEY), (b"[y/N/back]", "yes"), (b"[y/N]", partial)])
+        self.assertIn("Continue setting up trial", interrupted)
+        self.assertIn("  buzz-server setup trial", interrupted.splitlines())
+        self.assertNotIn("buzz-server start trial", interrupted)
+        self.assertEqual(self.counts["requests"], 1)
+        saved = read_json(self.root / "manager.json")
+        self.assertFalse(saved["active"] or saved["enabled"])
+
     def test_iron_after_expired_direct_test_warns_and_keeps_the_agent_stopped(self):
         self.enterContext(patch.dict(os.environ, TERM="dumb"))
         self._save_direct_connection()
