@@ -18,7 +18,8 @@ WORKFLOW = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml
 TAG, COMMIT, HEAD = 'v1.2.3', 'a' * 40, 'b' * 40
 REPO = 'j2-ms/buzz-server'
 WORKFLOW_REF = f'{REPO}/.github/workflows/release.yml@refs/tags/{TAG}'
-RUNS = f'actions/workflows/verify.yml/runs?branch=main&event=push&head_sha={COMMIT}&per_page=1'
+PR_RUNS = f'actions/workflows/verify.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100'
+MAIN_RUNS = f'actions/workflows/verify.yml/runs?event=push&head_sha={COMMIT}&per_page=100'
 
 
 def step(marker):
@@ -39,13 +40,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
             (self.stage / name).write_bytes(name.encode())
         self.env = dict(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REPOSITORY=REPO, GITHUB_REF_TYPE='tag',
                         GITHUB_REF='refs/tags/' + TAG, GITHUB_REF_NAME=TAG, GITHUB_WORKFLOW_REF=WORKFLOW_REF,
-                        GITHUB_SHA=COMMIT, REVIEWED_COMMIT=COMMIT, RUNNER_TEMP=str(self.root),
+                        GITHUB_SHA=COMMIT, REVIEWED_COMMIT=COMMIT, RUNNER_TEMP=str(self.root), GITHUB_RUN_ATTEMPT='1',
                         CLI_SHA256=hashlib.sha256(b'buzz-server.pyz').hexdigest(),
                         INSTALLER_SHA256=hashlib.sha256(b'install-buzz-server.py').hexdigest(),
                         CONSENT=f'publish {TAG} at {COMMIT} with public Sigstore metadata')
         (self.stage / 'buzz-server.pyz.sha256').write_text(self.env['CLI_SHA256'] + '  buzz-server.pyz\n')
-        self.pr = dict(number=7, user=dict(id=11), merged_at='2026-10-01T12:10:00Z',
-                       merge_commit_sha=COMMIT, head=dict(sha=HEAD), base=dict(ref='main', repo=dict(full_name=REPO)))
+        self.pr = dict(number=7, user=dict(id=11), created_at='2026-10-01T11:00:00Z', merged_at='2026-10-01T12:10:00Z',
+                       merge_commit_sha=COMMIT, head=dict(sha=HEAD, ref='release', repo=dict(full_name='fork/buzz-server')),
+                       base=dict(ref='main', repo=dict(full_name=REPO)))
         self.approval = dict(user=dict(id=22), state='APPROVED', author_association='MEMBER',
                              commit_id=HEAD, submitted_at='2026-10-01T12:00:00Z')
         self.api = {
@@ -53,8 +55,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
             'pulls/7/reviews': [[dict(self.approval, state='CHANGES_REQUESTED')], [self.approval]],
             f'git/commits/{HEAD}': dict(tree=dict(sha='c' * 40)),
             f'git/commits/{COMMIT}': dict(tree=dict(sha='c' * 40)),
-            RUNS: dict(workflow_runs=[dict(head_sha=COMMIT, head_branch='main', event='push',
-                                           status='completed', conclusion='success')]),
+            PR_RUNS: dict(workflow_runs=[dict(head_sha=HEAD, head_branch='release', event='pull_request',
+                                              head_repository=dict(full_name='fork/buzz-server'), pull_requests=[],
+                                              created_at='2026-10-01T11:30:00Z', updated_at='2026-10-01T11:58:00Z',
+                                              status='completed', conclusion='success')]),
+            MAIN_RUNS: dict(workflow_runs=[dict(head_sha=COMMIT, head_branch='main', event='push',
+                                                head_repository=dict(full_name=REPO), status='completed', conclusion='success')]),
             'releases?per_page=100': [[dict(tag_name='v0.18.0', draft=False, prerelease=False)]],
             'branches/main': dict(commit=dict(sha=COMMIT)),
             f'git/matching-refs/heads/{TAG}': [],
@@ -95,9 +101,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 (f'git/matching-refs/heads/{TAG}', [dict(ref='refs/heads/' + TAG)]),
                 ('releases?per_page=100', [[], [dict(tag_name=TAG, draft=True, prerelease=False)]]),
                 ('releases?per_page=100', [[dict(tag_name='v1.0.0', draft=None, prerelease=False)]]),
-                ('releases?per_page=100', [[dict(tag_name='v1.10.0', draft=False, prerelease=False)]]),
-                (RUNS, dict(workflow_runs=[])),
-                (RUNS, dict(workflow_runs=[dict(self.api[RUNS]['workflow_runs'][0], conclusion='failure')]))):
+                ('releases?per_page=100', [[dict(tag_name='v1.10.0', draft=False, prerelease=False)]])):
             with self.subTest(key=key), self.assertRaises(SystemExit):
                 self.authorize({key: response})
 
@@ -112,6 +116,35 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.authorize({f'git/commits/{COMMIT}': dict(tree=dict(sha='d' * 40))})
         with self.assertRaises(SystemExit):
             self.authorize({f'commits/{COMMIT}/pulls': [[]]})
+
+    def test_verify_must_pass_for_both_the_reviewed_head_and_main(self):
+        for key in (PR_RUNS, MAIN_RUNS):
+            run = self.api[key]['workflow_runs'][0]
+            with self.subTest(key=key, missing=True), self.assertRaises(SystemExit):
+                self.authorize({key: dict(workflow_runs=[])})
+            for change in (dict(head_sha='d' * 40), dict(head_branch='other'), dict(event='workflow_dispatch'),
+                           dict(head_repository=dict(full_name='other/buzz-server')), dict(conclusion='skipped')):
+                with self.subTest(key=key, change=change), self.assertRaises(SystemExit):
+                    self.authorize({key: dict(workflow_runs=[dict(run, **change)])})
+            for change in (dict(conclusion='failure'), dict(status='in_progress')):
+                with self.subTest(key=key, change=change), self.assertRaises(SystemExit):
+                    self.authorize({key: dict(workflow_runs=[dict(run, **change), run])})
+
+    def test_pr_verify_must_match_the_pr_and_finish_before_merge(self):
+        run = self.api[PR_RUNS]['workflow_runs'][0]
+        self.authorize()  # GitHub can omit the association after deleting the branch.
+        self.authorize({PR_RUNS: dict(workflow_runs=[dict(run, pull_requests=[dict(number=7)])])})
+        for change in (dict(pull_requests=[dict(number=8)]), dict(created_at='2026-10-01T10:59:59Z'),
+                       dict(updated_at='2026-10-01T12:10:01Z')):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.authorize({PR_RUNS: dict(workflow_runs=[dict(run, **change)])})
+
+    def test_signing_and_publication_need_a_fresh_dispatch(self):
+        with self.assertRaisesRegex(SystemExit, 'fresh approval'):
+            self.authorize(GITHUB_RUN_ATTEMPT='2')
+        verify = WORKFLOW.split('\n  verify:\n')[1]
+        self.assertNotIn('*authorize', verify)
+        self.assertNotIn('run_attempt', verify.lower())
 
     def test_manual_trigger_and_privilege_boundaries(self):
         self.assertEqual(WORKFLOW.split('\non:\n')[1].split('    inputs:')[0], '  workflow_dispatch:\n')

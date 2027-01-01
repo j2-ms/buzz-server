@@ -532,7 +532,10 @@ installs with both bootstraps. Release metadata, downloads and the new installer
 are simulated. No service is started. A separate transition check rebuilds the published
 v0.18.0 assets and runs the new installer over that installation. Until the
 candidate version advances, this uses a synthetic next version. Compare
-the launcher, update preference, identity, grant and private state.
+the launcher, update preference, identity, grant and private state. Then
+exercise the installed updater with a synthetic patch release. A damaged
+archive with a matching GitHub digest must fail the publisher check. Retry
+the intact files. Verify both proof checks ran without service commands.
 When advancing the baseline, update
 the baseline commit, version and published digests together.
 
@@ -721,7 +724,8 @@ partial-publication retry and managed child paths with synthetic files. Bootstra
 tests check dependency flag and terminal forwarding after verification. A
 slow local release fixture exercises a piped bootstrap with a controlling TTY,
 including consent and refusal for a mode-0775 bin directory, and verifies the
-launcher. Separate no-terminal and JSON runs preserve the unsafe mode and
+launcher. Entering `yes` followed by Ctrl+D must never approve a permission
+change, a tools download or an update. Separate no-terminal and JSON runs preserve the unsafe mode and
 return the actionable failure. The unit
 suite does not download upstream assets or execute vendor tools.
 
@@ -756,10 +760,13 @@ timeout 300s /usr/bin/python3 -IB scripts/acceptance_publisher.py --disposable
 
 This verifies a public Stacksmith installer as data, never runs it and
 requires rejection under the Buzz Server identity, a different revision,
-another tag and changed bytes. It does not establish Buzz Server publication.
-Only the [approved release workflow](releasing.md#before-and-after-publication)
-exercises real signing and public installation. Report an unaided operator
-trial separately from all scripted checks.
+another tag and changed bytes. Until the first signed release, PR verification
+also passes `--source-commit` with the PR head. It runs the README command in
+a fresh home, changing only the installer URL from `main` to that revision.
+It skips optional tools, checks the pinned, unsigned public v0.18.0 archive
+and runs the launcher. Only the [approved release workflow](releasing.md#before-and-after-publication)
+exercises actual Buzz Server signing and signed public installation. Report
+an unaided operator trial separately from all scripted checks.
 
 ## What the tests prove
 

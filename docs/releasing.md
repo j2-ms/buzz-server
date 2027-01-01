@@ -8,17 +8,29 @@ Approval for one action does not authorize the others.
 Never use a GitHub draft or prerelease as a test channel for the updater.
 Keep the retired v0.10.0 Desktop candidate unpublished and preserve historical assets.
 
-**Before the first signed release**, remove the temporary `BRIDGE` exception
-for the exact v0.18.0 files and its first-install branch in the
-[installer](../buzz_server/bootstrap.py). Check that even those files now fail
-without signatures. The release workflow requires a version above 0.18.0.
+**Before the first signed release**, include these changes in the release PR.
+
+- Choose a version above 0.18.0. Remove the temporary `BRIDGE` exception
+  and both checks that allow unsigned files in the [installer](../buzz_server/bootstrap.py).
+  Replace the [bridge acceptance test](../tests/test_publisher.py) with a test
+  that rejects even the exact v0.18.0 files without signatures.
+  Remove the temporary `--source-commit` unsigned install trial from
+  [Verify](../.github/workflows/verify.yml) and
+  [the public compatibility script](../scripts/acceptance_publisher.py).
+  Retain the real Cosign check and the post-publication README check.
+- Advance the [offline upgrade trial](../scripts/acceptance_upgrade.py) from
+  v0.17.0 to v0.18.0. Set `OLD`, `COMMIT` and `PUBLISHED` together using the
+  v0.18.0 pins in `transition`. Test the old updater and installer as well as
+  the transition through the new installer with the actual candidate.
+
 Plan the first publication window with the maintainer. After that PR merges,
 the new README command will refuse the unsigned Latest until GitHub serves
 the first signed release. If approval or publication is delayed, keep the
 checks in place and tell operators to wait.
-An older installed CLI cannot authenticate its first signed update. Tell
-operators to use the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
-once with the original login and installation paths.
+An older installed CLI cannot authenticate its first signed update. Once the
+signed release is available, direct operators still on v0.18.0 or earlier to
+use the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
+with the original login and installation paths.
 
 ## Build and compare offline
 
@@ -133,8 +145,10 @@ workflow. It checks the approval statement but cannot establish who granted
 permission. Restrict write and tag access, protect reviews of `main` and check
 the repository's [release immutability settings](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
 
-1. Confirm independent approval of the final PR commit, passing Verify on
-   the merged `main` commit and identical Git trees. Rebuild from that commit.
+1. Confirm independent approval and a successful Verify run on the final PR
+   commit before merge. Some checks run only on pull requests. Confirm that
+   Verify also passed on the merged `main` commit and that both Git trees
+   are identical. Rebuild from the merged commit.
    Stop if the artifacts differ from the reviewed digests. Review the release
    introduction and the PR titles GitHub will include in the change list.
 2. Obtain explicit maintainer approval for the named version, full commit,
@@ -142,7 +156,7 @@ the repository's [release immutability settings](https://docs.github.com/en/code
    Keep that decision separately. A maintainer may delegate these actions
    for this release only.
 3. Check there is no matching branch, draft or release. Create the approved
-   lightweight `vX.Y.Z` tag at that exact `main` tip. Never move or reuse
+   lightweight `vX.Y.Z` tag at that exact `main` tip. Never move or recreate
    a release tag. Creating a tag does not start publication.
 4. Set `tag`, `commit`, `cli_sha256` and `installer_sha256` from the approval
    record. The following command authorizes **signing and immediate stable
@@ -173,6 +187,12 @@ separately from watching a newcomer install unaided.
 
 **If interrupted**, inspect the workflow, tag, drafts and public release
 before any further write. A failed check can follow successful publication.
-If only public discovery was delayed, rerun just the read-only check during
-the signed artifact's one-day retention window. Investigate a mismatch privately. Never
-repeat signing or publication automatically or replace public files.
+If only public discovery was delayed, rerun just the read-only `verify` job
+during the signed artifact's one-day retention window. Investigate a mismatch
+privately. Never replace public files.
+
+Signing and publication run only on the first attempt of a dispatch. If the
+release is still unpublished and there is no draft, resolve the cause and
+obtain fresh maintainer approval before dispatching again on the unchanged
+tag. Signing again creates another public record. If the candidate changed,
+prepare a new version and tag for review.

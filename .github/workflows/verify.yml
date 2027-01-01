@@ -61,11 +61,13 @@ jobs:
             "$GITHUB_WORKSPACE/scripts/acceptance_upgrade.py" --disposable --candidate "$stage")
       - name: Check temporary Cosign with a published signature and rejected inputs
         if: github.event_name == 'pull_request'
-        timeout-minutes: 6
+        timeout-minutes: 9
+        env:
+          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(id -u)" != 0
           env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 \
-            timeout 300s /usr/bin/python3 -IB scripts/acceptance_publisher.py --disposable
+            timeout 480s /usr/bin/python3 -IB scripts/acceptance_publisher.py --disposable --source-commit "$SOURCE_COMMIT"
       - name: Acquire verified Buzz tools for isolated trials
         if: github.event_name == 'pull_request'
         timeout-minutes: 3

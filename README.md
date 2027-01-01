@@ -22,14 +22,16 @@ Install the latest stable CLI from j2-ms as your usual user on Ubuntu
 install without sudo or a GitHub login.
 
 **[Upgrading from v0.18.0 or earlier?](docs/releases.md#before-upgrading)**
-That updater cannot verify signatures. Until the first signed release,
-the installer accepts the exact unsigned v0.18.0 files pinned by the project.
+Decline update offers from these versions. While v0.18.0 is Latest, the
+command below installs that exact pinned, unsigned release. Use the
+current README command again once a signed release is Latest.
 
 This command trusts the copy of the README you are reading. It checks the
-installer against the SHA-256 below **before it runs**. For signed releases,
-it checks that the installer and CLI came from the Buzz Server release
-workflow for the same tag and commit. You still trust the publisher to
-review the code and choose what to release.
+downloaded installer against the SHA-256 below **before it runs**. For
+signed releases, a temporary copy of Cosign (141 MiB) checks that the
+published installer and CLI came from the Buzz Server release workflow
+for the same tag and commit. You still trust the publisher to review the
+code and choose what to release.
 [See what is checked](docs/releases.md#verify-the-download).
 
 **Copy the whole block once** and paste it into Bash.
@@ -38,9 +40,9 @@ review the code and choose what to release.
 /usr/bin/python3 -Ic '
 import hashlib, json, subprocess, sys
 url = "https://raw.githubusercontent.com/j2-ms/buzz-server/main/buzz_server/bootstrap.py"
-pin = "d93a4f7f2cf538ef11a61b571058bb1dc1fb50a487955f80e293bcab13da59e6"
+pin = "f0e9d14bfa946e3a976ea8266a2f1391be80f3488b634c4358e8f853e485dc4e"
 try:
-    r = subprocess.run(["/usr/bin/curl", "-qfsSLm90", "--proto", "=https", "--max-filesize", "262144", url],
+    r = subprocess.run(["/usr/bin/curl", "-qfsSm90", "--proto", "=https", "--max-filesize", "262144", url],
                        env={}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 except OSError:
     r = None

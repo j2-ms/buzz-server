@@ -84,6 +84,7 @@ class PublisherTests(unittest.TestCase):
         self.assertIn('publisher', reply['error']['message'])
         self.assertNotIn('private-verifier-output', err.getvalue())
         self.assertFalse(list(self.home.glob('.buzz-verify-*')))
+        self.assertFalse(any(path.parent.exists() for path in signed.tools))
 
     def test_unverified_installer_and_payload_never_run(self):
         run = subprocess.run
@@ -126,6 +127,27 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(subprocess.check_output([launcher, '--version'], timeout=5), b'1.1.0\n')
         self.assertEqual(retained.read_bytes(), b'synthetic')
         self.assertFalse(list(self.home.glob('.buzz-verify-*')))
+        self.assertEqual(len(signed.tools), 1)
+        self.assertFalse(signed.tools[0].parent.exists())
+
+    def test_verifier_never_runs_under_an_untrusted_home_or_temporary_parent(self):
+        unsafe = self.home / 'shared'
+        unsafe.mkdir()
+        unsafe.chmod(0o777)
+        child = unsafe / 'login'
+        child.mkdir(mode=0o700)
+        link = self.home / 'linked'
+        link.symlink_to(child)
+        for home in (unsafe, child, link, Path('relative')):
+            signed = self.signed()
+            with self.subTest(home=home), patch.dict(os.environ, HOME=str(home), TMPDIR=str(unsafe)):
+                with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('fixture', 90)):
+                    self.refusal(signed, 'install')
+            self.assertEqual(len(signed.tools), 1)
+            stage = signed.tools[0].parent.parent
+            self.assertEqual(stage.parent, Path('/tmp'))
+            self.assertTrue(stage.name.startswith('buzz-first-install-'))
+            self.assertFalse(stage.exists())
 
     def test_signature_requires_the_reviewed_commit_and_unique_fixed_assets(self):
         for rev in (None, 'main', REVISION[:7], REVISION.upper(), REVISION + '\n'):
@@ -152,6 +174,10 @@ class PublisherTests(unittest.TestCase):
             self.assertIs(bootstrap.candidate(metadata, first_install=True), legacy)
             with self.assertRaises(release.Error):
                 release.candidate(metadata, '0.17.0')
+            for name in (CLI, INSTALLER):
+                evidence = dict(name=name + bootstrap.BUNDLE)
+                with self.assertRaises(bootstrap.Refused):
+                    bootstrap.candidate(dict(metadata, assets=[*metadata['assets'], evidence]), first_install=True)
             for index in (0, 1):
                 for field, value in (('digest', 'sha256:' + '0' * 64), ('id', 123), ('size', 33)):
                     with patch.dict(metadata['assets'][index], {field: value}), self.assertRaises(bootstrap.Refused):

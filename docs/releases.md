@@ -64,9 +64,9 @@ prefix and directories.
 <summary>What the installer and updater check</summary>
 
 1. The README pin covers the standalone source on the project's main branch.
-   Curl ignores its config, follows only HTTPS, limits the transfer to
+   Curl ignores its config, uses HTTPS without redirects, limits the transfer to
    256 KiB and waits up to 90 seconds. A stale pin stops installation.
-   Maintainers [review the source and replace the pin together](releasing.md#build-and-compare-offline).
+   Maintainers [review the source and replace the pin together](releasing.md#maintain-the-trust-pins).
 2. The anonymous metadata request starts at
    `https://api.github.com/repos/j2-ms/buzz-server/releases/latest`.
    Require a stable numeric `vX.Y.Z`, both draft and prerelease false, a
@@ -100,8 +100,10 @@ a 30-second total process deadline (180 seconds for Cosign). API documents
 and bundles are limited to 1 MiB each, the installer to 256 KiB and the
 CLI to 8 MiB. Private temporary files are removed on return. After a
 forced kill, look for abandoned `buzz-first-install-*`, `buzz-update-*`
-or `buzz-consent-*` directories in temporary storage and `.buzz-verify-*`
-in your home. Check no operation is using them before cleanup.
+or `buzz-consent-*` directories in `/tmp`. The private `.buzz-verify-*`
+directory goes in your home if it has safe ownership and permissions,
+otherwise inside the temporary download directory. Check no operation
+is using them before cleanup.
 
 </details>
 
@@ -264,18 +266,23 @@ prefix and state directories.
 
 Versions through v0.18.0 cannot check publisher signatures. Their built-in
 updater and previously saved installers continue to rely on GitHub digests.
-Decline an old offer. Finish the preparations below, then use the current
-[README command](../README.md#install-the-cli) **once** as the same operator
-with your original paths. Keep the old installation in place. You can
-append `--skip-dependencies` to leave optional tools alone. Your update
-preference, running workers and private files stay in place.
+Decline their update offers. Keep your installation in place.
 
 Until the first signed publication, the reviewed installer also recognizes
 the exact v0.18.0 assets by pinned tag, commit, IDs, sizes and hashes.
-It describes this exception in the terminal. It does not turn that release
-into a signed one. The exception expires with the installer version change.
-The new updater always requires both signatures for a newer release.
-After the transition use `buzz-server update` normally.
+That release still has the old updater. The exception expires with the
+installer version change.
+
+**Once a signed release is Latest**, finish the preparations below and
+run the current [README command](../README.md#install-the-cli) as the same
+operator with the original paths, even if you used it to install v0.18.0.
+Append `--skip-dependencies` to leave optional tools alone. Your update
+preference, running workers and private files stay in place.
+
+Check `~/.local/bin/buzz-server --version` or the launcher in your custom
+prefix. If it still shows 0.18.0 or earlier, continue declining offers
+and recheck the current README. Once the version is newer, use
+`buzz-server update` normally. It requires both signatures for every update.
 
 ### Prepare your agents
 

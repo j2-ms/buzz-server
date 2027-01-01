@@ -102,7 +102,9 @@ def candidate(metadata, *, first_install=False):
     cli = asset(metadata, number, ASSET, MAX_SIZE)
     installer = asset(metadata, number, INSTALLER, 256 * 1024)
     if (first_install and __version__ == BRIDGE.version and
-            Candidate(number, revision, cli, installer, ()) == BRIDGE):
+            Candidate(number, revision, cli, installer, ()) == BRIDGE and
+            not any(isinstance(item, dict) and item.get('name') in (INSTALLER + BUNDLE, ASSET + BUNDLE)
+                    for item in metadata['assets'])):
         return BRIDGE
     signatures = tuple(asset(metadata, number, name + BUNDLE, 1024 * 1024) for name in (INSTALLER, ASSET))
     if len({a.id for a in (cli, installer, *signatures)}) != 4:
@@ -285,6 +287,23 @@ def check_file(path, size, digest):
             denied()
 
 
+def verifier_parent(private):
+    # Prefer the login's executable filesystem on hosts with noexec /tmp.
+    # An unsafe HOME must never let another account replace the checked tool.
+    home = Path.home()
+    if not home.is_absolute() or '..' in home.parts:
+        return private
+    try:
+        for path in (*reversed(home.parents), home):
+            info = path.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()) or
+                    info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX)):
+                return private
+        return home if info.st_uid == os.getuid() else private
+    except OSError:
+        return private
+
+
 def verifier(directory):
     tool = directory / 'cosign'
     fetch(COSIGN_URL, tool, COSIGN_SIZE)
@@ -324,11 +343,13 @@ def acquire(directory, selected, *, report=None):
             check_file(path, item.size, item.digest)
         if selected is BRIDGE and __version__ == BRIDGE.version:
             if report:
-                report('Checked the pinned 0.18.0 files. This release predates publisher signatures.')
+                report('Checked the pinned v0.18.0 files. This release predates publisher signatures. '
+                       'Decline update offers and use the current README command again '
+                       'when the first signed release is available.')
         else:
             if report:
                 report('Checking the publisher with a temporary copy of Cosign (141 MiB).')
-            with tempfile.TemporaryDirectory(prefix='.buzz-verify-', dir=Path.home()) as temp:
+            with tempfile.TemporaryDirectory(prefix='.buzz-verify-', dir=verifier_parent(directory)) as temp:
                 tool = verifier(Path(temp))
                 for name in (INSTALLER, ASSET):
                     verify_signature(tool, directory / name, selected.version, selected.revision)
@@ -412,7 +433,7 @@ def main(argv=None):
             raise Refused('Install Python 3.12+ before running this installer.')
         if os.getuid() == 0:
             raise Refused('Run this installer as the existing unprivileged install account.')
-        with terminal(args) as (stdin, interactive), tempfile.TemporaryDirectory(prefix='buzz-first-install-') as temp:
+        with terminal(args) as (stdin, interactive), tempfile.TemporaryDirectory(prefix='buzz-first-install-', dir='/tmp') as temp:
             directory = Path(temp)
             metadata = directory / 'metadata.json'
             if interactive:

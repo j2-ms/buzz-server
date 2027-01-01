@@ -43,6 +43,12 @@ def interactive():
     return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
 
 
+def _decision_line():
+    # Linux canonical mode returns one line per read. Keep its ending so a
+    # disconnect or Ctrl+D after an affirmative fragment is never approval.
+    return os.read(sys.stdin.fileno(), 4096)
+
+
 def require_terminal():
     if not interactive():
         raise Error("interactive_required", "Open a private terminal for this step. "
@@ -185,6 +191,13 @@ def notice(text, *, kind="progress"):
 def progress(text, *, kind="progress"):
     if interactive():
         notice(text, kind=kind)
+
+
+def install_consent(*, default=False):
+    """An empty, completed line can accept the stated default. EOF never does."""
+    line = _decision_line()
+    answer = line.strip().lower()
+    return line.endswith(b"\n") and (answer in (b"y", b"yes") or default and not answer)
 
 
 def _question(label):

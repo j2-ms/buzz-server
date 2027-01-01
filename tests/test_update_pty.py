@@ -96,7 +96,7 @@ class UpdatePtyTests(unittest.TestCase):
 
     def test_two_build_precommand_handoff(self):
         base = self.base
-        for scenario in ('accept', 'decline', 'failure', 'json', 'noTTY'):
+        for scenario in ('accept', 'decline', 'partial', 'failure', 'json', 'noTTY'):
             with self.subTest(scenario=scenario):
                 prefix, launcher = self.install(scenario)
                 (base / release.ASSET).write_bytes(b'bad' if scenario == 'failure' else self.b.read_bytes())
@@ -115,7 +115,7 @@ class UpdatePtyTests(unittest.TestCase):
                         if b'[y/N]' in output and not sent:
                             self.assertFalse((base / 'dispatch').exists())
                             self.assertNotIn(b'Downloading', output)
-                            os.write(master, b'no\n' if scenario == 'decline' else b'yes\n')
+                            os.write(master, {'decline': b'no\n', 'partial': b'yes\x04'}.get(scenario, b'yes\n'))
                             sent = True
 
                     code, output = self.terminal(command, observe=answer)
@@ -139,7 +139,8 @@ class UpdatePtyTests(unittest.TestCase):
                 if scenario in ('json', 'noTTY'):
                     self.assertFalse((base / 'requests').exists())
                 else:
-                    self.assertEqual(len((base / 'requests').read_text().splitlines()), {'decline': 1, 'failure': 3, 'accept': 7}[scenario])
+                    expected_requests = {'decline': 1, 'partial': 1, 'failure': 3, 'accept': 7}
+                    self.assertEqual(len((base / 'requests').read_text().splitlines()), expected_requests[scenario])
 
     def test_installed_help_and_version_stay_offline(self):
         prefix, launcher = self.install('shortcuts')

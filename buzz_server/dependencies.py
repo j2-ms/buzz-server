@@ -401,7 +401,7 @@ def install(store, *, opted, skip, structured, verbose=False):
         current = paths(store.root)
     approved = NAMES if opted else tuple(n for n in NAMES if current[n] is None)
     if approved and not skip and not opted and not structured and interactive():
-        from .terminal import cue, wrap
+        from .terminal import cue, install_consent, wrap
         print("\n" + cue("Missing worker tools · " + ", ".join(approved), "heading", stream=sys.stderr), file=sys.stderr)
         print(wrap("I'll get the command-line tools from GitHub and verify them for this login. "
                    "No sudo or service changes."), file=sys.stderr)
@@ -414,11 +414,9 @@ def install(store, *, opted, skip, structured, verbose=False):
                 if not current[name]:
                     print(f"    {package['url']} ({package['version']}) -> {store.root / 'tools/bin' / name}", file=sys.stderr)
             print("Managed downloads require Ubuntu 24.04 or 26.04 amd64.", file=sys.stderr)
-        try:
-            print(file=sys.stderr)
-            opted = input(cue('Install missing tools? [Y/n]', 'question') + ' ').strip().lower() in ('', 'y', 'yes')
-        except EOFError:
-            opted = False
+        print(file=sys.stderr)
+        print(cue('Install missing tools? [Y/n]', 'question'), end=' ', flush=True)
+        opted = install_consent(default=True)
     if opted and not skip:
         with store.lock():
             # Nothing new becomes authorized while we wait on the prompt.

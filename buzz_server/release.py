@@ -18,7 +18,7 @@ from . import bootstrap
 from .errors import Error
 from .storage import Store, agent_id, atomic, private_dir, read_json, read_private, write_json
 from .supervisor import Systemd
-from .terminal import notice
+from .terminal import install_consent, notice
 
 RETIRED_UNIT = 'buzz-remote-agents.service'
 ASSET = bootstrap.ASSET
@@ -28,7 +28,7 @@ DAY = 86400
 # Group the command surfaces in the operator CLI. Older installers
 # accept at most 64 members. Keep the plain Python sources intact, including
 # relative imports, instead of rewriting them or unpacking files at runtime.
-COMMAND_MODULES = ('bootstrap', 'adoption_cli', 'adoption_source', 'charter_cli', 'maintenance_cli', 'recovery_cli',
+COMMAND_MODULES = ('adoption_cli', 'adoption_source', 'charter_cli', 'maintenance_cli', 'recovery_cli',
                    'limits', 'inputs', 'inputs_cli', 'purge', 'purge_checks', 'senders')
 COMMAND_LOADER = b'''
 import importlib.abc
@@ -50,6 +50,8 @@ class _Commands(importlib.abc.InspectLoader):
 sys.meta_path.append(_Commands())
 
 '''
+# The standalone installer is also the installed updater's verifier.
+BUNDLED_MODULES = ('bootstrap', *COMMAND_MODULES)
 
 
 def denied():
@@ -76,7 +78,7 @@ def build(source, target, number):
     files['buzz_server/worker_payload.py'] += f'\nPACKAGED_INIT = {header!r}\nPACKAGED_TARGET = {helper!r}\n'.encode()
     files['buzz_server/__init__.py'] = header.encode() + b'\nfrom . import _commands\n'
     commands = {'buzz_server.' + name: files.pop('buzz_server/' + name + '.py').decode('utf-8')
-                for name in COMMAND_MODULES}
+                for name in BUNDLED_MODULES}
     files['buzz_server/_commands.py'] = f'_command_sources = {commands!r}\n'.encode() + COMMAND_LOADER
     files['__main__.py'] = (source / 'entry.py').read_bytes()
     files['VERSION'] = number.encode() + b'\n'
@@ -329,11 +331,7 @@ def user_command(prefix, *, installing=False, offer_repair=False, verbose=False)
         if not offer_repair or error.path != home / '.local/bin':
             raise
         error.explain(verbose=verbose)
-        try:
-            consent = input().strip().lower() in ('y', 'yes')
-        except EOFError:
-            consent = False
-        if not consent:
+        if not install_consent():
             raise Error('release_refused', 'Installation stopped. No folder permissions changed. '
                         'If you share this folder or are unsure, ask the host administrator.') from None
         check_user_bin(home, installing=False, approved=error.approval)
@@ -410,7 +408,12 @@ def _install(artifact, prefix, state, units, *, selected=None):
             denied()
         link.symlink_to('payloads/' + name)
         os.replace(link, prefix / 'active')
-    except Exception:
+    except (Exception, KeyboardInterrupt):
+        # SIGINT can arrive just after replace() committed. Never remove
+        # the archive the launcher now points to or its inventory entry.
+        active = prefix / 'active'
+        if active.is_symlink() and active.readlink() == Path('payloads') / name:
+            raise
         if command_created and command.is_symlink() and os.readlink(command) == str(prefix / 'bin/buzz-server'):
             command.unlink()
         (prefix / '.activate').unlink(missing_ok=True)
@@ -556,7 +559,7 @@ def update(prefix, *, show_progress=False):
         if not m['installed']:
             denied()
         original = (prefix / 'active').readlink()
-    with tempfile.TemporaryDirectory(prefix='buzz-update-') as temp:
+    with tempfile.TemporaryDirectory(prefix='buzz-update-', dir='/tmp') as temp:
         directory = Path(temp)
         if show_progress:
             notice('Checking for a newer stable Buzz Server release...')
@@ -639,14 +642,13 @@ def before_command(prefix, operation, structured, tty, state, units, argv, now=N
             inventory(prefix, m)
             c['checked'] = now
             write_json(prefix / 'update-cache.json', c)
-        with tempfile.TemporaryDirectory(prefix='buzz-consent-') as temp:
+        with tempfile.TemporaryDirectory(prefix='buzz-consent-', dir='/tmp') as temp:
             directory = Path(temp)
             selected = latest(directory, m['version'])
             if selected is None:
                 return
             notice(f"Buzz Server {selected.version} is available. Update before this command? [y/N]", kind="question")
-            answer = sys.stdin.readline()
-            if not answer.endswith('\n') or answer.strip().lower() not in ('y', 'yes'):
+            if not install_consent():
                 return
             approved_from = m['version']
             target = download(directory, selected, show_progress=True)
@@ -676,6 +678,8 @@ def before_command(prefix, operation, structured, tty, state, units, argv, now=N
             reason = f" {bootstrap.PUBLISHER}" if str(error) == bootstrap.PUBLISHER else ""
             notice(f"Update not applied. Continuing with Buzz Server {approved_from}.{reason} To retry, run\n"
                    "  buzz-server update", kind="warning")
+        elif str(error) == bootstrap.PUBLISHER:
+            notice(f"Update unavailable. {bootstrap.PUBLISHER}", kind="warning")
         return
     if path is not None:
         notice(f"Updated Buzz Server from {approved_from} to {selected.version}. Workers were not restarted.",

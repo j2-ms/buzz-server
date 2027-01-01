@@ -109,7 +109,7 @@ class ReleaseTests(unittest.TestCase):
             folder.chmod(mode)
             for verbose in (False, True):
                 with (self.subTest(mode=mode, verbose=verbose), patch.dict(os.environ, HOME=str(home)),
-                      patch('builtins.input', return_value=''), patch('sys.stderr', new_callable=io.StringIO) as output,
+                      patch('buzz_server.terminal._decision_line', return_value=b'\n'), patch('sys.stderr', new_callable=io.StringIO) as output,
                       self.assertRaisesRegex(Error, 'Installation stopped') as failure):
                     release.user_command(home / '.local/buzz-server-cli', installing=True,
                                          offer_repair=True, verbose=verbose)
@@ -131,7 +131,7 @@ class ReleaseTests(unittest.TestCase):
             folder.mkdir(parents=True)
             folder.chmod(0o777)
             home.chmod(0o775)
-            with (patch.dict(os.environ, HOME=str(home)), patch('builtins.input') as consent,
+            with (patch.dict(os.environ, HOME=str(home)), patch('buzz_server.terminal._decision_line') as consent,
                   self.assertRaises(Error) as caught):
                 release.user_command(home / '.local/buzz-server-cli', installing=True, offer_repair=True)
             consent.assert_not_called()
@@ -150,10 +150,10 @@ class ReleaseTests(unittest.TestCase):
             directory.rename(moved)
             directory.mkdir()
             directory.chmod(0o775)
-            return 'yes'
+            return b'yes\n'
 
         with (patch.dict(os.environ, {'HOME': str(home)}),
-              patch('builtins.input', side_effect=replace_during_prompt),
+              patch('buzz_server.terminal._decision_line', side_effect=replace_during_prompt),
               patch('sys.stderr', io.StringIO())):
             with self.assertRaisesRegex(Error, 'writable by group or others'):
                 release.install(self.a, home / '.local/buzz-server-cli', self.state, self.units, offer_repair=True)
@@ -175,7 +175,7 @@ class ReleaseTests(unittest.TestCase):
             return info
 
         with (patch.dict(os.environ, {'HOME': str(home)}), patch.object(release.os, 'stat', side_effect=foreign),
-              patch('builtins.input') as consent):
+              patch('buzz_server.terminal._decision_line') as consent):
             with self.assertRaisesRegex(Error, 'belongs to UID') as refusal:
                 release.install(self.a, home / '.local/buzz-server-cli', self.state, self.units, offer_repair=True)
         self.assertIn(str(directory), str(refusal.exception))
@@ -215,7 +215,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(assignment.targets[0].id, '_command_sources')
             self.assertEqual(ast.literal_eval(assignment.value), {
                 'buzz_server.' + name: (self.source / 'buzz_server' / (name + '.py')).read_text()
-                for name in release.COMMAND_MODULES})
+                for name in release.BUNDLED_MODULES})
         for command in ('adopt', 'charter', 'maintain', 'recover', 'limits', 'inputs', 'purge', 'senders'):
             with self.subTest(command=command):
                 result = subprocess.run(['/usr/bin/python3', '-I', str(self.a), command, '--help'],
@@ -255,6 +255,39 @@ class ReleaseTests(unittest.TestCase):
         self.install(self.b)
         self.assertEqual(active.readlink(), pending)
         self.assertFalse((self.prefix / '.activate').is_symlink())
+
+    def test_interrupted_update_rolls_back_staging_and_preserves_committed_activation(self):
+        from buzz_server import cli
+        self.install()
+        original = read_json(self.prefix / 'installation.json')
+        replace = os.replace
+        for step in ('payload', 'inventory', 'before-switch', 'after-switch'):
+            def interrupt(src, dest):
+                switching = Path(dest).name == 'active'
+                if switching and step == 'before-switch':
+                    raise KeyboardInterrupt
+                replace(src, dest)
+                if (switching and step == 'after-switch' or
+                        Path(dest).name == 'app.pyz' and step == 'payload' or
+                        Path(dest).name == 'installation.json' and step == 'inventory' and
+                        read_json(dest)['version'] == '1.2.0'):
+                    raise KeyboardInterrupt
+            with (self.subTest(step=step), patch.object(bootstrap, 'fetch', side_effect=self.signed.fetch),
+                  patch.object(os, 'replace', side_effect=interrupt),
+                  patch('sys.stdout', io.StringIO()) as out, patch('sys.stderr', io.StringIO()) as err):
+                self.assertEqual(cli.main(['--json', 'update', '--prefix', str(self.prefix)]), 1)
+                self.assertEqual(out.getvalue(), '')
+                error = json.loads(err.getvalue())['error']
+                self.assertEqual(error['code'], 'interrupted')
+                self.assertIn(f'{self.prefix}/bin/buzz-server --version', error['message'])
+                self.assertNotIn('fleet', error['message'])
+            release.inventory(self.prefix, release.manifest(self.prefix))
+            expected = b'1.2.0\n' if step == 'after-switch' else b'1.0.0\n'
+            if step != 'after-switch':
+                self.assertEqual(read_json(self.prefix / 'installation.json'), original)
+            self.assertEqual(subprocess.check_output([self.prefix / 'bin/buzz-server', '--version'], timeout=5), expected)
+        with patch.object(bootstrap, 'fetch', side_effect=self.signed.fetch):
+            self.assertEqual(release.update(self.prefix), dict(version='1.2.0', updated=False))
 
     def test_foreign_conflict_has_no_mutation(self):
         self.prefix.mkdir(mode=0o700)
@@ -417,7 +450,7 @@ class ReleaseTests(unittest.TestCase):
         if os.getuid() == 0:
             self.skipTest('Interactive update offers require an unprivileged account')
         with (patch.object(release.sys, 'argv', [str((self.prefix / 'active/app.pyz').resolve())]),
-              patch.object(release.sys, 'stdin', io.StringIO(answer)),
+              patch('buzz_server.terminal._decision_line', return_value=answer.encode()),
               patch.object(release.sys, 'stderr', io.StringIO())):
             release.before_command(self.prefix, kwargs.get('operation', 'start'),
                                    kwargs.get('structured', False), kwargs.get('tty', True),
@@ -459,6 +492,19 @@ class ReleaseTests(unittest.TestCase):
             self.offer()
         self.assertEqual(fetched.call_count, 1)
 
+    def test_missing_signature_warns_before_any_offer_or_execution(self):
+        self.install()
+        self.signed.metadata['assets'].pop()
+        with (patch.object(bootstrap, 'fetch', side_effect=self.signed.fetch),
+              patch.object(release, 'install_consent') as ask, patch.object(release, 'notice') as notice,
+              patch.object(release.os, 'execv') as execute):
+            self.offer()
+        notice.assert_called_once_with(f'Update unavailable. {bootstrap.PUBLISHER}', kind='warning')
+        self.assertEqual(len(self.signed.requests), 1)
+        ask.assert_not_called()
+        execute.assert_not_called()
+        self.assertEqual(release.manifest(self.prefix)['version'], '1.0.0')
+
     def test_consent_races_revalidate_without_locking_input_or_network(self):
         for race in ('off', 'upgrade', 'binding', 'tamper'):
             with self.subTest(race=race):
@@ -498,13 +544,12 @@ class ReleaseTests(unittest.TestCase):
         self.prefix = self.base / 'read-prefix'
         self.install()
         test = self
-        class Consent(io.StringIO):
-            def readline(self):
-                with release.locked(test.prefix, wait=0):
-                    pass
-                return 'no\n'
+        def decline():
+            with release.locked(test.prefix, wait=0):
+                pass
+            return b'no\n'
         with (patch.object(release.sys, 'argv', [str((self.prefix / 'active/app.pyz').resolve())]),
-              patch.object(release.sys, 'stdin', Consent()), patch.object(release.sys, 'stderr', io.StringIO()),
+              patch('buzz_server.terminal._decision_line', side_effect=decline), patch.object(release.sys, 'stderr', io.StringIO()),
               patch.object(bootstrap, 'fetch', side_effect=self.good_download)):
             release.before_command(self.prefix, 'start', False, True, self.state, self.units, ['start', 'scout'])
 
@@ -548,6 +593,7 @@ class ReleaseTests(unittest.TestCase):
                 return True
         with (patch.object(release.sys, 'argv', [str((self.prefix / 'active/app.pyz').resolve())]),
               patch.object(release.sys, 'stdin', Terminal('yes\n')),
+              patch('buzz_server.terminal._decision_line', return_value=b'yes\n'),
               patch.object(release.sys, 'stdout', Terminal()),
               patch.object(release.sys, 'stderr', Terminal()) as err,
               patch.object(bootstrap, 'fetch', side_effect=self.good_download),

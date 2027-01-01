@@ -53,6 +53,7 @@ class SignedRelease:
                                      for index, (name, data) in enumerate(self.files.items(), 42)])
         self.tool = VERIFIER
         self.requests = []
+        self.tools = []
 
     def fetch(self, url, target, limit):
         self.requests.append(url)
@@ -61,6 +62,7 @@ class SignedRelease:
         elif url == self.tag_url:
             data = json.dumps(self.ref).encode()
         elif url == VERIFIER_URL:
+            self.tools.append(target)
             data = self.tool
         else:
             assert url.startswith(self.url)

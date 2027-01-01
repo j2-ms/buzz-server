@@ -22,7 +22,7 @@ class PublicTransportTests(unittest.TestCase):
 
     def test_same_standalone_module_powers_both_paths(self):
         self.assertEqual(Path(bootstrap.__file__), Path(release.bootstrap.__file__))
-        self.assertIn('bootstrap', release.COMMAND_MODULES)
+        self.assertIn('bootstrap', release.BUNDLED_MODULES)
         self.assertEqual(bootstrap.REPO, 'repos/j2-ms/buzz-server')
 
     def test_documented_public_contract_matches_product(self):

@@ -233,7 +233,7 @@ import hashlib, json, subprocess, sys
 url = "https://raw.githubusercontent.com/j2-ms/buzz-server/main/buzz_server/bootstrap.py"
 pin = "PIN"
 try:
-    r = subprocess.run(["/usr/bin/curl", "-qfsSLm90", "--proto", "=https", "--max-filesize", "262144", url],
+    r = subprocess.run(["/usr/bin/curl", "-qfsSm90", "--proto", "=https", "--max-filesize", "262144", url],
                        env={}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 except OSError:
     r = None
@@ -314,6 +314,8 @@ def acquire(package, directory, *, show_progress=False):
         for case, repair, deps, code in (('readme', b'yes\n', b'\n', 0),
                                         ('accept', b'yes\n', b'\n', 0),
                                         ('skip-tools', b'yes\n', b'no\n', 0),
+                                        ('partial-tools', b'yes\n', b'yes\x04', 0),
+                                        ('partial-repair', b'yes\x04', None, 1),
                                         ('decline-repair', b'\n', None, 1),
                                         ('symlink', None, None, 1)):
             with self.subTest(case=case):
