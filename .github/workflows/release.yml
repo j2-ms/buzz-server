@@ -274,7 +274,7 @@ jobs:
           mapfile -t summary <<'NOTES'
           **On v0.18.0 or earlier?** Decline update offers and skip `buzz-server update`. Older versions cannot check publisher signatures. Finish pending work with your current CLI and keep the build that made each backup. Use the current README command above with the same login and paths. Append `--skip-dependencies` to leave optional tools alone.
 
-          Check your usual launcher with `~/.local/bin/buzz-server --version` and `~/.local/bin/buzz-server fleet --attention`. The upgrade keeps your agents, private files and update preference. It leaves running workers in place.
+          For a default install, check `~/.local/bin/buzz-server --version` and `~/.local/bin/buzz-server fleet --attention`. For custom paths, use `bin/buzz-server` under your prefix with the same state and unit directories. The upgrade keeps your agents, private files and update preference. It leaves running workers in place.
 
           ### What changes
 
