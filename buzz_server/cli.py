@@ -797,9 +797,9 @@ def guided_create(ident, directory, root, dedicated=None, kind="goose"):
     """Collect choices only; all validation and confirmation precede agent state."""
     from .runtime import tool
 
-    def ask(label, default=None):
+    def ask(label, default=None, *, decision=False):
         try:
-            return terminal.ask(label, default)
+            return terminal.ask(label, default, decision=decision)
         except KeyboardInterrupt:
             raise Error("creation_cancelled", "Creation cancelled. No agent was created.") from None
 
@@ -840,7 +840,7 @@ def guided_create(ident, directory, root, dedicated=None, kind="goose"):
     else:
         terminal.say("The agent will be created stopped under the current Linux account. Configure provider credentials later with")
         terminal.say(f"  buzz-server inference configure {ident}", literal=True)
-    if ask("Create agent? Enter yes to confirm", "no").lower() != "yes":
+    if ask("Create agent? Enter yes to confirm", "no", decision=True).lower() != "yes":
         raise Error("creation_cancelled", "Creation discarded; no agent was created.")
     return c, prompt
 
@@ -1488,7 +1488,7 @@ def main(argv=None):
         elif operation == "setup" and args.id and code == "stop_unverified":
             message = f"I couldn't confirm that {args.id} is stopped and automatic starts are off."
             actions.append(NextStep("Check the service before resuming", literal=f"buzz-server status {args.id}"))
-        elif (operation == "setup" and getattr(args, "setup_step", None) == "start"
+        elif (operation == "setup" and not actions and getattr(args, "setup_step", None) == "start"
               and code in {"account_command_failed", "local_failure", "start_unverified"}):
             # A failed acknowledgement doesn't tell us whether the service started.
             message = f"I couldn't confirm that {args.id} started."

@@ -15,13 +15,13 @@ We'll call the agent `scout`. Pick any available short ID and keep using
 when you approve creation. Until then, Ctrl+C or a disconnect discards
 them. Any tools you already installed stay on the host.
 
+Run `buzz-server setup --help` offline to preview the choices. Replace
+`scout` and `buzz-scout` in the examples with your ID and the Linux login
+your administrator confirmed. To start with the guided questions, run
+
 ```sh
 buzz-server setup
 ```
-
-**Want to see the choices first?** Run `buzz-server setup --help` offline.
-Each example is on its own line so you can copy it in a narrow terminal.
-Use your own agent ID and the login your administrator confirmed.
 
 ## From your terminal to a thread
 

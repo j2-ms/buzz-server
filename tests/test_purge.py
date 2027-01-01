@@ -149,6 +149,22 @@ class SameAccountRemoval(Removal, unittest.TestCase):
         self.assertEqual(identity.public((self.store.directory("replacement") / "identity.key").read_text()),
                          replacement["identity"])
 
+    def test_removal_preview_keeps_host_key_and_confirmation_intact(self):
+        self.retire()
+        host = "scout-operations.community-agents.region.example.test"
+        with patch.object(os, "uname", return_value=SimpleNamespace(nodename=host)):
+            plan = self.preview()
+            self.assertEqual(plan["host"], host)
+            for width in (44, 80):
+                with (self.subTest(width=width), patch.dict(os.environ, TERM="dumb", COLUMNS=str(width)),
+                      patch.object(purge.terminal, "interactive", return_value=True)):
+                    lines = self.host.human("purge", "preview", self.ident).splitlines()
+                    self.assertEqual(lines[lines.index("Host") + 1], host)
+                    self.assertIn(plan["identity"], lines)
+                    self.assertIn("  " + plan["next"], lines)
+        self.assertTrue(self.key.exists())
+        self.assertFalse(self.record.exists())
+
     def test_confirmation_and_retry_keep_the_custom_launcher_and_quoted_paths(self):
         self.retire()
         self.host.units = self.host.base / "other's $unit directory"

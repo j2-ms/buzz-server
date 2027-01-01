@@ -272,12 +272,13 @@ class CliTests(unittest.TestCase):
         self.assertTrue(err.getvalue().startswith('Local preflight failed [supervisor_unavailable]: Check the user manager.'))
         self.assertIn('relay access and Buzz replies were not checked', err.getvalue())
 
-    def guided(self, answers):
+    def guided(self, answers, ending="\n"):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
              patch("sys.stdin.isatty", return_value=True), \
              patch.object(out, "isatty", return_value=True), patch.object(err, "isatty", return_value=True), \
              patch("buzz_server.terminal._private_line", side_effect=lambda label: input(label)), \
+             patch("buzz_server.terminal._decision_line", side_effect=lambda: (input("") + ending).encode()), \
              patch("builtins.input", side_effect=answers), patch("buzz_server.runtime.tool", return_value="/usr/bin/true"):
             code = cli.main(["--state-dir", str(self.root), "--unit-dir", str(self.units), "create", "agent"])
         return code, out.getvalue(), err.getvalue()
@@ -318,6 +319,13 @@ class CliTests(unittest.TestCase):
             code, _, _ = self.guided(answers)
             self.assertEqual(code, 1)
             self.assertFalse((self.root / "agents/agent").exists())
+
+    def test_guided_partial_yes_does_not_authorize_creation(self):
+        answers = ["", "", "", "ab" * 32, "wss://relay.example", "Test instructions", "yes"]
+        code, _, err = self.guided(answers, ending="")
+        self.assertEqual(code, 1)
+        self.assertIn("creation_cancelled", err)
+        self.assertFalse((self.root / "agents/agent").exists())
 
     def test_guided_nonterminal_and_json_refused(self):
         self.assertEqual(self.call("create", "agent", success=False)["code"], "interactive_required")

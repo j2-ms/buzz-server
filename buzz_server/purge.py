@@ -290,7 +290,7 @@ def render(data):
               "incomplete": "Removal interrupted · review before retrying",
               "complete": "Local removal verified" if data["changed"] else "Local absence verified again"}
     summary = terminal.Report(status[data["step"]], "success" if data["step"] == "complete" else "warning")
-    summary.field("Host", data["host"])
+    summary.field("Host", data["host"], literal=True)
     summary.field("Account", f"{data['account']} (UID {data['uid']})")
     summary.field("Agent", data["id"])
     summary.line("Full Buzz public key", "heading")

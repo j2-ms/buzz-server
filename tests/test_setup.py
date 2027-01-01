@@ -687,6 +687,28 @@ class SetupTests(HostFixture):
         self.assertIn("already running", self.run_cli("setup", ID))
         self.assertEqual(self.host.model.effects.count("start"), 1)
 
+    def test_startup_timeout_keeps_the_reason_and_a_way_to_cancel(self):
+        start = account_lifecycle.AccountSystemd.start
+
+        def waiting(supervisor, **options):
+            launched = start(supervisor, **options)
+            self.host.model.overrides.update(ActiveState="activating", SubState="start")
+            return launched
+
+        clock = SimpleNamespace(monotonic=iter((0, 11)).__next__)
+        with (patch.object(account_lifecycle.AccountSystemd, "start", waiting),
+              patch.object(account_lifecycle, "time", clock),
+              patch.dict(os.environ, COLUMNS="44", TERM="dumb")):
+            error = self.run_cli(*CREATE, answers=[*ANSWERS, "yes"], success=False)
+        self.assertIn("Startup was not observed within ten seconds", " ".join(error.split()))
+        self.assertIn("  buzz-server status scout", error.splitlines())
+        self.assertIn("  buzz-server stop scout", error.splitlines())
+        self.assertLess(error.index("buzz-server status"), error.index("buzz-server stop"))
+        self.assertNotIn("buzz-server start", error)
+        self.assertNotIn("buzz-server setup", error)
+        self.assertEqual(self.host.model.effects.count("start"), 1)
+        self.reply.assert_not_called()
+
     def test_other_harness_and_retained_data_each_get_a_safe_next_action(self):
         with (patch.object(release, "before_command"),
               patch.object(dependencies, "PACKAGES", self.host.packages)):

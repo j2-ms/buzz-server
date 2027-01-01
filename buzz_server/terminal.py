@@ -44,6 +44,12 @@ def interactive():
     return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
 
 
+def _decision_line():
+    # Linux canonical mode returns one line per read. Keep its ending so a
+    # disconnect or Ctrl+D after an affirmative fragment is never approval.
+    return os.read(sys.stdin.fileno(), 4096)
+
+
 def require_terminal():
     if not interactive():
         raise Error("interactive_required", "Open a private terminal for this step. "
@@ -266,12 +272,6 @@ def _private_line(label):
         raise Error("private_input", "Use a terminal with UTF-8 text.") from None
 
 
-def _decision_line():
-    # Linux canonical mode returns one line per read. Keep its ending so a
-    # disconnect or Ctrl+D after an affirmative fragment is never approval.
-    return os.read(sys.stdin.fileno(), 4096)
-
-
 def ask(label, default=None, *, hidden=False, decision=False):
     suffix = f" [{default}]" if default is not None else ""
     try:
@@ -330,6 +330,10 @@ def resume(ident):
 
 def check_start(ident):
     return NextStep(f"Check {ident} before retrying", literal=f"buzz-server status {ident}")
+
+
+def cancel_start(ident):
+    return NextStep("To cancel startup and disable automatic starts", literal=f"buzz-server stop {ident}")
 
 
 def paused(ident, phase):
@@ -744,7 +748,7 @@ def _start(store, args, snapshot, record, manager):
         result = manager.start(current)
         accounts.note_setup(store, current, "done")
     if not result["runtime_started"]:
-        raise Error("start_unverified", f"I couldn't confirm local readiness. Run\n  buzz-server status {args.id}")
+        raise Guidance("start_unverified", "I couldn't confirm local readiness.", check_start(args.id))
     args.setup_step = "check"
     say(f"{args.id} is running.", kind="success")
     say()
@@ -788,9 +792,9 @@ def setup(args):
             if doc["desired"] == "running":
                 report = manager.view(doc)
                 if not report["runtime_started"]:
-                    action = (f"Retry with\n  buzz-server start {ident}\nOr cancel with\n  buzz-server stop {ident}"
-                              if report["service_state"] == "inactive" else f"Check\n  buzz-server status {ident}")
-                    raise Error("start_unverified", f"{ident} was asked to run but isn't ready. {action}")
+                    actions = ((NextStep("Retry startup", literal=f"buzz-server start {ident}"), cancel_start(ident))
+                               if report["service_state"] == "inactive" else (check_start(ident),))
+                    raise Guidance("start_unverified", f"{ident} was asked to run but isn't ready.", *actions)
             else:
                 manager.supervisor.require_disabled(manager.supervisor.inspect())
     if exists and not creating and doc["desired"] == "running":

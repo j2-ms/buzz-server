@@ -6,6 +6,8 @@ import os
 import re
 import shlex
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -276,6 +278,15 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(str(report).count("[unsafe value omitted]"), 3)
             self.assertNotIn("changed", str(report))
             self.assertNotIn("\x1b[2J", str(report))
+
+    def test_permission_recovery_preserves_the_quoted_path_without_decoration(self):
+        path = Path("/home/Example operator's directory/with  two spaces/.local/bin")
+        error = cli.release.UserBinPermissions(path, SimpleNamespace(st_dev=1, st_ino=2, st_mode=0o775))
+        for width in (44, 80):
+            with (self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)),
+                  patch.object(cli, "execute", side_effect=error), contextlib.redirect_stderr(Screen()) as err):
+                self.assertEqual(cli.main(["install", "--prefix", "/unused"]), 1)
+                self.assertIn("  chmod g-w,o-w -- " + shlex.quote(str(path)), err.getvalue().splitlines())
 
     def test_an_interrupted_start_review_never_approves(self):
         question = Question(Section(text="Publish the profile for scout."), "Start scout?", "leave scout stopped")

@@ -171,8 +171,8 @@ def execute(args):
 
 
 def review(summary, data):
-    def setting(key, value):
-        return f"{value} ({'default' if key in data['defaults'] else 'chosen'})"
+    def setting(key, text):
+        return f"{text} ({'default' if key in data['defaults'] else 'chosen'})"
 
     profile = data["profile"]
     policy = data["sender_policy"]
@@ -181,11 +181,11 @@ def review(summary, data):
     origin = data["origin"]
     prompt = "local file" if origin["kind"] == "local" else f"{origin['files']} Git file(s) at {origin['commit']}"
     summary.section(f"Pi for {data['purpose']} · {data['id']}")
-    summary.field("Relay host", data["relay_host"])
+    summary.field("Relay host", data["relay_host"], literal=True)
     summary.field("Owner", data["owner"], literal=True)
-    summary.field("Public name", setting("name", profile["name"]))
-    summary.field("About", setting("about", about))
-    summary.field("Avatar", setting("avatar", profile["avatar"] or "none"))
+    summary.field(setting("name", "Public name"), profile["name"], literal=True)
+    summary.field(setting("about", "About"), about, literal=True)
+    summary.field(setting("avatar", "Avatar"), profile["avatar"] or "none", literal=True)
     summary.field("Senders", setting("sender_policy", senders))
     summary.field("Scope", setting("session_policy", data["session_policy"]))
     summary.field("Auto memory", setting("memory_enabled", "on" if data["memory_enabled"] else "off"))
