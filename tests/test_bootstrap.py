@@ -238,7 +238,12 @@ try:
 except OSError:
     r = None
 if not r or r.returncode or hashlib.sha256(r.stdout).hexdigest() != pin:
-    msg = "Cannot verify the installer. Check curl and GitHub access, then use the current Buzz Server README."
+    msg = "Cannot verify the installer. "
+    if r and not r.returncode:
+        msg += ("GitHub may have an older copy. Wait five minutes, then retry from the current Buzz Server README. "
+                "If verification still fails, stop and contact the maintainer.")
+    else:
+        msg += "Check curl and GitHub access, then use the current Buzz Server README."
     error = dict(code="release_refused", message=msg)
     sys.exit(json.dumps(dict(schema_version=1, operation="install", ok=False, error=error)) if "--json" in sys.argv else msg)
 exec(r.stdout)'""".replace('"PIN"', '"' + digest((SOURCE / 'buzz_server/bootstrap.py').read_bytes()) + '"')
@@ -264,6 +269,11 @@ exec(r.stdout)'""".replace('"PIN"', '"' + digest((SOURCE / 'buzz_server/bootstra
                     self.assertEqual(result.returncode, 1)
                     self.assertEqual(result.stdout, b'')
                     self.assertIn(b'Cannot verify the installer', result.stderr)
+                    if code:
+                        self.assertIn(b'Check curl and GitHub access', result.stderr)
+                    else:
+                        self.assertIn(b'Wait five minutes', result.stderr)
+                        self.assertIn(b'stop and contact the maintainer', result.stderr)
                     if flags:
                         self.assertEqual(json.loads(result.stderr)['error']['code'], 'release_refused')
                     self.assertFalse((self.base / 'ran').exists())

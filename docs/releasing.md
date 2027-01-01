@@ -168,7 +168,12 @@ the repository's [release immutability settings](https://docs.github.com/en/code
    both executable digests, tag creation, public signing and publication.
    Keep that decision separately. A maintainer may delegate these actions
    for this release only.
-3. Check there is no matching branch, draft or release. Create the approved
+3. After merging an installer change, allow at least five minutes for
+   GitHub's raw file cache to refresh before tagging or dispatching. Compare
+   the public installer at the README URL with the reviewed bytes. If they
+   differ, stop and investigate. A stale response can also stop the build
+   before signing and consume the approved dispatch.
+   Check there is no matching branch, draft or release. Create the approved
    lightweight `vX.Y.Z` tag at that exact `main` tip. Never move or recreate
    a release tag. Creating a tag does not start publication.
 4. Set `tag`, `commit`, `cli_sha256` and `installer_sha256` from the approval

@@ -52,7 +52,12 @@ a verifier or sign in. Allow space in your home directory and access to
 GitHub and Sigstore over HTTPS. A version check, a declined offer and a
 check with no newer CLI need no verifier.
 
-**If verification stops**, keep using the existing CLI. Check network
+**If the README command cannot verify the installer**, GitHub may still
+serve an older file just after a change. Wait five minutes and retry from
+the current README. If the check still fails, stop and contact the maintainer.
+Never change the expected hash to match a download.
+
+**If publisher verification stops**, keep using the existing CLI. Check network
 access, free space and the latest README command. If it still fails, ask
 the maintainer to check the published evidence. Don't run a downloaded
 file to diagnose a signature failure. A failed verification never switches

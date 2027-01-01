@@ -48,7 +48,12 @@ try:
 except OSError:
     r = None
 if not r or r.returncode or hashlib.sha256(r.stdout).hexdigest() != pin:
-    msg = "Cannot verify the installer. Check curl and GitHub access, then use the current Buzz Server README."
+    msg = "Cannot verify the installer. "
+    if r and not r.returncode:
+        msg += ("GitHub may have an older copy. Wait five minutes, then retry from the current Buzz Server README. "
+                "If verification still fails, stop and contact the maintainer.")
+    else:
+        msg += "Check curl and GitHub access, then use the current Buzz Server README."
     error = dict(code="release_refused", message=msg)
     sys.exit(json.dumps(dict(schema_version=1, operation="install", ok=False, error=error)) if "--json" in sys.argv else msg)
 exec(r.stdout)'
