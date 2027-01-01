@@ -61,12 +61,15 @@ Never change the expected hash to match a download.
 Just after publication, the installer may still see unsigned v0.18.0 even
 when the Releases page shows v0.19.0. Wait five minutes and retry from the
 current README. Check access to GitHub and Sigstore and available disk space.
-If verification still fails, ask
-the maintainer to check the published evidence. Don't run a downloaded
-file to diagnose a signature failure. A failed verification never switches
-the active CLI or restarts workers. After an interruption, check
-`~/.local/bin/buzz-server --version` before retrying with the same account,
-prefix and directories.
+If verification still fails, ask the maintainer to check the published
+evidence. Don't run a downloaded file to diagnose a signature failure.
+A failed verification never switches the active CLI or restarts workers.
+
+**After an interruption**, run `--version` with the
+[full path to the same launcher](#find-the-launcher). A different copy
+may come first on your PATH. Retry with the same account, prefix and
+directories. If the installer refuses a retry, keep the files in place
+and [check what happened during activation](#what-happens-during-activation).
 
 <details>
 <summary>What the installer and updater check</summary>
@@ -123,18 +126,22 @@ are `$HOME/.local/buzz-server-cli`, `$HOME/.local/share/buzz-server` and
 `$HOME/.config/systemd/user`; ambient XDG overrides are deliberately ignored by
 the bootstrap.
 
-For example, if `prefix`, `state` and `units` contain your original absolute
-paths, add a space and the following arguments **after the closing quote**
-on the last line of the README command before pasting it into Bash.
+For an upgrade, set the Bash variables `prefix`, `state` and `units` to
+your original absolute paths. Add a space and these arguments **after
+the closing quote** on the last line of the README command before pasting
+it into Bash. The `:?` checks prevent the command from running if a
+variable is empty or unset.
 
 ```text
---prefix "$prefix" --state-dir "$state" --unit-dir "$units" --skip-dependencies
+--prefix "${prefix:?}" --state-dir "${state:?}" --unit-dir "${units:?}" --skip-dependencies
 ```
 
-Use the same state and unit arguments before each CLI operation.
+Check the version with that launcher's full path. Use the same state
+and unit arguments before each CLI operation.
 
 ```sh
-"$prefix/bin/buzz-server" --state-dir "$state" --unit-dir "$units" fleet --attention
+"${prefix:?}/bin/buzz-server" --version
+"${prefix:?}/bin/buzz-server" --state-dir "${state:?}" --unit-dir "${units:?}" fleet --attention
 ```
 
 `--json` preserves the v1 CLI stdout/stderr envelope and suppresses prose.
@@ -301,8 +308,9 @@ check. Keep your installation in place.
    original unsigned v0.18.0 files.
 2. Run the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
    as the original operator. Keep your [custom paths](#custom-paths-and-automation)
-   if you used them. Append `--skip-dependencies` to leave optional tools
-   alone. Your update preference, running workers and private files stay in place.
+   if you used them. Append `--skip-dependencies` after the closing quote
+   on the last line to leave optional tools alone. Your update preference,
+   running workers and private files stay in place.
 3. Check the same launcher after installation. For a custom prefix, use
    its `bin/buzz-server` and the same state and unit directories.
 
@@ -369,7 +377,8 @@ before using this command. For a source installation, use
 
 After [preparing your agents](#prepare-your-agents), run this as the same
 operator to check for and immediately install the latest stable release.
-For a custom prefix, use its `bin/buzz-server` in both commands.
+For [custom paths](#custom-paths-and-automation), use your prefix's
+`bin/buzz-server` in both commands and keep the same state and unit directories.
 
 ```sh
 ~/.local/bin/buzz-server update

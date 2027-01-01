@@ -39,7 +39,9 @@ for the same tag and commit. You still trust the publisher to review the
 code and choose what to release.
 [See what is checked](docs/releases.md#verify-the-download).
 
-**Copy the whole block once** and paste it into Bash.
+For a default install, **copy the whole block once** and paste it into
+Bash. If you use [custom paths](docs/releases.md#custom-paths-and-automation),
+add your original directory arguments to the last line before pasting.
 
 ```bash
 /usr/bin/python3 -Ic '
@@ -66,7 +68,9 @@ exec(r.stdout)'
 At **Install missing tools?**, press **Enter** to get the tools your agent
 needs. If asked about changing access to a folder, [check who uses it first](docs/releases.md#custom-paths-and-automation).
 
-Run the launcher directly. Expect `0.19.0` or later.
+Check the launcher below for a default install. For a custom prefix,
+use [its own launcher](docs/releases.md#find-the-launcher). Expect
+`0.19.0` or later.
 
 ```sh
 ~/.local/bin/buzz-server --version
@@ -78,8 +82,8 @@ Run the launcher directly. Expect `0.19.0` or later.
 buzz-server setup
 ```
 
-**Command not found?** Try `~/.local/bin/buzz-server setup` or
-[find the launcher](docs/releases.md#find-the-launcher).
+**Command not found?** For a default install, try `~/.local/bin/buzz-server setup`.
+For custom paths, [find your launcher](docs/releases.md#find-the-launcher).
 If your installer suggests `buzz-server doctor` and `setup` is missing
 from `buzz-server --help`, [use the manual setup guide](docs/releases.md#first-install).
 
