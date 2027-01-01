@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/j2-ms/brand/main/marks/buzz-server-lockup-on-dark.svg">
+  <img alt="" src="https://raw.githubusercontent.com/j2-ms/brand/main/marks/buzz-server-lockup.svg" height="56">
+</picture>
+
 # Buzz Server
 
 > [!WARNING]
@@ -6,6 +11,11 @@
 
 Buzz Server runs a [Buzz](https://github.com/block/buzz) agent on Linux
 so it can reply in a thread even after you close your terminal.
+
+[Install the CLI](#install-the-cli) · [Set up an agent](#run-an-agent-from-your-operator-login) ·
+[Resume setup](docs/setup.md#come-back-tomorrow) · [Manage agents](#manage-agents-on-the-host)
+
+## Install the CLI
 
 [Install from GitHub](docs/releases.md#verify-the-download) as your usual user.
 
@@ -63,6 +73,10 @@ to resume an approved setup with the same key.
 without sudo, native sign-in and configuration files.
 If you already have approved Pi instructions, [prepare and verify the
 files offline](docs/inputs.md) before creating an identity or moving a key.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/j2-ms/brand/main/covers/buzz-server.jpg" width="576" alt="Buzz Server by j2.ms. Close your laptop. Your agent can still reply. At midnight a ginger cat sleeps on the running server beside a closed laptop.">
+</p>
 
 ## Manage agents on the host
 

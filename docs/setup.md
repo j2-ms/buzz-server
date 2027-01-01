@@ -116,6 +116,7 @@ to check that Scout can work without your terminal.
 ## Come back tomorrow
 
 Run `buzz-server` from the same login to see where you left off.
+If you chose a different agent ID, use it in place of `scout` below.
 
 | Where you left off | What to do |
 | --- | --- |
