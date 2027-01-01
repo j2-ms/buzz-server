@@ -228,6 +228,20 @@ class CliTests(unittest.TestCase):
             self.assertTrue(schnorr_verify(bytes.fromhex(created["identity"]), bytes.fromhex(event["id"]),
                                            bytes.fromhex(event["sig"])))
 
+    def test_same_account_creation_keeps_the_login_returned_by_linux_intact(self):
+        login = "operator-" + "b" * 32 + "  local"
+        with patch.object(cli, "pwd") as names:
+            names.getpwuid.return_value.pw_name = login
+            data = self.create()
+        self.assertEqual(data["service_account"]["name"], login)
+        for width in (32, 44, 80):
+            with (self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width), TERM="dumb"),
+                  patch.object(cli.terminal, "interactive", return_value=True)):
+                lines = cli.render("create", data).splitlines()
+                self.assertEqual(lines[lines.index("Service account") + 1], login)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIn("Service account: " + login, cli.render("create", data).splitlines())
+
     def test_same_account_status_shows_prompt_source_and_start_offers_reply_check(self):
         self.create()
         data = self.call("status", "agent")

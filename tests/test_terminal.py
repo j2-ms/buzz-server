@@ -391,7 +391,7 @@ class TerminalTests(unittest.TestCase):
     def test_long_sign_in_rows_and_recovery_instructions_keep_actions_together(self):
         from buzz_server import recovery_cli
         ident = "hollis-" + "a" * 33
-        agent = {"id": ident, "identity": "ab" * 32, "account": "buzz-hollis", "step": "exited",
+        agent = {"id": ident, "identity": "ab" * 32, "account": "buzz-" + "a" * 27, "step": "exited",
                  "prior": "running", "service": "stopped", "harness": "goose", "deadline": "2027-01-01T12:00:00Z",
                  "reason": None, "restart_available": True}
         plan = {"action": "renew", "step": "status", "plan": "ab" * 10, "through": "2027-01-02",
@@ -403,6 +403,7 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
                 text = cli.render("maintain", plan)
                 self.assertIn(ident, text.splitlines())
+                self.assertIn(agent["account"], text.splitlines())
                 self.assertIn("\x1b[1msetup exited\x1b[0m", text.splitlines())
                 self.assertIn(agent["identity"], text.splitlines())
                 self.assertIn("  buzz-server maintain renew confirm " + plan["plan"] +
@@ -414,6 +415,10 @@ class TerminalTests(unittest.TestCase):
                 self.assertEqual(terminal.cue(owner_command, "warning"), owner_command)
                 preview = cli.render("monitor", {"action": "enable", "timer": "active"})
                 self.assertIn("  buzz-server monitor status", preview.splitlines())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIn("Account: " + agent["account"], cli.render("maintain", plan).splitlines())
+            agent["account"] = None
+            self.assertIn("Account: operator login", cli.render("maintain", plan).splitlines())
 
     def test_stderr_notices_keep_prompts_and_copy_lines_on_their_stream(self):
         terminal.notice("Apply this change? [y/N]", kind="question")

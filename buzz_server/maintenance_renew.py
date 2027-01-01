@@ -538,7 +538,7 @@ def render(data):
         report.field("Service", f"{service} · {row['harness'] or 'unknown'}")
         report.field("Reminder", row["deadline"] or "unknown")
         if row["identity"]:
-            report.field("Account", row["account"] or "operator login")
+            report.field("Account", row["account"] or "operator login", literal=True)
             report.field("Buzz identity", row["identity"], literal=True)
         if row["reason"]:
             report.line(REASONS[row["reason"]], "warning")

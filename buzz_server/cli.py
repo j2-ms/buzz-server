@@ -1068,7 +1068,7 @@ def service_details(operation, data, *, verbose):
     report.section("Service")
     report.field("Systemd", f"{data['service_state']} · requested {data['desired']}")
     if operation == "create":
-        report.field("Service account", data["service_account"]["name"])
+        report.field("Service account", data["service_account"]["name"], literal=True)
     if kind != "goose" or operation == "create":
         report.field("Harness", config.HARNESS_NAMES[kind] + (" (host-installed)" if kind != "goose" else ""))
     if "iron" in data:
