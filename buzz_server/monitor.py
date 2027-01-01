@@ -14,12 +14,13 @@ from .storage import Store, agent_id
 def register(commands, parser):
     group = commands.add_parser("monitor", help="Preview alerts, send heartbeats and watch for missed checks",
                                 description="Share selected fleet signals with Uptime Kuma Push and incident webhooks.",
-                                epilog="Start with buzz-server monitor setup. Preview stays local. "
-                                       "Use --json before monitor to inspect the outgoing fields.")
+                                examples=(("Configure and preview locally", "buzz-server monitor setup"),
+                                          ("Inspect outgoing fields without sending", "buzz-server --json monitor preview")))
     sub = group.add_subparsers(dest="action", parser_class=parser)
     setup = sub.add_parser("setup", help="Choose public aliases and private URLs, then preview offline",
                            description="Run without flags for guided setup. No requests are sent.",
-                           epilog="Example: buzz-server monitor setup --host east --agent assistant=helper --kuma --webhook")
+                           examples=(("Example with public aliases",
+                                      "buzz-server monitor setup --host east --agent assistant=helper --kuma --webhook"),))
     setup.add_argument("--host", metavar="ALIAS", help="Public name unique to this host")
     setup.add_argument("--agent", action="append", default=[], metavar="ID=ALIAS",
                        help="Map a local ID to a public alias. Repeat for up to 24 agents.")

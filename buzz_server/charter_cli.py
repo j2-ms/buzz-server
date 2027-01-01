@@ -1,5 +1,4 @@
 """Operator-facing charter workflow. Never render assembled text or private paths."""
-import argparse
 from collections import Counter
 import json
 from pathlib import Path
@@ -15,15 +14,12 @@ from .storage import agent_id
 def register(commands, parser):
     root = commands.add_parser("charter", help="Preview shared instructions, pilot one dedicated agent and verify before rollout",
         description="Roll out approved Git instructions to dedicated agents. A merge never changes a service.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Start here
-  buzz-server charter example
-  buzz-server charter preview approved.json
-  buzz-server charter plan approved.json --pilot alice
-
-Preview and plan need no sudo. Plan saves private copies without changing
-services. Follow the next command in each result. After a disconnect, use
-buzz-server charter status. See docs/charters.md for a complete example.""")
+        epilog="Preview and plan need no sudo. Plan saves private copies without changing services. "
+               "Follow the next command in each result. See docs/charters.md for a complete example.",
+        examples=(("See the manifest format", "buzz-server charter example"),
+                  ("Check an approved manifest", "buzz-server charter preview approved.json"),
+                  ("Save a plan with one pilot", "buzz-server charter plan approved.json --pilot alice"),
+                  ("Find plans after a disconnect", "buzz-server charter status")))
     commands = root.add_subparsers(dest="action", required=True, parser_class=parser, metavar="STEP")
 
     def step(name, purpose):

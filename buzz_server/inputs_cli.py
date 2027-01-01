@@ -171,8 +171,8 @@ def execute(args):
 
 
 def review(summary, data):
-    def setting(key, value):
-        return f"{value} ({'default' if key in data['defaults'] else 'chosen'})"
+    def setting(key, text):
+        return f"{text} ({'default' if key in data['defaults'] else 'chosen'})"
 
     profile = data["profile"]
     policy = data["sender_policy"]
@@ -180,19 +180,20 @@ def review(summary, data):
     about = json.dumps(profile["about"], ensure_ascii=False) if profile["about"] else "none"
     origin = data["origin"]
     prompt = "local file" if origin["kind"] == "local" else f"{origin['files']} Git file(s) at {origin['commit']}"
-    summary.section(f"Pi for {data['purpose']} · {data['id']}")
-    summary.field("Relay host", data["relay_host"])
-    summary.field("Owner", data["owner"])
-    summary.field("Public name", setting("name", profile["name"]))
-    summary.field("About", setting("about", about))
-    summary.field("Avatar", setting("avatar", profile["avatar"] or "none"))
+    summary.section(f"Pi for {data['purpose']}")
+    summary.field("Agent", data["id"], literal=True)
+    summary.field("Relay host", data["relay_host"], literal=True)
+    summary.field("Owner", data["owner"], literal=True)
+    summary.field(setting("name", "Public name"), profile["name"], literal=True)
+    summary.field(setting("about", "About"), about, literal=True)
+    summary.field(setting("avatar", "Avatar"), profile["avatar"] or "none", literal=True)
     summary.field("Senders", setting("sender_policy", senders))
     summary.field("Scope", setting("session_policy", data["session_policy"]))
     summary.field("Auto memory", setting("memory_enabled", "on" if data["memory_enabled"] else "off"))
     summary.section("Private instructions")
     summary.line(f"{prompt}, {origin['additions']} additions, {data['prompt_bytes']} bytes")
-    summary.field("Instructions SHA-256", data["prompt_sha256"])
-    summary.field("Whole set SHA-256", data["check"])
+    summary.field("Instructions SHA-256", data["prompt_sha256"], literal=True)
+    summary.field("Whole set SHA-256", data["check"], literal=True)
 
 
 def render(data):
@@ -213,5 +214,5 @@ def render(data):
                      "You still need adopt preview.")
     else:
         summary.line("Replace ACCOUNT with the existing dedicated Linux login.")
-    summary.line("  " + data["next"], literal=True)
+    summary.command(data["next"])
     return summary

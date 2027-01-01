@@ -88,9 +88,31 @@ class InputTests(unittest.TestCase):
         self.assertEqual(Path(candidate["prompt_file"]).read_bytes(), CONTENT)
         self.assertNotIn(SECRET, (self.output / inputs.RECEIPT).read_text())
         human = self.call("verify", self.output, "--check", result["check"], structured=False)
-        for value in ("owner-only", "channel (default)", "on (default)", "same-owner", "SHA-256", "Next"):
+        for value in ("Public name (default)", "owner-only", "channel (default)", "on (default)",
+                      "same-owner", "SHA-256", "Next"):
             self.assertIn(value, human)
         self.assertIn("  " + result["next"], human.splitlines())
+
+    def test_review_preserves_exact_public_values_before_saving(self):
+        host = "relay." + "community." * 7 + "example.test"
+        name = "Scout  🌱  京都"
+        about = "Shade  garden\nLocal\tadvice for café owners"
+        avatar = "https://images.example.test/" + "garden/" * 9 + "scout.png"
+        args = ("prepare", "assistant", "--owner", OWNER, "--relay", "wss://" + host, "--output", self.output,
+                "--prompt", self.source, "--name", name, "--about", about, "--avatar", avatar)
+        for width in (44, 80):
+            with (self.subTest(width=width), patch.dict(os.environ, TERM="dumb", COLUMNS=str(width)),
+                  patch.object(terminal, "interactive", return_value=True),
+                  patch.object(terminal, "ask", return_value=""), patch.object(terminal, "confirm", return_value=False)):
+                lines = self.call(*args, structured=False).splitlines()
+                for label, value in (("Relay host", host), ("Public name (chosen)", name),
+                                     ("About (chosen)", json.dumps(about, ensure_ascii=False)),
+                                     ("Avatar (chosen)", avatar)):
+                    self.assertEqual(lines[lines.index(label) + 1], value)
+                self.assertFalse(self.output.exists())
+        saved = self.call(*args)
+        self.assertEqual(saved["relay_host"], host)
+        self.assertEqual(saved["profile"], {"name": name, "about": about, "avatar": avatar})
 
     def test_adoption_export_can_relocate_without_git_or_private_sources(self):
         additional = self.root / "restrictions"

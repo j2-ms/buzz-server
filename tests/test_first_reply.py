@@ -47,6 +47,7 @@ class ReplyTest(unittest.TestCase):
         self.out, self.err = io.StringIO(), io.StringIO()
         tty.isatty = self.out.isatty = self.err.isatty = lambda: True
         with (patch.object(sys, "stdin", tty), contextlib.redirect_stdout(self.out),
+              patch.object(terminal, "_decision_line", side_effect=lambda: tty.readline().encode()),
               contextlib.redirect_stderr(self.err)):
             yield
 

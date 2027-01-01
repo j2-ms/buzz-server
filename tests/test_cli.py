@@ -228,6 +228,20 @@ class CliTests(unittest.TestCase):
             self.assertTrue(schnorr_verify(bytes.fromhex(created["identity"]), bytes.fromhex(event["id"]),
                                            bytes.fromhex(event["sig"])))
 
+    def test_same_account_creation_keeps_the_login_returned_by_linux_intact(self):
+        login = "operator-" + "b" * 32 + "  local"
+        with patch.object(cli, "pwd") as names:
+            names.getpwuid.return_value.pw_name = login
+            data = self.create()
+        self.assertEqual(data["service_account"]["name"], login)
+        for width in (32, 44, 80):
+            with (self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width), TERM="dumb"),
+                  patch.object(cli.terminal, "interactive", return_value=True)):
+                lines = cli.render("create", data).splitlines()
+                self.assertEqual(lines[lines.index("Service account") + 1], login)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIn("Service account: " + login, cli.render("create", data).splitlines())
+
     def test_same_account_status_shows_prompt_source_and_start_offers_reply_check(self):
         self.create()
         data = self.call("status", "agent")
@@ -272,12 +286,13 @@ class CliTests(unittest.TestCase):
         self.assertTrue(err.getvalue().startswith('Local preflight failed [supervisor_unavailable]: Check the user manager.'))
         self.assertIn('relay access and Buzz replies were not checked', err.getvalue())
 
-    def guided(self, answers):
+    def guided(self, answers, ending="\n"):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
              patch("sys.stdin.isatty", return_value=True), \
              patch.object(out, "isatty", return_value=True), patch.object(err, "isatty", return_value=True), \
              patch("buzz_server.terminal._private_line", side_effect=lambda label: input(label)), \
+             patch("buzz_server.terminal._decision_line", side_effect=lambda: (input("") + ending).encode()), \
              patch("builtins.input", side_effect=answers), patch("buzz_server.runtime.tool", return_value="/usr/bin/true"):
             code = cli.main(["--state-dir", str(self.root), "--unit-dir", str(self.units), "create", "agent"])
         return code, out.getvalue(), err.getvalue()
@@ -318,6 +333,13 @@ class CliTests(unittest.TestCase):
             code, _, _ = self.guided(answers)
             self.assertEqual(code, 1)
             self.assertFalse((self.root / "agents/agent").exists())
+
+    def test_guided_partial_yes_does_not_authorize_creation(self):
+        answers = ["", "", "", "ab" * 32, "wss://relay.example", "Test instructions", "yes"]
+        code, _, err = self.guided(answers, ending="")
+        self.assertEqual(code, 1)
+        self.assertIn("creation_cancelled", err)
+        self.assertFalse((self.root / "agents/agent").exists())
 
     def test_guided_nonterminal_and_json_refused(self):
         self.assertEqual(self.call("create", "agent", success=False)["code"], "interactive_required")

@@ -255,7 +255,9 @@ class DedicatedCliTests(unittest.TestCase):
             argv.insert(0, "--json")
         mock_private = (patch("buzz_server.terminal._private_line", side_effect=lambda label: input(label))
                         if args[0] == "create" and not structured else contextlib.nullcontext())
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock_private:
+        mock_approval = (patch("buzz_server.terminal._decision_line", side_effect=lambda: (input("") + "\n").encode())
+                         if args[0] == "create" and not structured else contextlib.nullcontext())
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock_private, mock_approval:
             code = cli.main([*argv, *args])
         self.assertEqual(code, 0 if success else 1, err.getvalue())
         self.assertNotIn("SYNTHETIC-PRIVATE", out.getvalue() + err.getvalue())

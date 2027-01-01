@@ -15,6 +15,10 @@ We'll call the agent `scout`. Pick any available short ID and keep using
 when you approve creation. Until then, Ctrl+C or a disconnect discards
 them. Any tools you already installed stay on the host.
 
+Run `buzz-server setup --help` offline to preview the choices. Replace
+`scout` and `buzz-scout` in the examples with your ID and the Linux login
+your administrator confirmed. To start with the guided questions, run
+
 ```sh
 buzz-server setup
 ```
@@ -83,9 +87,9 @@ buzz-server setup
    explain regular membership.
 
    Still waiting? Press Enter to exit with Scout stopped. Once admission
-   is confirmed, resume with `buzz-server setup scout`. Approve start when
-   you're ready to publish the profile and run Scout after reboot. Starting
-   the worker never grants membership.
+   is confirmed, resume with `buzz-server setup scout`. Type `yes` and press
+   Enter when you're ready to publish the profile, start Scout now and run
+   it after reboot. Starting the worker never grants membership.
 
    **Want only your own key or one coordinator to wake Scout?** The default
    also admits verified agents you own. Press Enter to leave Scout stopped,

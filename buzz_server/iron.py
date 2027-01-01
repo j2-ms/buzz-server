@@ -28,8 +28,9 @@ def register(commands, parser):
     install.add_argument("--archive", required=True, help=f"Local upstream iron-proxy_{VERSION}_linux_amd64.tar.gz")
     connect = operations.add_parser("connect", help="Require a trusted Iron route on a stopped Pi unit",
                                     description="Install the route on a stopped, upgraded Pi worker. No direct mode. See docs/iron.md.",
-                                    epilog="buzz-server iron connect assistant --proxy http://10.0.0.7:8080 "
-                                           "--destination api.example.org --ca /etc/iron.crt --egress-restricted")
+                                    examples=(("Replace scout and the example route. Confirm direct access is blocked before connecting.",
+                                               "buzz-server iron connect scout --proxy http://10.0.0.7:8080 "
+                                               "--destination api.example.org --ca /etc/iron.crt --egress-restricted"),))
     connect.add_argument("id", type=agent_id)
     connect.add_argument("--proxy", help="Iron CONNECT listener, http://IP:PORT on your private network")
     connect.add_argument("--destination", help="HTTPS provider hostname for the TLS check, no URL or credentials")

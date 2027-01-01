@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -171,21 +172,50 @@ def child(action, candidate, version):
     return local_release(release, candidate, version, cli.main, corrupt=action == "corrupt")
 
 
-def run(home, command, operation=None, *, reject=False):
+def run(home, command, operation=None, *, reject=None, columns=80):
+    env = dict(HOME=str(home), LANG="C.UTF-8", PATH="/usr/bin:/bin", COLUMNS=str(columns))
     result = subprocess.run(command, cwd=home, stdin=subprocess.DEVNULL, capture_output=True,
-                            timeout=25, env=dict(HOME=str(home), LANG="C.UTF-8", PATH="/usr/bin:/bin"))
-    assert result.returncode == int(reject)
+                            timeout=25, env=env)
+    assert result.returncode == int(reject is not None)
     output, other = (result.stderr, result.stdout) if reject else (result.stdout, result.stderr)
     assert not other
     if not operation:
-        return output.strip()
+        return output
     response = json.loads(output)
     assert response["schema_version"] == 1 and response["operation"] == operation
     assert response["ok"] is (not reject)
     if reject:
-        assert response["error"]["code"] == "release_refused"
-    else:
-        return response["data"]
+        assert response["error"]["code"] == reject
+        return response["error"]["message"]
+    return response["data"]
+
+
+def returning_operator(home, launcher, version):
+    """Use only the updated launcher with redirected streams and no input."""
+    assert run(home, [launcher]) == f"{version}\n".encode()
+    for columns in (44, 80):
+        help_text = run(home, [launcher, "setup", "--help"], columns=columns)
+        assert b"\x1b" not in help_text
+        lines = {line.strip() for line in help_text.splitlines()}
+        assert {b"buzz-server setup scout", b"buzz-server setup scout --account buzz-scout",
+                b"buzz-server iron --help"} <= lines
+        # Leave public help from the installed launcher for visual review.
+        print(f"Setup help at {columns} columns\n{help_text.decode()}")
+
+    typo = run(home, [launcher, "setpu"], reject="usage")
+    assert b"Error [usage]" in typo and b"setpu" not in typo
+    assert b"  buzz-server setup --help" in typo.splitlines()
+    print(f"Typo recovery\n{typo.decode()}")
+    message = run(home, [launcher, "--json", "setpu"], "unknown", reject="usage")
+    assert isinstance(message, str) and message and "setpu" not in message
+
+    text = run(home, [launcher, "licenses"]).decode()
+    data = run(home, [launcher, "--json", "licenses"], "licenses")
+    notice = (SOURCE / "NOTICE").read_text(encoding="utf-8")
+    assert data["notice"] in notice.splitlines() and "Apache-2.0" in data["notice"]
+    assert re.fullmatch("[0-9a-f]{40}", data["revision"]) and data["revision"] in notice
+    assert data["license"] == (SOURCE / "LICENSE").read_text(encoding="utf-8")
+    assert data["notice"] in text and data["revision"] in text and data["license"].rstrip() in text
 
 
 def snapshot(root):
@@ -273,33 +303,37 @@ def trial(root, candidate):
     baseline(previous)
     home = root / "upgrade"
     home.mkdir()
-    version = run(home, [*PYTHON, candidate / ARCHIVE, "--version"]).decode()
+    version = run(home, [*PYTHON, candidate / ARCHIVE, "--version"]).decode().strip()
     probe = [*PYTHON, __file__, "--disposable", "--candidate", candidate, "--child", version]
     prefix = home / ".local/buzz-server-cli"
     state = home / ".local/share/buzz-server"
     launcher = home / ".local/bin/buzz-server"
     run(home, [*PYTHON, previous / ARCHIVE, "--json", "install", "--prefix", prefix, "--skip-dependencies"], "install")
-    assert run(home, [launcher, "--version"]) == OLD.encode()
+    assert run(home, [launcher, "--version"]) == f"{OLD}\n".encode()
     assert not run(home, [launcher, "--json", "update", "--auto", "off"], "update")["auto_update"]
     assert not run(home, [*probe, "seed"])
     before, original = snapshot(prefix), snapshot(state)
-    run(home, [*probe, "corrupt"], "update", reject=True)
+    run(home, [*probe, "corrupt"], "update", reject="release_refused")
     assert snapshot(prefix) == before and snapshot(state) == original
-    assert run(home, [launcher, "--version"]) == OLD.encode()
+    assert run(home, [launcher, "--version"]) == f"{OLD}\n".encode()
     print(f"PASS {OLD} rejected a same-size damaged archive without changing private state or the installation")
     result = run(home, [*probe, "retry"], "update")
     assert result["updated"] and not result["workers_restarted"] and result["version"] == version
-    assert run(home, [launcher, "--version"]) == version.encode()
+    assert run(home, [launcher, "--version"]) == f"{version}\n".encode()
     assert (prefix / "active/app.pyz").read_bytes() == (candidate / ARCHIVE).read_bytes()
     assert json.loads((prefix / "installation.json").read_bytes())["auto_update"] is False
+    installed = snapshot(prefix)
+    returning_operator(home, launcher, version)
+    assert snapshot(prefix) == installed
     assert not run(home, [*probe, "read"])
     assert snapshot(state) == original
+    print("PASS updated launcher reported version, setup help, typo recovery and licenses without changing agent state")
     print(f"PASS {OLD} to {version} retained identity, grant, sender policy, instructions, settings and work")
     for action in ("old-installer", "new-installer"):
         fresh = root / action
         fresh.mkdir()
         assert run(fresh, [*probe, action], "install")["version"] == version
-        assert run(fresh, [fresh / ".local/bin/buzz-server", "--version"]) == version.encode()
+        assert run(fresh, [fresh / ".local/bin/buzz-server", "--version"]) == f"{version}\n".encode()
         print(f"PASS {action} installed and launched {version} in a clean home")
 
 

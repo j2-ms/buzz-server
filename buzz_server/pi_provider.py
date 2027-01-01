@@ -132,7 +132,7 @@ def approve(state, connection):
     else:
         action = "Test and replace the saved connection if it answers"
     while True:
-        reply = terminal.ask(f"{action}? [y/N/back]").strip().lower()
+        reply = terminal.ask(f"{action}? [y/N/back]", decision=True).strip().lower()
         if reply == "back":
             return False
         if reply in ("y", "yes"):

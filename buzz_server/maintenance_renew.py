@@ -1,5 +1,4 @@
 """Attended, one-at-a-time native sign-in. No provider settings enter the plan."""
-import argparse
 from datetime import date
 import os
 import re
@@ -33,11 +32,11 @@ REASONS = {
 def register(commands, parser):
     root = commands.add_parser("renew", help="Work through sign-in reminders privately, one agent at a time",
         description="Check expiring sign-ins. Only resume can open a native sign-in screen.",
-        formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False,
-        epilog="""Start with buzz-server maintain renew preview
-Save a queue with buzz-server maintain renew plan
-After a disconnect use buzz-server maintain renew status
-No automatic sign-in, restart, credential inspection or provider test.""")
+        allow_abbrev=False,
+        epilog="No automatic sign-in, restart, credential inspection or provider test.",
+        examples=(("Check reminders", "buzz-server maintain renew preview"),
+                  ("Save a queue", "buzz-server maintain renew plan"),
+                  ("Find queues after a disconnect", "buzz-server maintain renew status")))
     steps = root.add_subparsers(dest="renew_step", required=True, parser_class=parser, metavar="STEP")
 
     def step(name, purpose):
@@ -533,13 +532,14 @@ def render(data):
         service = row["service"] or "unknown"
         if row["prior"] and row["prior"] != service:
             service = f"{row['prior']} → {service}"
-        report.section(row["id"])
+        report.line("")
+        report.field("Agent", row["id"], literal=True)
         report.line(status, "warning" if row["step"] == "signing_in" else "ready" if row["step"] == "done" else "heading")
         report.field("Service", f"{service} · {row['harness'] or 'unknown'}")
         report.field("Reminder", row["deadline"] or "unknown")
         if row["identity"]:
-            report.field("Account", row["account"] or "operator login")
-            report.field("Buzz identity", row["identity"])
+            report.field("Account", row["account"] or "operator login", literal=True)
+            report.field("Buzz identity", row["identity"], literal=True)
         if row["reason"]:
             report.line(REASONS[row["reason"]], "warning")
         if row["step"] == "done":

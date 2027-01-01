@@ -502,7 +502,7 @@ def render(data):
     mode = policy["mode"]
     tone = "success" if checked else "warning" if data["blocked"] else "heading"
     report = terminal.Report(f"{data['id']} · {title}", tone)
-    report.field("Buzz identity", data["identity"])
+    report.field("Buzz identity", data["identity"], literal=True)
     report.field("Source", config.HARNESS_NAMES.get(data["source_harness"], "unsupported"))
     report.field("Subscription", data["subscription"])
     report.field("Senders", terminal.sender_access(policy) if mode in config.SENDER_MODES else mode)
@@ -537,7 +537,7 @@ def render(data):
         if data["prepared"]:
             report.line("Saved source.json and review.json privately.")
         if data["source_checked"]:
-            report.field("Review SHA-256", data["check"])
+            report.field("Review SHA-256", data["check"], literal=True)
     report.section("Next")
     report.line(data["next"])
     return report
