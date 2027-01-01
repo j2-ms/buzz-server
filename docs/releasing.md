@@ -41,8 +41,6 @@ with the original login and installation paths.
 1. Choose a numeric `X.Y.Z`. Update `__version__` in
    [the package](../buzz_server/__init__.py) and [the standalone bootstrap](../buzz_server/bootstrap.py).
    [Renew the installer pin](#maintain-the-trust-pins) in the same PR.
-   Check the [offline upgrade trial](testing.md#release-candidate-acceptance)
-   against the previous stable CLI and installer.
    Review the release workflow's `--notes` introduction. Include version-specific
    changes, upgrade advice and verification limits there. Keep the
    [operator guide](releases.md#before-upgrading) useful across releases,
@@ -76,6 +74,11 @@ with the original login and installation paths.
 )
 ```
 
+Set `stage` in the current shell to the absolute directory the build printed.
+From the root of the full Git checkout, run the
+[offline upgrade trial](testing.md#release-candidate-acceptance)
+against the previous stable CLI and installer.
+
 The [builder](../scripts/build_release.py) writes a deterministic, uncompressed
 zipapp and checksum. The bootstrap comes from the same checkout. The second
 build is for comparison only. Neither the builder nor the unit tests publish
@@ -98,6 +101,9 @@ and [verification instructions](https://docs.sigstore.dev/cosign/system_config/i
 Check the Linux amd64 binary with an already trusted verifier. Independently
 compare its size and SHA-256 with upstream metadata. Update the URL, length
 and digest in both the installer and [release workflow](../.github/workflows/release.yml).
+Update the [offline fixture](../tests/fixture_release.py) with the new
+verifier URL. Keep the previous URL in the fixture if the previous updater
+still uses it.
 Review the diff and repeat the [publisher check](../scripts/acceptance_publisher.py)
 on an isolated runner. It exercises a real signature from another project.
 Verify the Buzz Server identity separately on the published files.
@@ -149,8 +155,11 @@ workflow. It checks the approval statement but cannot establish who granted
 permission. Restrict write and tag access, protect reviews of `main` and check
 the repository's [release immutability settings](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
 
-1. Confirm independent approval and a successful Verify run on the final PR
-   commit before merge. Some checks run only on pull requests. Confirm that
+1. Before merge, confirm a successful Verify run and an approving GitHub
+   review on the final PR commit. The workflow counts reviews from owners,
+   members and collaborators other than the PR author. Resolve any
+   outstanding requests for changes from those reviewers and renew approval
+   after changes. Some checks run only on pull requests. Confirm that
    Verify also passed on the merged `main` commit and that both Git trees
    are identical. Rebuild from the merged commit.
    Stop if the artifacts differ from the reviewed digests. Review the release

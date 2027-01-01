@@ -762,8 +762,10 @@ timeout 300s /usr/bin/python3 -IB scripts/acceptance_publisher.py --disposable
 This verifies a public Stacksmith installer as data, never runs it and
 requires rejection under the Buzz Server identity, a different revision,
 another tag and changed bytes. Until the first signed release, PR verification
-also passes `--source-commit` with the PR head. It runs the README command in
-a fresh home, changing only the installer URL from `main` to that revision.
+also passes `--source-commit` with the checked-out test merge commit. This
+keeps the installer and README on the same revision even when the PR branch
+is behind its base. The trial runs the README command in a fresh home,
+changing only the installer URL from `main` to that revision.
 It skips optional tools, checks the pinned, unsigned public v0.18.0 archive
 and runs the launcher. Only the [approved release workflow](releasing.md#before-and-after-publication)
 exercises actual Buzz Server signing and signed public installation. Report

@@ -66,7 +66,7 @@ def bridge_install(bootstrap, root, revision):
         raise SystemExit("FAIL Invalid source commit.")
     command = (Path(__file__).resolve().parents[1] / "README.md").read_text().split(
         "```bash\n", 1)[1].split("\n```", 1)[0]
-    # The reviewed branch is not on main yet. Change only that URL component.
+    # Use the same Git tree as the candidate README. Change only the URL ref.
     url = "https://raw.githubusercontent.com/j2-ms/buzz-server/main/buzz_server/bootstrap.py"
     if command.count(url) != 1:
         raise SystemExit("FAIL Unexpected installer URL.")
@@ -90,7 +90,7 @@ def bridge_install(bootstrap, root, revision):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--disposable", action="store_true", required=True)
-    parser.add_argument("--source-commit", help="Check the README installer at this exact PR revision")
+    parser.add_argument("--source-commit", help="Check the README installer at the exact checked-out commit")
     args = parser.parse_args()
     if (sys.platform != "linux" or os.uname().machine != "x86_64" or os.getuid() == 0 or
             os.geteuid() != os.getuid() or sys.version_info < (3, 12) or not sys.flags.isolated or
