@@ -15,7 +15,7 @@ sudo or a systemd session. Runtime requirements depend on the
 
 ## First install
 
-Use the [README install command](../README.md#install-the-cli) on a fresh host.
+Use the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli) on a fresh host.
 It runs as you. No GitHub account or root login is needed.
 
 1. **Read the prompts.** Press Enter to accept the [private worker tools](#optional-private-prerequisites).
@@ -30,7 +30,7 @@ It runs as you. No GitHub account or root login is needed.
 
 ### Verify the download
 
-Use a trusted copy of the [project README](../README.md#install-the-cli).
+Use a trusted copy of the [current project README](https://github.com/j2-ms/buzz-server#install-the-cli).
 Its command downloads the [standalone installer](../buzz_server/bootstrap.py)
 with curl and checks both a successful transfer and the SHA-256 of the
 complete response **before running those same bytes**. This protects the
@@ -152,8 +152,10 @@ find `buzz-server`, open a fresh login shell. Check the launcher directly:
 ```
 
 If that succeeds, ensure `$HOME/.local/bin` is on your login shell's PATH.
-For a custom prefix, use that prefix's `bin/buzz-server`. The version check is
-offline and independent of runtime preflight.
+In Bash, run `type -a buzz-server` to see if another copy comes first.
+For a custom prefix, use that prefix's `bin/buzz-server`. Keep using the
+same full path if you have more than one installation. The offline version
+check identifies the active version. It cannot authenticate a download.
 
 ### Optional private prerequisites
 
@@ -266,7 +268,9 @@ prefix and state directories.
 
 Versions through v0.18.0 cannot check publisher signatures. Their built-in
 updater and previously saved installers continue to rely on GitHub digests.
-Decline their update offers. Keep your installation in place.
+Decline their update offers and avoid running `buzz-server update`.
+That command immediately installs a newer version without a signature
+check. Keep your installation in place.
 
 Until the first signed publication, the reviewed installer also recognizes
 the exact v0.18.0 assets by pinned tag, commit, IDs, sizes and hashes.
@@ -274,15 +278,16 @@ That release still has the old updater. The exception expires with the
 installer version change.
 
 **Once a signed release is Latest**, finish the preparations below and
-run the current [README command](../README.md#install-the-cli) as the same
+run the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli) as the same
 operator with the original paths, even if you used it to install v0.18.0.
 Append `--skip-dependencies` to leave optional tools alone. Your update
 preference, running workers and private files stay in place.
 
 Check `~/.local/bin/buzz-server --version` or the launcher in your custom
 prefix. If it still shows 0.18.0 or earlier, continue declining offers
-and recheck the current README. Once the version is newer, use
-`buzz-server update` normally. It requires both signatures for every update.
+and recheck the current README. After a verified install of a newer
+version, use that same launcher for [future updates](#update-the-cli).
+It requires both signatures for every update.
 
 ### Prepare your agents
 
@@ -299,8 +304,8 @@ and recheck the current README. Once the version is newer, use
    or reinstalling. The current CLI cannot revoke old SSH keys or stop
    that listener.
 
-After the update, check `buzz-server --version` and
-`buzz-server fleet --attention`. The CLI update leaves running workers,
+After the update, use the [same launcher](#find-the-launcher) for
+`--version` and `fleet --attention`. The CLI update leaves running workers,
 their identities, grants, private state and external tools in place.
 [Check worker compatibility](quickstart.md#channel-sessions-and-core-memory)
 before changing session or memory settings.
@@ -330,15 +335,20 @@ creating or adopting a dedicated agent. No existing worker needs a rename.
 
 ### Update the CLI
 
-Read [Before upgrading](#before-upgrading) first. For a source installation,
-use [the conversion procedure](#move-from-a-source-installation). To check
-for and apply the latest stable release now, run this as the same operator.
+**Still on v0.18.0 or earlier?** [Move to signed releases](#move-to-signed-releases)
+before using this command. For a source installation, use
+[the conversion procedure](#move-from-a-source-installation).
+
+After [preparing your agents](#prepare-your-agents), run this as the same
+operator to check for and immediately install the latest stable release.
+For a custom prefix, use its `bin/buzz-server` in both commands.
 
 ```sh
-buzz-server update
+~/.local/bin/buzz-server update
+~/.local/bin/buzz-server --version
 ```
 
-Check `buzz-server --version` afterwards. Updating the CLI leaves private
+Updating the CLI leaves private
 runtime tools and running services in place. For dedicated workers, follow
 [the single-agent procedure](service-accounts.md#maintain-an-existing-agent)
 or [preview and pilot a batch](maintenance.md).
@@ -354,8 +364,8 @@ Offline, rate-limit or unavailable-release
 errors leave the previous CLI usable. Explicit updates report the applied version
 change, that the installed version is current, or a sanitized failure. Interactive
 updates show progress before checking, downloading and verifying, and activating.
-Offers stay quiet until a newer release is available, then show download and
-activation progress after consent.
+An offer shows download and activation progress after consent. A newer release
+with missing publisher evidence triggers a warning instead of an offer.
 An already verified local artifact can also run `install --prefix SAME_PREFIX`.
 An active installation cannot downgrade.
 
@@ -413,6 +423,11 @@ use the existing state lock.
 Metadata requests, consent reads and downloads hold no lifecycle lock; activation
 revalidates the binding, version, preference and exact downloaded artifact under
 a short write lock.
+
+After a disconnect, check the version with the same full-path launcher before
+retrying. A forced kill or power loss during a write can leave an incomplete
+installation. If the installer refuses a retry, keep the files in place and
+ask the maintainer for help. Removing payloads can break running workers.
 
 ### Uninstall the CLI
 

@@ -276,6 +276,15 @@ exec(r.stdout)'""".replace('"PIN"', '"' + digest((SOURCE / 'buzz_server/bootstra
             self.assertEqual(result.returncode, int(bool(code)))
             self.assertEqual(result.stdout.strip(), b'' if code else bootstrap.__version__.encode())
 
+    def test_readme_help_identifies_the_installer_and_explains_an_upgrade_without_tools(self):
+        command = self.fixture_command(SOURCE / 'buzz_server/bootstrap.py')
+        result = subprocess.run(['/bin/bash', '-c', command + ' --help'], cwd=self.base,
+                                env=dict(PATH='/usr/bin:/bin', COLUMNS='44'), capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        self.assertIn(b'usage: install-buzz-server.py', result.stdout)
+        self.assertIn(b'--skip-dependencies', result.stdout)
+        self.assertIn(b'Leave optional worker tools alone', b' '.join(result.stdout.split()))
+
     def test_readme_and_bootstrap_pipe_preserve_real_terminal_consent(self):
         source = self.base / 'source'
         shutil.copytree(SOURCE / 'buzz_server', source / 'buzz_server')

@@ -22,9 +22,10 @@ Install the latest stable CLI from j2-ms as your usual user on Ubuntu
 install without sudo or a GitHub login.
 
 **[Upgrading from v0.18.0 or earlier?](docs/releases.md#before-upgrading)**
-Decline update offers from these versions. While v0.18.0 is Latest, the
-command below installs that exact pinned, unsigned release. Use the
-current README command again once a signed release is Latest.
+Decline offers and avoid running `buzz-server update` with these versions.
+While v0.18.0 is Latest, the command below installs that exact pinned,
+unsigned release. Run the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
+again once a signed release is Latest.
 
 This command trusts the copy of the README you are reading. It checks the
 downloaded installer against the SHA-256 below **before it runs**. For
@@ -40,7 +41,7 @@ code and choose what to release.
 /usr/bin/python3 -Ic '
 import hashlib, json, subprocess, sys
 url = "https://raw.githubusercontent.com/j2-ms/buzz-server/main/buzz_server/bootstrap.py"
-pin = "f0e9d14bfa946e3a976ea8266a2f1391be80f3488b634c4358e8f853e485dc4e"
+pin = "fe57936e0affe03abef8677da7ff78c0aa81f1298f241c47d1712a9bfa15392a"
 try:
     r = subprocess.run(["/usr/bin/curl", "-qfsSm90", "--proto", "=https", "--max-filesize", "262144", url],
                        env={}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import stat
 import sys
 import tempfile
@@ -381,6 +382,10 @@ def _install(artifact, prefix, state, units, *, selected=None):
     old = dict(m, payloads=list(m['payloads']))
     created = name not in m['payloads']
     command_created = False
+    # A disconnected SSH session can send SIGHUP during the short gap
+    # between writing a payload and recording it. Finish or roll back
+    # that change before delivering a pending hangup or termination.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGTERM})
     try:
         if command is not None and not command.is_symlink():
             command.symlink_to(prefix / 'bin/buzz-server')
@@ -426,6 +431,8 @@ def _install(artifact, prefix, state, units, *, selected=None):
             (payload / 'app.pyz').unlink(missing_ok=True)
             payload.rmdir()
         raise
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
     return {'version': number, 'prefix': str(prefix), 'auto_update': m['auto_update'], 'workers_restarted': False}
 
 

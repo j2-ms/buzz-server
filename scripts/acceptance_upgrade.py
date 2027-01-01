@@ -31,8 +31,9 @@ def offline(event, args):
 
 def baseline(directory, version=OLD, commit=COMMIT, published=PUBLISHED):
     """Rebuild from the pinned local commit. Never fetch a release or execute a moving tag."""
-    tree = subprocess.run(["/usr/bin/git", "archive", "--format=zip", commit, "entry.py", "buzz_server",
-                           "scripts/build_release.py"], cwd=SOURCE,
+    # Older releases predate the LF policy. Reproduce their original Linux sources.
+    tree = subprocess.run(["/usr/bin/git", "-c", "core.autocrlf=false", "archive", "--format=zip", commit,
+                           "entry.py", "buzz_server", "scripts/build_release.py"], cwd=SOURCE,
                           check=True, capture_output=True, timeout=15).stdout
     with zipfile.ZipFile(io.BytesIO(tree)) as archive:
         archive.extractall(directory)

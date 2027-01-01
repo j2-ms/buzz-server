@@ -518,7 +518,8 @@ tests.
 
 The [offline upgrade trial](../scripts/acceptance_upgrade.py) needs a full Git
 checkout and the [staged candidate files](releasing.md#build-and-compare-offline).
-On a disposable unprivileged Linux host, run
+Set `stage` in the current shell to the absolute directory printed by the
+build. On the same disposable Linux host, run as the same unprivileged user
 
 ```bash
 (ulimit -v 524288; ulimit -t 60; timeout 90s /usr/bin/python3 -IB \

@@ -4,6 +4,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -288,6 +290,38 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(subprocess.check_output([self.prefix / 'bin/buzz-server', '--version'], timeout=5), expected)
         with patch.object(bootstrap, 'fetch', side_effect=self.signed.fetch):
             self.assertEqual(release.update(self.prefix), dict(version='1.2.0', updated=False))
+
+    def test_hangup_during_payload_write_is_delivered_after_a_consistent_switch(self):
+        self.install()
+        write = release.atomic
+        received = []
+        def hangup(path, data):
+            write(path, data)
+            if path.name == 'app.pyz':
+                signal.raise_signal(signal.SIGHUP)
+                self.assertEqual(received, [])
+        def observe(signum, frame):
+            current = release.manifest(self.prefix)
+            release.inventory(self.prefix, current)
+            received.append(current['version'])
+        original = signal.signal(signal.SIGHUP, observe)
+        try:
+            with patch.object(release, 'atomic', side_effect=hangup):
+                self.install(self.b)
+            self.assertEqual(received, ['1.2.0'])
+        finally:
+            signal.signal(signal.SIGHUP, original)
+
+    def test_custom_launcher_interruption_points_to_the_same_installation(self):
+        from buzz_server import cli
+        self.prefix = self.base / "operator's custom installation"
+        self.install()
+        executable = (self.prefix / 'active/app.pyz').resolve()
+        with (patch('sys.argv', [str(executable), 'update']), patch.object(release, 'latest', side_effect=KeyboardInterrupt),
+              patch('sys.stdout', io.StringIO()) as out, patch('sys.stderr', io.StringIO()) as err):
+            self.assertEqual(cli.main(), 1)
+        self.assertEqual(out.getvalue(), '')
+        self.assertIn(f"  {shlex.quote(str(self.prefix / 'bin/buzz-server'))} --version", err.getvalue().splitlines())
 
     def test_foreign_conflict_has_no_mutation(self):
         self.prefix.mkdir(mode=0o700)

@@ -18,6 +18,10 @@ Keep the retired v0.10.0 Desktop candidate unpublished and preserve historical a
   [Verify](../.github/workflows/verify.yml) and
   [the public compatibility script](../scripts/acceptance_publisher.py).
   Retain the real Cosign check and the post-publication README check.
+  Update the transition text in the [README](../README.md#install-the-cli),
+  [operator guide](releases.md#move-to-signed-releases) and
+  [test guide](testing.md#release-signatures) in the same PR. Keep the
+  instructions for people whose installed updater still lacks verification.
 - Advance the [offline upgrade trial](../scripts/acceptance_upgrade.py) from
   v0.17.0 to v0.18.0. Set `OLD`, `COMMIT` and `PUBLISHED` together using the
   v0.18.0 pins in `transition`. Test the old updater and installer as well as

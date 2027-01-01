@@ -344,8 +344,8 @@ def acquire(directory, selected, *, report=None):
         if selected is BRIDGE and __version__ == BRIDGE.version:
             if report:
                 report('Checked the pinned v0.18.0 files. This release predates publisher signatures. '
-                       'Decline update offers and use the current README command again '
-                       'when the first signed release is available.')
+                       'Decline offers and avoid manual updates with this CLI. '
+                       'Run the current README command again when the first signed release is available.')
         else:
             if report:
                 report('Checking the publisher with a temporary copy of Cosign (141 MiB).')
@@ -382,20 +382,23 @@ def verify(path, selected):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise Refused('Invalid installer arguments. Run install-buzz-server.py --help. Supply only nonsecret directory paths.')
+        raise Refused('Invalid installer arguments. Append --help to the README command. '
+                      'Supply only nonsecret directory paths.')
 
 
 def parser():
-    p = Parser(description='Download and verify the public stable Buzz Server release anonymously. Optional private runtime tools; no accounts or services.')
-    p.add_argument('--version', action='version', version=__version__)
+    p = Parser(prog='install-buzz-server.py',
+               description='Verify and install the latest stable Buzz Server CLI as your usual user. '
+                           'No GitHub login, new accounts or service changes.')
+    p.add_argument('--version', action='version', version=__version__, help='Show the installer version offline')
     p.add_argument('--json', action='store_true', help='Use the versioned CLI JSON contract')
     p.add_argument('--verbose', action='store_true', help='Show download sources, versions and destinations')
     choice = p.add_mutually_exclusive_group()
-    choice.add_argument('--install-dependencies', action='store_true')
-    choice.add_argument('--skip-dependencies', action='store_true')
-    p.add_argument('--prefix', default=str(Path.home() / '.local/buzz-server-cli'))
-    p.add_argument('--state-dir', default=str(Path.home() / '.local/share/buzz-server'))
-    p.add_argument('--unit-dir', default=str(Path.home() / '.config/systemd/user'))
+    choice.add_argument('--install-dependencies', action='store_true', help='Install missing private worker tools')
+    choice.add_argument('--skip-dependencies', action='store_true', help='Leave optional worker tools alone')
+    p.add_argument('--prefix', default=str(Path.home() / '.local/buzz-server-cli'), help='Private CLI installation directory')
+    p.add_argument('--state-dir', default=str(Path.home() / '.local/share/buzz-server'), help='Private agent state directory')
+    p.add_argument('--unit-dir', default=str(Path.home() / '.config/systemd/user'), help='User systemd unit directory')
     return p
 
 

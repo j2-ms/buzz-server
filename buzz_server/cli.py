@@ -1410,12 +1410,12 @@ def main(argv=None):
     except KeyboardInterrupt:
         code, message = "interrupted", "Interrupted. Check the current state with\n  buzz-server fleet"
         if operation == "update" and not args.auto:
-            launcher = "buzz-server"
-            if args.prefix:
-                path = str(Path(args.prefix).absolute() / "bin/buzz-server")
+            message = "Update interrupted. Check the active version with the same launcher before retrying."
+            location = args.prefix or release.location()
+            if location:
+                path = str(Path(location).absolute() / "bin/buzz-server")
                 if path.isprintable():
-                    launcher = shlex.quote(path)
-            message = f"Update interrupted. Check the active version before retrying with\n  {launcher} --version"
+                    message += f"\n  {shlex.quote(path)} --version"
         if operation == "prepare":
             message = "Some tools may already be installed. Continue with\n  buzz-server prepare"
         if operation == "inputs":
