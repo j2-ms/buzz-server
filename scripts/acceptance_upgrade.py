@@ -29,17 +29,24 @@ def offline(event, args):
         raise RuntimeError("Unexpected socket operation during the offline upgrade trial")
 
 
-def baseline(directory):
+def baseline(directory, version=OLD, commit=COMMIT, published=PUBLISHED):
     """Rebuild from the pinned local commit. Never fetch a release or execute a moving tag."""
-    tree = subprocess.run(["/usr/bin/git", "archive", "--format=zip", COMMIT, "entry.py", "buzz_server",
-                           "scripts/build_release.py", "scripts/bootstrap.py"], cwd=SOURCE,
+    # Older releases predate the LF policy. Reproduce their original Linux sources.
+    tree = subprocess.run(["/usr/bin/git", "-c", "core.autocrlf=false", "archive", "--format=zip", commit,
+                           "entry.py", "buzz_server", "scripts/build_release.py"], cwd=SOURCE,
                           check=True, capture_output=True, timeout=15).stdout
     with zipfile.ZipFile(io.BytesIO(tree)) as archive:
         archive.extractall(directory)
-    (directory / BOOTSTRAP).write_bytes((directory / "scripts/bootstrap.py").read_bytes())
-    subprocess.run([*PYTHON, directory / "scripts/build_release.py", "--version", OLD,
+    installer = directory / "buzz_server/bootstrap.py"
+    if installer.is_file():
+        data = installer.read_bytes()
+    else:
+        data = subprocess.run(["/usr/bin/git", "show", f"{commit}:scripts/bootstrap.py"], cwd=SOURCE,
+                              check=True, capture_output=True, timeout=15).stdout
+    (directory / BOOTSTRAP).write_bytes(data)
+    subprocess.run([*PYTHON, directory / "scripts/build_release.py", "--version", version,
                     "--output", directory / ARCHIVE], cwd=directory, check=True, timeout=15)
-    for name, expected in PUBLISHED.items():
+    for name, expected in published.items():
         assert hashlib.sha256((directory / name).read_bytes()).hexdigest() == expected
 
 
@@ -146,10 +153,13 @@ def returning_operator(home, launcher, version):
         lines = {line.strip() for line in help_text.splitlines()}
         assert {b"buzz-server setup scout", b"buzz-server setup scout --account buzz-scout",
                 b"buzz-server iron --help"} <= lines
+        # Leave public help from the installed launcher for visual review.
+        print(f"Setup help at {columns} columns\n{help_text.decode()}")
 
     typo = run(home, [launcher, "setpu"], reject="usage")
     assert b"Error [usage]" in typo and b"setpu" not in typo
     assert b"  buzz-server setup --help" in typo.splitlines()
+    print(f"Typo recovery\n{typo.decode()}")
     message = run(home, [launcher, "--json", "setpu"], "unknown", reject="usage")
     assert isinstance(message, str) and message and "setpu" not in message
 

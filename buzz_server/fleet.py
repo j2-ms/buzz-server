@@ -67,8 +67,8 @@ def register(commands, parser):
                               "check data.complete before relying on counts in scripts.",
                               examples=(("Inspect one agent", "buzz-server fleet scout"),
                                         ("Check coverage from a script", "buzz-server --json fleet"),
-                                        ("Set a local reminder for a UTC date",
-                                         "buzz-server inference remind scout YYYY-MM-DD")))
+                                        ("See how to set a local login reminder",
+                                         "buzz-server inference remind --help")))
     select = sub.add_mutually_exclusive_group()
     select.add_argument("id", nargs="?", type=agent_id, help="Show this agent's evidence and isolation limits")
     select.add_argument("--attention", action="store_true", help="Only show issues and upcoming login reminders")

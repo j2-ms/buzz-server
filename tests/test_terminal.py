@@ -1,4 +1,5 @@
 """Color and spacing are additional cues. Copy lines stay machine-readable."""
+import argparse
 import contextlib
 import io
 import json
@@ -219,6 +220,10 @@ class TerminalTests(unittest.TestCase):
             for path, commands in (
                 (["setup"], ["setup scout --account buzz-scout", "setup scout", "status scout", "iron --help"]),
                 (["senders"], ["senders scout", "--json status scout"]),
+                (["update"], ["update", "update --auto on"]),
+                (["fleet"], ["fleet scout", "--json fleet", "inference remind --help"]),
+                (["iron", "connect"], ["iron connect scout --proxy http://10.0.0.7:8080 "
+                                       "--destination api.example.org --ca /etc/iron.crt --egress-restricted"]),
                 (["limits", "set"], ["limits set scout --memory 1G --swap 0 --cpu 75 --tasks 64"]),
                 (["maintain", "renew"], ["maintain renew preview", "maintain renew plan", "maintain renew status"]),
                 (["monitor", "setup"], ["monitor setup --host east --agent assistant=helper --kuma --webhook"]),
@@ -261,6 +266,25 @@ class TerminalTests(unittest.TestCase):
                     self.assertNotIn("SYNTHETIC", response["error"]["message"])
                     self.assertNotIn("\x1b", response["error"]["message"])
         self.assertEqual(self.out.getvalue(), "")
+
+    def test_every_help_example_parses_without_dispatch(self):
+        root = cli.parser()
+        parsers = [root]
+        while parsers:
+            current = parsers.pop()
+            for action in current._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    parsers.extend(action.choices.values())
+            for example in current.examples:
+                with self.subTest(command=example.literal):
+                    name, *args = shlex.split(example.literal)
+                    self.assertEqual(name, "buzz-server")
+                    if "--help" in args:
+                        with self.assertRaises(SystemExit) as help_exit:
+                            root.parse_args(args)
+                        self.assertEqual(help_exit.exception.code, 0)
+                    else:
+                        self.assertTrue(root.parse_args(args).operation)
 
     def test_explicit_copy_rows_do_not_need_a_known_prefix_or_shape(self):
         command = "inspect --path 'a fictional folder/with  two spaces/and a long tail'"

@@ -190,7 +190,7 @@ def parser():
     choice.add_argument("--skip-dependencies", action="store_true", help="Suppress optional runtime tool prompt")
     sub = commands.add_parser("update", help="Check now and apply a verified stable CLI upgrade",
                               description="Update the management CLI without restarting workers.", epilog=UPDATE_OFFERS,
-                              examples=(("Check for an update now", "buzz-server update"),
+                              examples=(("Check for and install a stable update now", "buzz-server update"),
                                         ("Enable offers without checking now", "buzz-server update --auto on"),
                                         ("An example that can offer an update before starting scout",
                                          "buzz-server start scout")))
