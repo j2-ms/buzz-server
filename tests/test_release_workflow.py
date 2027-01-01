@@ -1,32 +1,25 @@
 """Run release guards against local fixtures. No network, tokens, signing or publication."""
 import hashlib
-import itertools
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-import textwrap
 import unittest
 from unittest.mock import patch
 
 from buzz_server import bootstrap
 from scripts import check_public_release as public
+from scripts.acceptance_review import WORKFLOW, check_review, step
 
 
-WORKFLOW = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text()
 TAG, COMMIT, HEAD = 'v1.2.3', 'a' * 40, 'b' * 40
 REPO = 'j2-ms/buzz-server'
+REVIEWER_PERMISSION = 'collaborators/reviewer/permission'
 WORKFLOW_REF = f'{REPO}/.github/workflows/release.yml@refs/tags/{TAG}'
 PR_RUNS = f'actions/workflows/verify.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100'
 MAIN_RUNS = f'actions/workflows/verify.yml/runs?event=push&head_sha={COMMIT}&per_page=100'
-
-
-def step(marker):
-    """Use the workflow body itself without a YAML dependency."""
-    lines = WORKFLOW.split(marker + '\n', 1)[1].split('        run: |\n', 1)[1].splitlines()
-    body = itertools.takewhile(lambda line: not line or line.startswith('          '), lines)
-    return textwrap.dedent('\n'.join(body))
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -45,14 +38,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
                         INSTALLER_SHA256=hashlib.sha256(b'install-buzz-server.py').hexdigest(),
                         CONSENT=f'publish {TAG} at {COMMIT} with public Sigstore metadata')
         (self.stage / 'buzz-server.pyz.sha256').write_text(self.env['CLI_SHA256'] + '  buzz-server.pyz\n')
-        self.pr = dict(number=7, user=dict(id=11), created_at='2026-10-01T11:00:00Z', merged_at='2026-10-01T12:10:00Z',
+        self.pr = dict(number=7, user=dict(id=11, login='author'), created_at='2026-10-01T11:00:00Z',
+                       merged_at='2026-10-01T12:10:00Z',
                        merge_commit_sha=COMMIT, head=dict(sha=HEAD, ref='release', repo=dict(full_name='fork/buzz-server')),
                        base=dict(ref='main', repo=dict(full_name=REPO)))
-        self.approval = dict(user=dict(id=22), state='APPROVED', author_association='MEMBER',
+        self.approval = dict(user=dict(id=22, login='reviewer'), state='APPROVED', author_association='NONE',
                              commit_id=HEAD, submitted_at='2026-10-01T12:00:00Z')
         self.api = {
             f'commits/{COMMIT}/pulls': [[self.pr]],
-            'pulls/7/reviews': [[dict(self.approval, state='CHANGES_REQUESTED')], [self.approval]],
+            'pulls/7/reviews': [[dict(self.approval, state='CHANGES_REQUESTED', submitted_at='2026-10-01T11:45:00Z')],
+                                [self.approval]],
+            REVIEWER_PERMISSION: dict(user=self.approval['user'], permission='write'),
             f'git/commits/{HEAD}': dict(tree=dict(sha='c' * 40)),
             f'git/commits/{COMMIT}': dict(tree=dict(sha='c' * 40)),
             PR_RUNS: dict(workflow_runs=[dict(head_sha=HEAD, head_branch='release', event='pull_request',
@@ -70,10 +66,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def authorize(self, changes=None, **env):
         fixtures = {**self.api, **(changes or {})}
 
-        def gh(command, timeout):
+        def gh(command, timeout, stderr=None):
             self.assertEqual(command[:2], ['gh', 'api'])
+            self.assertEqual(stderr, subprocess.DEVNULL)
             self.assertTrue(command[-1].startswith(f'repos/{REPO}/'))
             data = fixtures[command[-1].removeprefix(f'repos/{REPO}/')]
+            if isinstance(data, Exception):
+                raise data
             self.assertEqual(command[2:-1], ['--paginate', '--slurp'] if data and isinstance(data, list)
                              and isinstance(data[0], list) else [])
             return json.dumps(data).encode()
@@ -89,7 +88,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                            ('INSTALLER_SHA256', 'a' * 64 + '\n')):
             with self.subTest(key=key), self.assertRaises(SystemExit):
                 self.authorize(**{key: value})
-        for tag in ('v0.18.0', 'v01.2.3', 'v1.2.3-rc.1', 'v1.2.3\n'):
+        for tag in ('v0.18.0', 'v0.19.0', 'v01.2.3', 'v1.2.3-rc.1', 'v1.2.3\n'):
             with self.subTest(tag=tag), self.assertRaises(SystemExit):
                 self.authorize(GITHUB_REF_NAME=tag, GITHUB_REF=f'refs/tags/{tag}',
                                GITHUB_WORKFLOW_REF=WORKFLOW_REF.replace(TAG, tag),
@@ -105,17 +104,91 @@ class ReleaseWorkflowTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(SystemExit):
                 self.authorize({key: response})
 
+    def test_review_authority_comes_from_repository_permission(self):
+        # GitHub can show NONE for a reviewer with write access to this repository.
+        self.authorize()
+        self.authorize({REVIEWER_PERMISSION: dict(user=dict(id=22, login='Reviewer'), permission='admin')})
+        member = dict(self.approval, author_association='MEMBER')
+        for permission in ('read', 'none'):
+            with self.subTest(permission=permission), self.assertRaisesRegex(SystemExit, 'independent approval before merge'):
+                self.authorize({'pulls/7/reviews': [[member]],
+                                REVIEWER_PERMISSION: dict(user=member['user'], permission=permission)})
+
+    def test_lookup_errors_stop_without_printing_the_account_or_endpoint(self):
+        for error in (subprocess.CalledProcessError(1, ['gh', 'api', REVIEWER_PERMISSION]),
+                      subprocess.TimeoutExpired(REVIEWER_PERMISSION, 60), OSError(REVIEWER_PERMISSION)):
+            output = io.StringIO()
+            with self.subTest(error=error), patch('sys.stdout', output), patch('sys.stderr', output):
+                with self.assertRaisesRegex(SystemExit, '^Could not read release evidence from GitHub[.]$'):
+                    self.authorize({REVIEWER_PERMISSION: error})
+                self.assertEqual(output.getvalue(), '')
+        for login in ('', None, '../admin', 'reviewer?other', 'reviewer#invalid'):
+            with self.subTest(login=login), self.assertRaises(SystemExit):
+                self.authorize({'pulls/7/reviews': [[dict(self.approval, user=dict(id=22, login=login))]]})
+
+    def test_permission_must_identify_the_reviewer(self):
+        for response in (None, [], {}, dict(user=self.approval['user']), dict(permission='write', user=None),
+                         dict(permission='write', user=dict(id=23, login='reviewer')),
+                         dict(permission='write', user=dict(id=22.0, login='reviewer')),
+                         dict(permission='write', user=dict(id=22, login='other'))):
+            with self.subTest(response=response), self.assertRaises(SystemExit):
+                self.authorize({REVIEWER_PERMISSION: response})
+        for invalid in (0, -1, True, '22'):
+            user = dict(id=invalid, login='reviewer')
+            with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                self.authorize({'pulls/7/reviews': [[dict(self.approval, user=user)]],
+                                REVIEWER_PERMISSION: dict(user=user, permission='write')})
+
     def test_review_must_be_independent_current_and_on_the_merged_tree(self):
-        for change in (dict(user=self.pr['user']), dict(state='DISMISSED'), dict(commit_id=COMMIT),
-                       dict(author_association='NONE'), dict(submitted_at='2026-10-02T12:00:00Z')):
+        for change in (dict(user=self.pr['user']), dict(commit_id=COMMIT), dict(submitted_at='2026-10-01T12:00'),
+                       dict(submitted_at='2026-10-01T10:59:59Z'), dict(submitted_at='2026-10-01T12:10:01Z')):
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 self.authorize({'pulls/7/reviews': [[dict(self.approval, **change)]]})
-        with self.assertRaises(SystemExit):
-            self.authorize({'pulls/7/reviews': [[self.approval, dict(self.approval, state='CHANGES_REQUESTED')]]})
+        for state in ('DISMISSED', 'CHANGES_REQUESTED'):
+            later = dict(self.approval, state=state, submitted_at='2026-10-01T12:01:00Z')
+            with self.subTest(state=state), self.assertRaises(SystemExit):
+                self.authorize({'pulls/7/reviews': [[self.approval], [later]]})
         with self.assertRaises(SystemExit):
             self.authorize({f'git/commits/{COMMIT}': dict(tree=dict(sha='d' * 40))})
         with self.assertRaises(SystemExit):
             self.authorize({f'commits/{COMMIT}/pulls': [[]]})
+
+    def test_requests_for_changes_must_be_resolved_before_merge(self):
+        second = dict(id=33, login='second')
+        request = dict(self.approval, user=second, state='CHANGES_REQUESTED', submitted_at='2026-10-01T12:01:00Z')
+        approval = dict(self.approval, user=second, submitted_at='2026-10-01T12:08:00Z')
+        endpoint = 'collaborators/second/permission'
+        access = dict(user=second, permission='write')
+        self.authorize({endpoint: access, 'pulls/7/reviews': [[self.approval, request], [approval]]})
+        late_request = dict(request, submitted_at='2026-10-01T12:10:01Z')
+        with self.assertRaisesRegex(SystemExit, 'independent approval before merge'):
+            self.authorize({endpoint: access, 'pulls/7/reviews': [[self.approval], [late_request]]})
+        for updates in ([], [dict(approval, state='COMMENTED')], [dict(approval, submitted_at='2026-10-01T12:10:01Z')]):
+            with self.subTest(updates=updates), self.assertRaisesRegex(SystemExit, 'independent approval before merge'):
+                self.authorize({endpoint: access, 'pulls/7/reviews': [[self.approval], [request, *updates]]})
+        with self.assertRaises(SystemExit):
+            self.authorize({endpoint: dict(access, permission='unknown'), 'pulls/7/reviews': [[self.approval, request]]})
+
+    def test_preflight_checks_only_the_review_and_tree_with_no_release_inputs(self):
+        paths = [f'commits/{COMMIT}/pulls', 'pulls/7/reviews', REVIEWER_PERMISSION,
+                 f'git/commits/{HEAD}', f'git/commits/{COMMIT}']
+
+        def gh(command, **kwargs):
+            self.assertEqual(command[:2], ['gh', 'api'])
+            path = command[-1].removeprefix(f'repos/{REPO}/')
+            self.assertEqual(path, paths.pop(0))
+            return json.dumps(self.api[path]).encode()
+
+        with patch.dict(os.environ, {}, clear=True), patch.object(subprocess, 'check_output', gh):
+            check_review(COMMIT)
+            self.assertEqual(paths, [])
+            with self.assertRaises(SystemExit):
+                check_review('../branches/main')
+            paths.extend([f'commits/{COMMIT}/pulls', 'pulls/7/reviews', REVIEWER_PERMISSION])
+            self.api[REVIEWER_PERMISSION]['permission'] = 'read'
+            with self.assertRaisesRegex(SystemExit, 'independent approval before merge'):
+                check_review(COMMIT)
+            self.assertEqual(paths, [])
 
     def test_verify_must_pass_for_both_the_reviewed_head_and_main(self):
         for key in (PR_RUNS, MAIN_RUNS):
@@ -196,6 +269,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         result = self.shell(publish, tools=str(self.root))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'release create {TAG} --repo {REPO} --target {COMMIT} --verify-tag --latest', result.stdout)
+        self.assertIn(' --notes-start-tag v0.18.0 --notes ', result.stdout)
         notes = result.stdout.split(' --notes ', 1)[1].split(' --generate-notes ', 1)[0]
         self.assertIn(f'[Install the CLI](https://github.com/{REPO}#install-the-cli)', notes)
         source = f'https://github.com/{REPO}/blob/{COMMIT}/docs/releases.md'

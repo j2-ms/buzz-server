@@ -516,6 +516,16 @@ tests.
 
 ## Release candidate acceptance
 
+When a release changes `buzz_server/__init__.py`, [Verify](../.github/workflows/verify.yml)
+runs the [approval check](../scripts/acceptance_review.py) on the new
+`main` commit with a read-only Actions token. For the v0.19.1 PR it also
+repeats the check on the v0.19.0 merge where publication stopped.
+It uses the release workflow's own review and tree checks. Look for
+“Verified independent approval on the final PR commit and the matching
+merged tree” in the job log before tagging. The PR replay only checks
+the earlier merge. The new release still needs its own approval.
+Neither check signs, publishes or creates a tag.
+
 The [offline upgrade trial](../scripts/acceptance_upgrade.py) needs a full Git
 checkout and the [staged candidate files](releasing.md#build-and-compare-offline).
 Set `stage` in the current shell to the absolute directory printed by the

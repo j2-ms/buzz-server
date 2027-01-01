@@ -55,9 +55,9 @@ jobs:
           import re
           import subprocess
           from os import environ as env
+          from urllib.parse import quote
 
           repo = 'j2-ms/buzz-server'
-          tag, commit = env['GITHUB_REF_NAME'], env['GITHUB_SHA']
 
           def require(ok, message):
               if not ok:
@@ -70,45 +70,76 @@ jobs:
 
           def api(path, *, pages=False):
               options = ['--paginate', '--slurp'] if pages else []
-              data = json.loads(subprocess.check_output(['gh', 'api', *options, f'repos/{repo}/{path}'], timeout=60))
+              try:
+                  data = json.loads(subprocess.check_output(['gh', 'api', *options, f'repos/{repo}/{path}'],
+                                                            stderr=subprocess.DEVNULL, timeout=60))
+              except (OSError, ValueError, subprocess.SubprocessError):
+                  raise SystemExit('Could not read release evidence from GitHub.') from None
               if not pages:
                   return data
               require(data and all(isinstance(page, list) for page in data), 'Incomplete GitHub response.')
               return [row for page in data for row in page]
 
+          def can_review(user):
+              # Organization labels depend on the viewer. Match the repository grant to the account.
+              login = user.get('login')
+              error = 'Cannot verify the reviewer’s repository permission.'
+              require(isinstance(login, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?', login), error)
+              access = api(f'collaborators/{quote(login, safe="")}/permission')
+              require(isinstance(access, dict) and isinstance(access.get('user'), dict), error)
+              account = access['user']
+              require(type(account.get('id')) is int and account['id'] == user['id']
+                      and isinstance(account.get('login'), str) and account['login'].lower() == login.lower()
+                      and access.get('permission') in ('read', 'none', 'write', 'admin'), error)
+              return access['permission'] in ('write', 'admin')
+
+          def reviewed_merge(commit):
+              require(re.fullmatch('[0-9a-f]{40}', commit), 'Invalid merge commit.')
+              pulls = [pr for pr in api(f'commits/{commit}/pulls', pages=True)
+                       if pr['merged_at'] and pr['merge_commit_sha'] == commit
+                       and pr['base']['ref'] == 'main' and pr['base']['repo']['full_name'] == repo]
+              require(len(pulls) == 1, 'Expected one merged release PR on main.')
+              pr = pulls[0]
+              head, author = pr['head']['sha'], pr['user']['id']
+              require(re.fullmatch('[0-9a-f]{40}', head) and type(pr['number']) is int and pr['number'] > 0
+                      and type(author) is int and author > 0, 'Invalid release PR.')
+              reviews = {}
+              for review in api(f"pulls/{pr['number']}/reviews", pages=True):
+                  # GitHub lists reviews chronologically. Comments and post-merge approvals cannot clear a block.
+                  if review['state'] not in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
+                      continue
+                  who = review['user']['id']
+                  require(type(who) is int and who > 0, 'Invalid reviewer account.')
+                  submitted = review['submitted_at']
+                  require(isinstance(submitted, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', submitted)
+                          and pr['created_at'] <= submitted, 'Invalid review time.')
+                  if who != author and (submitted <= pr['merged_at'] or review['state'] == 'CHANGES_REQUESTED'):
+                      reviews[who] = review
+              decisions = [r for r in reviews.values() if r['state'] != 'DISMISSED' and can_review(r['user'])]
+              require(any(r['state'] == 'APPROVED' and r['commit_id'] == head for r in decisions)
+                      and not any(r['state'] == 'CHANGES_REQUESTED' for r in decisions),
+                      'The final PR commit needs independent approval before merge.')
+              tree = api(f'git/commits/{head}')['tree']['sha']
+              require(re.fullmatch('[0-9a-f]{40}', tree) and tree == api(f'git/commits/{commit}')['tree']['sha'],
+                      'The merged tree differs from the reviewed tree.')
+              return pr
+
+          tag, commit = env['GITHUB_REF_NAME'], env['GITHUB_SHA']
           require(env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and env['GITHUB_REPOSITORY'] == repo
                   and env['GITHUB_REF_TYPE'] == 'tag' and env['GITHUB_REF'] == f'refs/tags/{tag}'
                   and env['GITHUB_WORKFLOW_REF'] == f'{repo}/.github/workflows/release.yml@refs/tags/{tag}',
                   'Dispatch the release workflow on the approved tag.')
           require(env['GITHUB_RUN_ATTEMPT'] == '1',
                   'Inspect the previous attempt and obtain fresh approval before a new dispatch.')
-          require(version(tag) > (0, 18, 0), 'Use a new version after the last unsigned release.')
+          require(version(tag) > (0, 19, 0), 'Use a new version after the unpublished v0.19.0 tag.')
           require(re.fullmatch('[0-9a-f]{40}', commit) and commit == env['REVIEWED_COMMIT']
                   and env['CONSENT'] == f'publish {tag} at {commit} with public Sigstore metadata',
                   'Approval must name the exact tag, revision and public signing operation.')
           require(all(re.fullmatch('[0-9a-f]{64}', env[key]) for key in ('CLI_SHA256', 'INSTALLER_SHA256')),
                   'Supply both reviewed SHA-256 digests.')
 
-          pulls = [pr for pr in api(f'commits/{commit}/pulls', pages=True)
-                   if pr['merged_at'] and pr['merge_commit_sha'] == commit
-                   and pr['base']['ref'] == 'main' and pr['base']['repo']['full_name'] == repo]
-          require(len(pulls) == 1, 'Expected one merged release PR on main.')
-          pr = pulls[0]
+          pr = reviewed_merge(commit)
           head = pr['head']['sha']
-          require(re.fullmatch('[0-9a-f]{40}', head) and type(pr['number']) is int, 'Invalid release PR.')
-          reviews = {}
-          for review in api(f"pulls/{pr['number']}/reviews", pages=True):
-              # GitHub lists reviews chronologically. A comment is not a decision.
-              who, state = review['user']['id'], review['state']
-              if (who != pr['user']['id'] and review['author_association'] in ('OWNER', 'MEMBER', 'COLLABORATOR')
-                      and state in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED')):
-                  reviews[who] = review
-          require(any(r['state'] == 'APPROVED' and r['commit_id'] == head and r['submitted_at'] <= pr['merged_at']
-                      for r in reviews.values()) and not any(r['state'] == 'CHANGES_REQUESTED' for r in reviews.values()),
-                  'The final PR commit needs independent approval before merge.')
-          tree = api(f'git/commits/{head}')['tree']['sha']
-          require(re.fullmatch('[0-9a-f]{40}', tree) and tree == api(f'git/commits/{commit}')['tree']['sha'],
-                  'The merged tree differs from the reviewed tree.')
 
           def verified_run(event, sha, branch, source):
               runs = api(f'actions/workflows/verify.yml/runs?event={event}&head_sha={sha}&per_page=100')['workflow_runs']
@@ -276,6 +307,8 @@ jobs:
 
           For a default install, check `~/.local/bin/buzz-server --version` and `~/.local/bin/buzz-server fleet --attention`. For custom paths, use `bin/buzz-server` under your prefix with the same state and unit directories. The upgrade keeps your agents, private files and update preference. It leaves running workers in place.
 
+          This is the first signed Buzz Server release. The v0.19.0 tag was never published as a release.
+
           ### What changes
 
           - The README checks the installer before running it. The installer and future updates verify both the published installer and CLI against the release workflow, tag and commit. Allow a temporary 141 MiB Cosign download and HTTPS access to GitHub and Sigstore. No GitHub login or sudo is needed for the CLI.
@@ -289,7 +322,7 @@ jobs:
           printf -v notes '%s\n' "$links" '' "${summary[@]}"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --verify-tag --latest --title "Buzz Server $GITHUB_REF_NAME" \
-            --notes "$notes" \
+            --notes-start-tag v0.18.0 --notes "$notes" \
             --generate-notes buzz-server.pyz buzz-server.pyz.sha256 install-buzz-server.py \
             buzz-server.pyz.sigstore.json install-buzz-server.py.sigstore.json
 

@@ -14,6 +14,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  review:
+    name: Verify release approval before tagging
+    # Reproduce the failed v0.19.0 check on this recovery PR. Then check every new release merge itself.
+    if: >-
+      github.repository == 'j2-ms/buzz-server' &&
+      (github.event_name == 'push' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.base.sha == 'beb2bf3c0e45c801ae4f642c148e9b6cb08d43a6'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check independent review and tree on a release version change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_COMMIT: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet HEAD^1 HEAD -- buzz_server/__init__.py; then
+            echo 'Package version file unchanged.'
+            exit 0
+          else
+            test "$?" = 1
+          fi
+          timeout 120s /usr/bin/python3 -IB scripts/acceptance_review.py --disposable
+
   offline:
     name: Offline verification
     runs-on: ubuntu-24.04

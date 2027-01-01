@@ -21,15 +21,16 @@ Install the latest stable CLI from j2-ms as your usual user on Ubuntu
 24.04 or 26.04 (amd64). You need Bash, curl and Python 3.12+. You can
 install without sudo or a GitHub login.
 
-**[Upgrading from v0.18.0 or earlier?](docs/releases.md#move-to-signed-releases)**
-Decline update offers and avoid `buzz-server update` on those versions.
-They cannot verify publisher signatures. Finish pending work first, then use
-the [current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
-with your original login and paths. Keep the existing installation in place.
+**Before installing**, wait until [Latest](https://github.com/j2-ms/buzz-server/releases/latest)
+shows the first signed release, **v0.19.1**, or later. The installer
+refuses unsigned v0.18.0. We tagged v0.19.0 but never published it.
 
-**Before installing**, check [Latest](https://github.com/j2-ms/buzz-server/releases/latest).
-If it still shows v0.18.0, wait for v0.19.0. The installer refuses unsigned
-releases. GitHub can take a few minutes to serve the new files everywhere.
+**[Upgrading from v0.18.0 or earlier?](docs/releases.md#move-to-signed-releases)**
+Keep using your existing CLI to finish pending work. Decline update offers
+and avoid `buzz-server update` on those versions. They cannot verify publisher
+signatures. Once the signed release is available, use the
+[current README command](https://github.com/j2-ms/buzz-server#install-the-cli)
+with your original login and paths. Leave the existing installation in place.
 
 This command trusts the copy of the README you are reading. It checks the
 downloaded installer against the SHA-256 below **before it runs**.
@@ -39,15 +40,16 @@ for the same tag and commit. You still trust the publisher to review the
 code and choose what to release.
 [See what is checked](docs/releases.md#verify-the-download).
 
-For a default install, **copy the whole block once** and paste it into
-Bash. If you use [custom paths](docs/releases.md#custom-paths-and-automation),
-add your original directory arguments to the last line before pasting.
+For a fresh default install, **copy the whole block once** and paste it
+into Bash. For [upgrades](docs/releases.md#move-to-signed-releases) or
+[custom paths](docs/releases.md#custom-paths-and-automation), add your
+arguments after the closing quote on the last line before pasting.
 
 ```bash
 /usr/bin/python3 -Ic '
 import hashlib, json, subprocess, sys
 url = "https://raw.githubusercontent.com/j2-ms/buzz-server/main/buzz_server/bootstrap.py"
-pin = "ac77422844b9cc7ac0e5a11e92ac27783c4f66c587f8a46a9d19f4d361e7abeb"
+pin = "e858786aa03688021b9648b1ac6e25639d74f70077e9afb9418bd48a050e2fde"
 try:
     r = subprocess.run(["/usr/bin/curl", "-qfsSm90", "--proto", "=https", "--max-filesize", "262144", url],
                        env={}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -70,11 +72,14 @@ needs. If asked about changing access to a folder, [check who uses it first](doc
 
 Check the launcher below for a default install. For a custom prefix,
 use [its own launcher](docs/releases.md#find-the-launcher). Expect
-`0.19.0` or later.
+`0.19.1` or later.
 
 ```sh
 ~/.local/bin/buzz-server --version
 ```
+
+**Installation interrupted or verification failed?**
+[Check what happened before retrying](docs/releases.md#verify-the-download).
 
 ## Run an agent from your operator login
 
@@ -193,8 +198,8 @@ safe test commands, bug reports and private security reporting.
 
 ## License and upstream tools
 
-Buzz Server is licensed under [Apache-2.0](LICENSE). Starting with v0.19.0,
-the CLI includes [j2-ms CLI](NOTICE). Run `buzz-server licenses` offline
+Buzz Server is licensed under [Apache-2.0](LICENSE). Releases from v0.19.1
+include [j2-ms CLI](NOTICE). Run `buzz-server licenses` offline
 to see its license and source revision.
 Buzz and Goose ship separately. The [installer](docs/releases.md#optional-private-prerequisites)
 can extract the two headless Buzz tools without installing Buzz Desktop.
