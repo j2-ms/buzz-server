@@ -4,32 +4,28 @@ import contextlib
 import fcntl
 import hashlib
 import io
-import json
-import multiprocessing
 import os
 from pathlib import Path
 import re
 import shlex
-import ssl
+import signal
 import stat
 import sys
 import tempfile
 import time
-import urllib.parse
-import urllib.request
 import zipfile
 
+from . import bootstrap
 from .errors import Error
 from . import terminal
 from .shared_cli import NextStep
 from .storage import Store, agent_id, atomic, private_dir, read_json, read_private, write_json
 from .supervisor import Systemd
-from .terminal import notice
+from .terminal import install_consent, notice
 
 RETIRED_UNIT = 'buzz-remote-agents.service'
-ASSET = 'buzz-server.pyz'
-REPO = 'repos/j2-ms/buzz-server'
-MAX_SIZE = 8 * 1024 * 1024
+ASSET = bootstrap.ASSET
+MAX_SIZE = bootstrap.MAX_SIZE
 DAY = 86400
 
 # Update source, pin and attribution together. See CONTRIBUTING.md.
@@ -62,6 +58,8 @@ class _Commands(importlib.abc.InspectLoader):
 sys.meta_path.append(_Commands())
 
 '''
+# The standalone installer is also the installed updater's verifier.
+BUNDLED_MODULES = ('bootstrap', *COMMAND_MODULES)
 
 
 def denied():
@@ -90,7 +88,7 @@ def build(source, target, number):
     files['buzz_server/worker_payload.py'] += f'\nPACKAGED_INIT = {header!r}\nPACKAGED_TARGET = {helper!r}\n'.encode()
     files['buzz_server/__init__.py'] = header.encode() + b'\nfrom . import _commands\n'
     commands = {'buzz_server.' + name: files.pop('buzz_server/' + name + '.py').decode('utf-8')
-                for name in COMMAND_MODULES}
+                for name in BUNDLED_MODULES}
     files['buzz_server/_commands.py'] = f'_command_sources = {commands!r}\n'.encode() + COMMAND_LOADER
     files['__main__.py'] = (source / 'entry.py').read_bytes()
     files['VERSION'] = number.encode() + b'\n'
@@ -343,11 +341,7 @@ def user_command(prefix, *, installing=False, offer_repair=False, verbose=False)
         if not offer_repair or error.path != home / '.local/bin':
             raise
         error.explain(verbose=verbose)
-        try:
-            consent = input().strip().lower() in ('y', 'yes')
-        except EOFError:
-            consent = False
-        if not consent:
+        if not install_consent():
             raise Error('release_refused', 'Installation stopped. No folder permissions changed. '
                         'If you share this folder or are unsure, ask the host administrator.') from None
         check_user_bin(home, installing=False, approved=error.approval)
@@ -368,8 +362,11 @@ def user_command(prefix, *, installing=False, offer_repair=False, verbose=False)
     return command
 
 
-def _install(artifact, prefix, state, units):
+def _install(artifact, prefix, state, units, *, selected=None):
     number, digest, data = inspect_artifact(artifact)
+    # Bind the actual bytes we will write, including after a wait for the lock.
+    if selected is not None and (number, digest, len(data)) != (selected.version, selected.cli.digest, selected.cli.size):
+        denied()
     state, units = str(Path(state).absolute()), str(Path(units).absolute())
     existing = (prefix / 'installation.json').exists()
     if existing:
@@ -394,6 +391,10 @@ def _install(artifact, prefix, state, units):
     old = dict(m, payloads=list(m['payloads']))
     created = name not in m['payloads']
     command_created = False
+    # A disconnected SSH session can send SIGHUP during the short gap
+    # between writing a payload and recording it. Finish or roll back
+    # that change before delivering a pending hangup or termination.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGTERM})
     try:
         if command is not None and not command.is_symlink():
             command.symlink_to(prefix / 'bin/buzz-server')
@@ -421,7 +422,12 @@ def _install(artifact, prefix, state, units):
             denied()
         link.symlink_to('payloads/' + name)
         os.replace(link, prefix / 'active')
-    except Exception:
+    except (Exception, KeyboardInterrupt):
+        # SIGINT can arrive just after replace() committed. Never remove
+        # the archive the launcher now points to or its inventory entry.
+        active = prefix / 'active'
+        if active.is_symlink() and active.readlink() == Path('payloads') / name:
+            raise
         if command_created and command.is_symlink() and os.readlink(command) == str(prefix / 'bin/buzz-server'):
             command.unlink()
         (prefix / '.activate').unlink(missing_ok=True)
@@ -434,6 +440,8 @@ def _install(artifact, prefix, state, units):
             (payload / 'app.pyz').unlink(missing_ok=True)
             payload.rmdir()
         raise
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
     return {'version': number, 'prefix': str(prefix), 'auto_update': m['auto_update'], 'workers_restarted': False}
 
 
@@ -525,165 +533,38 @@ def candidate(metadata, current):
     numeric = version(tag)
     if numeric <= version('v' + current):
         return None
-    assets = metadata.get('assets')
-    if not isinstance(assets, list):
-        denied()
-    assets = [a for a in assets if isinstance(a, dict) and a.get('name') == ASSET]
-    if len(assets) != 1:
-        denied()
-    a = assets[0]
-    if (type(a.get('id')) is not int or not 0 < a['id'] < 10**18 or type(a.get('size')) is not int or
-            not 0 < a['size'] <= MAX_SIZE or not isinstance(a.get('digest'), str) or
-            not re.fullmatch(r'sha256:[0-9a-f]{64}', a['digest'])):
-        denied()
-    if 'browser_download_url' in a and a['browser_download_url'] != binary_url(tag[1:]):
-        denied()
-    return dict(version=tag[1:], id=a['id'], size=a['size'], digest=a['digest'][7:])
-
-
-# This block is deliberately identical in the standalone bootstrap and updater.
-REQUEST_SECONDS = 30
-MAX_REDIRECTS = 4
-API_URL = 'https://api.github.com/' + REPO + '/releases/latest'
-
-
-def binary_url(number):
-    version('v' + number)
-    return 'https://github.com/' + REPO.removeprefix('repos/') + '/releases/download/v' + number + '/' + ASSET
-
-
-def destination(url, hosts):
     try:
-        parsed = urllib.parse.urlsplit(url)
-        if (parsed.scheme != 'https' or parsed.hostname not in hosts or
-                parsed.port not in (None, 443) or parsed.username is not None or
-                parsed.password is not None or parsed.fragment or
-                any(ord(c) <= 32 or ord(c) == 127 for c in url) or '\\' in url):
-            denied()
-    except ValueError:
-        denied()
-
-
-class Redirect(urllib.request.HTTPRedirectHandler):
-    def __init__(self, hosts, deadline):
-        super().__init__()
-        self.hosts, self.deadline, self.count = hosts, deadline, 0
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        self.count += 1
-        if self.count > MAX_REDIRECTS or time.monotonic() >= self.deadline:
-            denied()
-        destination(newurl, self.hosts)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-    def http_error_302(self, req, fp, code, msg, headers):
-        # urllib's default handler drains redirect bodies with an unbounded read.
-        # Close instead; each hop is validated before opening the next socket.
-        try:
-            location = headers.get('Location')
-            if (not isinstance(location, str) or not location or
-                    any(ord(c) <= 32 or ord(c) == 127 for c in location) or '\\' in location):
-                denied()
-            newurl = urllib.parse.urljoin(req.full_url, location)
-            redirected = self.redirect_request(req, fp, code, msg, headers, newurl)
-        finally:
-            fp.close()
-        return self.parent.open(redirected, timeout=min(10, self.deadline - time.monotonic()))
-
-    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
-
-
-def transfer(url, target, limit):
-    # No proxy discovery, netrc, client certs, auth handler or ambient TLS roots.
-    hosts = ('api.github.com',) if url == API_URL else ('github.com', 'release-assets.githubusercontent.com')
-    destination(url, hosts)
-    deadline = time.monotonic() + REQUEST_SECONDS
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_verify_locations(cafile='/etc/ssl/certs/ca-certificates.crt')
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                        Redirect(hosts, deadline),
-                                        urllib.request.HTTPSHandler(context=context))
-    request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json' if url == API_URL else 'application/octet-stream',
-                                                  'Cache-Control': 'no-store', 'User-Agent': 'buzz-server'})
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'wb') as output, opener.open(request, timeout=10) as response:
-        destination(response.geturl(), hosts)
-        if response.status != 200 or response.headers.get('Content-Encoding', 'identity') != 'identity':
-            denied()
-        total = 0
-        while True:
-            if time.monotonic() >= deadline:
-                denied()
-            block = response.read1(min(65536, limit + 1 - total))
-            if not block:
-                break
-            total += len(block)
-            if total > limit:
-                denied()
-            output.write(block)
-
-
-def transfer_child(url, target, limit):
-    try:
-        os.environ.clear()
-        os.environ.update(PATH='/usr/local/bin:/usr/bin:/bin', LANG='C.UTF-8')
-        transfer(url, target, limit)
-    except BaseException:
-        # Never expose urllib errors, signed redirect queries or remote bodies.
-        os._exit(1)
-
-
-def fetch(url, target, limit):
-    # Only product-constructed initial URLs; redirects have their own boundary.
-    if url != API_URL:
-        prefix = 'https://github.com/' + REPO.removeprefix('repos/') + '/releases/download/v'
-        if not url.startswith(prefix) or not url.endswith('/' + ASSET):
-            denied()
-        if binary_url(url[len(prefix):-len('/' + ASSET)]) != url:
-            denied()
-    # A process watchdog also bounds DNS, TLS, header reads and redirect bodies,
-    # which a socket timeout or read-loop deadline alone cannot bound in total.
-    child = multiprocessing.get_context('fork').Process(target=transfer_child, args=(url, target, limit))
-    try:
-        child.start()
-        child.join(REQUEST_SECONDS)
-        if child.is_alive() or child.exitcode != 0:
-            denied()
-    except (OSError, ValueError):
-        denied()
-    finally:
-        if child.pid is not None:
-            if child.is_alive():
-                child.kill()
-            child.join()
-            child.close()
+        return bootstrap.candidate(metadata)
+    except bootstrap.Refused as error:
+        raise Error('release_refused', str(error)) from None
 
 
 def latest(directory, current):
-    target = directory / 'metadata.json'
-    fetch(API_URL, target, 1024 * 1024)
     try:
-        return candidate(json.loads(target.read_bytes()), current)
-    except (ValueError, UnicodeError):
-        denied()
+        metadata = bootstrap.document(bootstrap.API_URL, directory / 'metadata.json')
+    except (bootstrap.Refused, OSError):
+        raise Error('release_refused', bootstrap.MESSAGE) from None
+    return candidate(metadata, current)
 
 
 def download(directory, selected, *, show_progress=False):
     if show_progress:
-        notice(f"Downloading and verifying Buzz Server {selected['version']}...")
-    target = directory / ASSET
-    fetch(binary_url(selected['version']), target, selected['size'])
+        notice(f"Downloading and verifying Buzz Server {selected.version}...")
+    try:
+        target = bootstrap.acquire(directory, selected, report=notice if show_progress else None)
+    except bootstrap.Refused as error:
+        raise Error('release_refused', str(error)) from None
     verify_download(target, selected)
     return target
 
 
 def verify_download(target, selected):
-    if (target.is_symlink() or not target.is_file() or target.stat().st_size != selected['size'] or
-            not 0 < selected['size'] <= MAX_SIZE or
-            hashlib.sha256(target.read_bytes()).hexdigest() != selected['digest']):
+    try:
+        bootstrap.check_file(target, selected.cli.size, selected.cli.digest)
+    except (OSError, bootstrap.Refused):
         denied()
     number, digest, data = inspect_artifact(target)
-    if (number, digest, len(data)) != (selected['version'], selected['digest'], selected['size']):
+    if (number, digest, len(data)) != (selected.version, selected.cli.digest, selected.cli.size):
         denied()
 
 
@@ -694,17 +575,16 @@ def update(prefix, *, show_progress=False):
         if not m['installed']:
             denied()
         original = (prefix / 'active').readlink()
-    with tempfile.TemporaryDirectory(prefix='buzz-update-') as temp:
+    with tempfile.TemporaryDirectory(prefix='buzz-update-', dir='/tmp') as temp:
         directory = Path(temp)
         if show_progress:
             notice('Checking for a newer stable Buzz Server release...')
         selected = latest(directory, m['version'])
         if selected is None:
             return {'version': m['version'], 'updated': False}
-        selected = dict(selected)
         target = download(directory, selected, show_progress=show_progress)
         if show_progress:
-            notice(f"Activating Buzz Server {selected['version']}...")
+            notice(f"Activating Buzz Server {selected.version}...")
         with locked(prefix):
             current = manifest(prefix)
             inventory(prefix, current)
@@ -713,7 +593,7 @@ def update(prefix, *, show_progress=False):
                     (prefix / 'active').readlink() != original):
                 denied()
             verify_download(target, selected)
-            result = _install(target, prefix, current['state'], current['units'])
+            result = _install(target, prefix, current['state'], current['units'], selected=selected)
             result['updated'] = True
             result['previous_version'] = current['version']
             return result
@@ -778,19 +658,17 @@ def before_command(prefix, operation, structured, tty, state, units, argv, now=N
             inventory(prefix, m)
             c['checked'] = now
             write_json(prefix / 'update-cache.json', c)
-        with tempfile.TemporaryDirectory(prefix='buzz-consent-') as temp:
+        with tempfile.TemporaryDirectory(prefix='buzz-consent-', dir='/tmp') as temp:
             directory = Path(temp)
             selected = latest(directory, m['version'])
             if selected is None:
                 return
-            # Keep the vetted identity independent of mutable metadata/caller objects.
-            selected = dict(selected)
-            notice(f"Buzz Server {selected['version']} is available. Update before this command? [y/N]", kind="question")
-            if sys.stdin.readline().strip().lower() not in ('y', 'yes'):
+            notice(f"Buzz Server {selected.version} is available. Update before this command? [y/N]", kind="question")
+            if not install_consent():
                 return
             approved_from = m['version']
             target = download(directory, selected, show_progress=True)
-            notice(f"Activating Buzz Server {selected['version']}...")
+            notice(f"Activating Buzz Server {selected.version}...")
             with locked(prefix, wait=0):
                 current = manifest(prefix)
                 inventory(prefix, current)
@@ -804,20 +682,23 @@ def before_command(prefix, operation, structured, tty, state, units, argv, now=N
                 c = cache(prefix)
                 c['checked'] = int(time.time())
                 write_json(prefix / 'update-cache.json', c)
-                _install(target, prefix, current['state'], current['units'])
+                _install(target, prefix, current['state'], current['units'], selected=selected)
                 committed = True
-                path = prefix / 'payloads' / (selected['version'] + '-' + selected['digest']) / 'app.pyz'
+                path = prefix / 'payloads' / (selected.version + '-' + selected.cli.digest) / 'app.pyz'
                 # Verify the installed immutable bytes too, before executing them.
                 verify_download(path, selected)
-    except (Error, OSError, ValueError, TypeError, KeyError):
+    except (Error, OSError, ValueError, TypeError, KeyError) as error:
         if committed:
             raise
         if approved_from is not None:
-            notice(f"Update not applied. Continuing with Buzz Server {approved_from}. To retry, run\n"
+            reason = f" {bootstrap.PUBLISHER}" if str(error) == bootstrap.PUBLISHER else ""
+            notice(f"Update not applied. Continuing with Buzz Server {approved_from}.{reason} To retry, run\n"
                    "  buzz-server update", kind="warning")
+        elif str(error) == bootstrap.PUBLISHER:
+            notice(f"Update unavailable. {bootstrap.PUBLISHER}", kind="warning")
         return
     if path is not None:
-        notice(f"Updated Buzz Server from {approved_from} to {selected['version']}. Workers were not restarted.",
+        notice(f"Updated Buzz Server from {approved_from} to {selected.version}. Workers were not restarted.",
                kind="success")
         # Keep exec errors outside best-effort update handling: never dispatch old
         # code after committing activation and failing to hand off the command.

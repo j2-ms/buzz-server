@@ -518,7 +518,8 @@ tests.
 
 The [offline upgrade trial](../scripts/acceptance_upgrade.py) needs a full Git
 checkout and the [staged candidate files](releasing.md#build-and-compare-offline).
-On a disposable unprivileged Linux host, run
+Set `stage` in the current shell to the absolute directory printed by the
+build. On the same disposable Linux host, run as the same unprivileged user
 
 ```bash
 (ulimit -v 524288; ulimit -t 60; timeout 90s /usr/bin/python3 -IB \
@@ -528,8 +529,15 @@ On a disposable unprivileged Linux host, run
 The trial rebuilds the pinned previous release from local Git history and
 checks the published CLI and installer digests. In temporary homes, it tests
 a rejected download, an upgrade with a stopped synthetic agent and clean
-installs with both bootstraps. Only release metadata and downloads are
-simulated. No service is started. When advancing the baseline, update
+installs with both bootstraps. Release metadata, downloads and the new installer’s signature verifier
+are simulated. No service is started. A separate transition check rebuilds the published
+v0.18.0 assets and runs the new installer over that installation. Until the
+candidate version advances, this uses a synthetic next version. Compare
+the launcher, update preference, identity, grant and private state. Then
+exercise the installed updater with a synthetic patch release. A damaged
+archive with a matching GitHub digest must fail the publisher check. Retry
+the intact files. Verify both proof checks ran without service commands.
+When advancing the baseline, update
 the baseline commit, version and published digests together.
 
 The offline unit suite builds synthetic named releases and exercises checksums,
@@ -701,7 +709,7 @@ use local fixtures. Verify public downloads and live behavior separately.
 
 ## First-install bootstrap checks
 
-`tests/test_bootstrap.py` runs the README one-liner with a local curl
+`tests/test_bootstrap.py` runs the README install command with a local curl
 fixture. It checks a real consent prompt and rejects HTTP errors,
 timeouts and a partial transfer containing valid Python. It also uses
 synthetic metadata, injected synthetic transport and an explicitly
@@ -717,7 +725,8 @@ partial-publication retry and managed child paths with synthetic files. Bootstra
 tests check dependency flag and terminal forwarding after verification. A
 slow local release fixture exercises a piped bootstrap with a controlling TTY,
 including consent and refusal for a mode-0775 bin directory, and verifies the
-launcher. Separate no-terminal and JSON runs preserve the unsafe mode and
+launcher. Entering `yes` followed by Ctrl+D must never approve a permission
+change, a tools download or an update. Separate no-terminal and JSON runs preserve the unsafe mode and
 return the actionable failure. The unit
 suite does not download upstream assets or execute vendor tools.
 
@@ -728,6 +737,39 @@ exclusive private files, and a process deadline that kills blocked transport.
 The two-build offline install/update and terminal handoff checks execute only local
 artifacts. These tests do not establish public availability or use real GitHub
 transport, systemd, vendor binaries or a live model.
+
+### Release signatures
+
+[Publisher tests](../tests/test_publisher.py) exercise first installation and
+updates with [a synthetic verifier](../tests/fixture_release.py). It checks
+the arguments and evidence bindings without exercising cryptography. Cover
+missing signatures, changed bytes with matching GitHub digests, moved tags,
+wrong identities and commits, timeouts and partial downloads. Verify failure
+before CLI execution or activation, the previous launcher, unchanged state,
+the v1 streams and cleanup. [Workflow tests](../tests/test_release_workflow.py)
+simulate GitHub metadata, review decisions and release commands offline.
+They cannot sign or publish a release.
+
+On a disposable Ubuntu amd64 runner with public GitHub and Sigstore access,
+[check compatibility](../scripts/acceptance_publisher.py) as a non-root
+user. Run this separately from the offline suite. Cosign needs more virtual
+address space than the Python unit suite allows.
+
+```sh
+timeout 300s /usr/bin/python3 -IB scripts/acceptance_publisher.py --disposable
+```
+
+This verifies a public Stacksmith installer as data, never runs it and
+requires rejection under the Buzz Server identity, a different revision,
+another tag and changed bytes. Until the first signed release, PR verification
+also passes `--source-commit` with the checked-out test merge commit. This
+keeps the installer and README on the same revision even when the PR branch
+is behind its base. The trial runs the README command in a fresh home,
+changing only the installer URL from `main` to that revision.
+It skips optional tools, checks the pinned, unsigned public v0.18.0 archive
+and runs the launcher. Only the [approved release workflow](releasing.md#before-and-after-publication)
+exercises actual Buzz Server signing and signed public installation. Report
+an unaided operator trial separately from all scripted checks.
 
 ## What the tests prove
 

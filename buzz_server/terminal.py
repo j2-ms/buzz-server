@@ -235,6 +235,13 @@ def progress(text, *, kind="progress"):
         notice(text, kind=kind)
 
 
+def install_consent(*, default=False):
+    """An empty, completed line can accept the stated default. EOF never does."""
+    line = _decision_line()
+    answer = line.strip().lower()
+    return line.endswith(b"\n") and (answer in (b"y", b"yes") or default and not answer)
+
+
 def _question(label):
     gap = "\n" if _started.get() else ""
     _started.set(True)

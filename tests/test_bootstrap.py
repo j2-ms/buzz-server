@@ -19,9 +19,10 @@ import zipfile
 from unittest.mock import patch
 
 from buzz_server import release
+from fixture_release import CLI, SignedRelease, VERIFIER, digest
 
 SOURCE = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('bootstrap', SOURCE / 'scripts/bootstrap.py')
+spec = importlib.util.spec_from_file_location('bootstrap', SOURCE / 'buzz_server/bootstrap.py')
 bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
 
@@ -34,9 +35,10 @@ class BootstrapTests(unittest.TestCase):
         self.artifact = self.base / 'candidate.pyz'
         release.build(SOURCE, self.artifact, '1.0.0')
         self.data = self.artifact.read_bytes()
-        self.metadata = dict(tag_name='v1.0.0', draft=False, prerelease=False, assets=[dict(
-            name='buzz-server.pyz', id=42, size=len(self.data),
-            digest='sha256:' + hashlib.sha256(self.data).hexdigest())])
+        self.signed = SignedRelease(self.data)
+        self.metadata = self.signed.metadata
+        self.enterContext(patch.object(bootstrap, 'COSIGN_SIZE', len(VERIFIER)))
+        self.enterContext(patch.object(bootstrap, 'COSIGN_SHA256', digest(VERIFIER)))
 
     def test_packaged_create_without_terminal_refuses_without_state(self):
         state = self.base / 'state'
@@ -52,8 +54,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(bootstrap.candidate(self.metadata), release.candidate(self.metadata, '0.0.0'))
         # Historical stable releases also contain an unrelated plugin archive.
         mixed = dict(self.metadata, assets=[dict(name='buzz-server-desktop.zip'), *self.metadata['assets']])
-        self.assertEqual(bootstrap.candidate(mixed)['id'], 42)
-        self.assertEqual(release.candidate(mixed, '0.9.1')['id'], 42)
+        self.assertEqual(bootstrap.candidate(mixed).cli.id, 42)
+        self.assertEqual(release.candidate(mixed, '0.9.1').cli.id, 42)
         plugin = dict(self.metadata, tag_name='desktop-v1.0.0')
         with self.assertRaises(bootstrap.Refused):
             bootstrap.candidate(plugin)
@@ -97,7 +99,7 @@ class BootstrapTests(unittest.TestCase):
             with self.assertRaises(bootstrap.Refused):
                 bootstrap.verify(self.artifact, selected)
         self.artifact.write_bytes(self.data)
-        selected['version'] = '1.1.0'
+        selected = selected._replace(version='1.1.0')
         with self.assertRaises(bootstrap.Refused):
             bootstrap.verify(self.artifact, selected)
         link = self.base / 'link'
@@ -105,11 +107,10 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaises(bootstrap.Refused):
             bootstrap.verify(link, selected)
 
-    def fake_transport(self, data=None, metadata=None):
-        def fetch(url, target, limit):
-            target.write_bytes(json.dumps(metadata or self.metadata).encode() if url == bootstrap.API_URL
-                               else self.data if data is None else data)
-        return fetch
+    def fake_transport(self, data=None):
+        if data is not None:
+            self.signed.files[CLI] = data
+        return self.signed.fetch
 
     def test_anonymous_fetch_and_real_local_install(self):
         fake = self.fake_transport()
@@ -175,8 +176,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(env['PATH'], '/usr/local/bin:/usr/bin:/bin')
 
     def test_dependency_flags_and_tty_forward_only_after_verification(self):
-        def fetch(args, target, limit):
-            target.write_bytes(json.dumps(self.metadata).encode() if args.endswith('/latest') else self.data)
+        fetch = self.signed.fetch
         for flag, structured, tty in (('--install-dependencies', False, True), ('--skip-dependencies', False, True),
                                        ('--install-dependencies', True, True), ('--skip-dependencies', False, False)):
             with self.subTest(flag=flag, structured=structured, tty=tty):
@@ -228,25 +228,74 @@ class BootstrapTests(unittest.TestCase):
     def readme_install(self):
         command = (SOURCE / 'README.md').read_text().split('```bash\n', 1)[1].split('\n```', 1)[0]
         # Only execute this exact command in the fixtures. Never run arbitrary Markdown.
-        expected = ("(buzz=$(curl -qfsSLm90 --proto '=https' "
-                    "https://github.com/j2-ms/buzz-server/releases/latest/download/install-buzz-server.py)"
-                    ' && /usr/bin/python3 -Ic "$buzz")')
+        expected = """/usr/bin/python3 -Ic '
+import hashlib, json, subprocess, sys
+url = "https://raw.githubusercontent.com/j2-ms/buzz-server/main/buzz_server/bootstrap.py"
+pin = "PIN"
+try:
+    r = subprocess.run(["/usr/bin/curl", "-qfsSm90", "--proto", "=https", "--max-filesize", "262144", url],
+                       env={}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+except OSError:
+    r = None
+if not r or r.returncode or hashlib.sha256(r.stdout).hexdigest() != pin:
+    msg = "Cannot verify the installer. "
+    if r and not r.returncode:
+        msg += ("GitHub may have an older copy. Wait five minutes, then retry from the current Buzz Server README. "
+                "If verification still fails, stop and contact the maintainer.")
+    else:
+        msg += "Check curl and GitHub access, then use the current Buzz Server README."
+    error = dict(code="release_refused", message=msg)
+    sys.exit(json.dumps(dict(schema_version=1, operation="install", ok=False, error=error)) if "--json" in sys.argv else msg)
+exec(r.stdout)'""".replace('"PIN"', '"' + digest((SOURCE / 'buzz_server/bootstrap.py').read_bytes()) + '"')
         self.assertEqual(command, expected)
         return command
 
+    def fixture_command(self, source, code=0):
+        curl = self.base / 'curl'
+        curl.write_text(f'#!/bin/sh\n/bin/cat "{source}"\nexit {code}\n')
+        curl.chmod(0o700)
+        return self.readme_install().replace('"/usr/bin/curl"', json.dumps(str(curl)))
+
     def test_readme_install_rejects_failed_and_partial_downloads(self):
-        command = self.readme_install()
-        for code in (18, 22, 28):
+        for code in (0, 18, 22, 28):
             with self.subTest(code=code):
-                # Even a partial download that is valid Python must never run.
-                script = "curl() { echo 'open(\"ran\", \"w\").close()'; return %d; }\n" % code
-                result = subprocess.run(['/bin/bash', '-c', script + command], cwd=self.base,
-                                        env={'PATH': '/usr/bin:/bin'}, capture_output=True, timeout=5)
-                self.assertEqual(result.returncode, code)
-                self.assertFalse((self.base / 'ran').exists())
+                # A successful transfer with the wrong bytes is just as unsafe.
+                source = self.base / 'partial'
+                source.write_text('open("ran", "w").close()')
+                command = self.fixture_command(source, code)
+                for flags in ('', ' --json'):
+                    result = subprocess.run(['/bin/bash', '-c', command + flags], cwd=self.base,
+                                            env={'PATH': '/usr/bin:/bin'}, capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, b'')
+                    self.assertIn(b'Cannot verify the installer', result.stderr)
+                    if code:
+                        self.assertIn(b'Check curl and GitHub access', result.stderr)
+                    else:
+                        self.assertIn(b'Wait five minutes', result.stderr)
+                        self.assertIn(b'stop and contact the maintainer', result.stderr)
+                    if flags:
+                        self.assertEqual(json.loads(result.stderr)['error']['code'], 'release_refused')
+                    self.assertFalse((self.base / 'ran').exists())
+
+    def test_pinned_readme_accepts_only_complete_curl_success(self):
+        for code in (0, 18):
+            command = self.fixture_command(SOURCE / 'buzz_server/bootstrap.py', code)
+            result = subprocess.run(['/bin/bash', '-c', command + ' --version'], cwd=self.base,
+                                    capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, int(bool(code)))
+            self.assertEqual(result.stdout.strip(), b'' if code else bootstrap.__version__.encode())
+
+    def test_readme_help_identifies_the_installer_and_explains_an_upgrade_without_tools(self):
+        command = self.fixture_command(SOURCE / 'buzz_server/bootstrap.py')
+        result = subprocess.run(['/bin/bash', '-c', command + ' --help'], cwd=self.base,
+                                env=dict(PATH='/usr/bin:/bin', COLUMNS='44'), capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        self.assertIn(b'usage: install-buzz-server.py', result.stdout)
+        self.assertIn(b'--skip-dependencies', result.stdout)
+        self.assertIn(b'Leave optional worker tools alone', b' '.join(result.stdout.split()))
 
     def test_readme_and_bootstrap_pipe_preserve_real_terminal_consent(self):
-        readme = 'installer=$1\ncurl() { /bin/cat "$installer"; }\n' + self.readme_install()
         source = self.base / 'source'
         shutil.copytree(SOURCE / 'buzz_server', source / 'buzz_server')
         shutil.copy2(SOURCE / 'entry.py', source / 'entry.py')
@@ -270,21 +319,22 @@ def acquire(package, directory, *, show_progress=False):
 ''')
         release.build(source, self.artifact, '1.0.0')
         data = self.artifact.read_bytes()
-        fixture_metadata = dict(tag_name='v1.0.0', draft=False, prerelease=False, assets=[dict(
-            name=bootstrap.ASSET, id=42, size=len(data), digest='sha256:' + hashlib.sha256(data).hexdigest())])
-        metadata = self.base / 'metadata.json'
-        metadata.write_text(json.dumps(fixture_metadata))
+        pins = SignedRelease(data).stage(self.base)
         script = self.base / 'installer.py'
-        original = (SOURCE / 'scripts/bootstrap.py').read_text()
+        original = (SOURCE / 'buzz_server/bootstrap.py').read_text()
         prefix, separator, tail = original.partition("if __name__ == '__main__':")
         self.assertTrue(separator)
-        script.write_text(prefix + '\ndef fetch(url, target, limit):\n'
-                          + f'    path = {str(metadata)!r} if url == API_URL else {str(self.artifact)!r}\n'
-                          + '    __import__("time").sleep(0.2)\n'
-                          + '    target.write_bytes(Path(path).read_bytes())\n\n' + separator + tail)
+        script.write_text(prefix + pins + '\ndef fetch(url, target, limit):\n'
+                          + f'    path = Path({str(self.base)!r}) / target.name\n'
+                          + '    time.sleep(0.05)\n'
+                          + '    target.write_bytes(path.read_bytes())\n\n' + separator + tail)
+        # The fixture has a different transport. Give this copy its own reviewed pin.
+        readme = self.fixture_command(script).replace(digest(original.encode()), digest(script.read_bytes()))
         for case, repair, deps, code in (('readme', b'yes\n', b'\n', 0),
                                         ('accept', b'yes\n', b'\n', 0),
                                         ('skip-tools', b'yes\n', b'no\n', 0),
+                                        ('partial-tools', b'yes\n', b'yes\x04', 0),
+                                        ('partial-repair', b'yes\x04', None, 1),
                                         ('decline-repair', b'\n', None, 1),
                                         ('symlink', None, None, 1)):
             with self.subTest(case=case):
@@ -387,8 +437,7 @@ def acquire(package, directory, *, show_progress=False):
             self.assertEqual(bin_dir.stat().st_mode & 0o777, 0o775)
 
     def test_interactive_consent_has_no_parent_deadline(self):
-        def fetch(args, target, limit):
-            target.write_bytes(json.dumps(self.metadata).encode() if args.endswith('/latest') else self.data)
+        fetch = self.signed.fetch
         with (patch.object(bootstrap, 'fetch', side_effect=fetch),
               patch.object(bootstrap.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as launch,
               patch.object(bootstrap.sys.stdin, 'isatty', return_value=True),
@@ -398,9 +447,9 @@ def acquire(package, directory, *, show_progress=False):
         self.assertIsNone(launch.call_args.kwargs.get('timeout'))
 
     def test_noninteractive_install_timeout_reports_possible_activation(self):
-        def fetch(args, target, limit):
-            target.write_bytes(json.dumps(self.metadata).encode() if args.endswith('/latest') else self.data)
+        fetch = self.signed.fetch
         with (patch.object(bootstrap, 'fetch', side_effect=fetch),
+              patch.object(bootstrap, 'verify_signature'),
               patch.object(bootstrap.subprocess, 'run', side_effect=subprocess.TimeoutExpired('private-child-argv', 600)) as launch,
               patch('sys.stderr', new_callable=io.StringIO) as err):
             self.assertEqual(bootstrap.main(['--json', '--install-dependencies']), 1)

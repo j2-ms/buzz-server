@@ -163,14 +163,14 @@ class DependencyTests(unittest.TestCase):
     def test_no_tty_decline_and_json_never_prompt(self):
         for structured, tty, answer in ((False, False, 'yes'), (True, True, 'yes'), (False, True, 'no')):
             with (patch.object(d, 'paths', return_value=dict.fromkeys(d.NAMES)),
-                  patch.object(d, 'interactive', return_value=tty), patch('builtins.input', return_value=answer),
+                  patch.object(d, 'interactive', return_value=tty), patch('buzz_server.terminal._decision_line', return_value=(answer + '\n').encode()),
                   patch.object(d, 'acquire') as acquire, patch('sys.stderr', io.StringIO())):
                 d.install(self.store, opted=False, skip=False, structured=structured)
                 acquire.assert_not_called()
 
     def test_empty_answer_accepts_and_platform_allowlist_is_exact(self):
         with (patch.object(d, 'paths', return_value=dict.fromkeys(d.NAMES)),
-              patch.object(d, 'interactive', return_value=True), patch('builtins.input', return_value=''),
+              patch.object(d, 'interactive', return_value=True), patch('buzz_server.terminal._decision_line', return_value=b'\n'),
               patch.object(d, 'supported', side_effect=Error('fixture', 'fixture')) as supported,
               patch('sys.stderr', io.StringIO())):
             d.install(self.store, opted=False, skip=False, structured=False)
@@ -188,7 +188,7 @@ class DependencyTests(unittest.TestCase):
         for verbose in (False, True):
             with (self.subTest(verbose=verbose), patch.object(d, 'interactive', return_value=True),
                   patch.object(d, 'paths', return_value=dict.fromkeys(d.NAMES)),
-                  patch.object(d, 'supported'), patch('builtins.input', return_value='yes'),
+                  patch.object(d, 'supported'), patch('buzz_server.terminal._decision_line', return_value=b'yes\n'),
                   patch.object(d, 'download', side_effect=Error('fixture', 'unavailable')),
                   patch('sys.stderr', new_callable=io.StringIO) as output):
                 d.install(self.store, opted=False, skip=False, structured=False, verbose=verbose)
@@ -261,7 +261,7 @@ class DependencyTests(unittest.TestCase):
         before = {'buzz': '/usr/bin/buzz', 'buzz-acp': '/usr/bin/buzz-acp', 'goose': None}
         after = dict(before, buzz=None)
         held_at_prompt = []
-        def answer(_):
+        def answer():
             with (self.store.root / '.lock').open('a') as lock:
                 try:
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -269,12 +269,12 @@ class DependencyTests(unittest.TestCase):
                     held_at_prompt.append(True)
                 else:
                     held_at_prompt.append(False)
-            return 'yes'
+            return b'yes\n'
         def acquire(package, stage, *, show_progress=False):
             for name, _ in package['members'].values():
                 (stage / name).write_bytes(b'fixture'); (stage / name).chmod(0o700)
         with (patch.object(d, 'paths', side_effect=lambda _: after if held_at_prompt else before),
-              patch.object(d, 'interactive', return_value=True), patch('builtins.input', side_effect=answer),
+              patch.object(d, 'interactive', return_value=True), patch('buzz_server.terminal._decision_line', side_effect=answer),
               patch.object(d, 'supported'), patch.object(d, 'acquire', side_effect=acquire) as fetch,
               patch('sys.stderr', io.StringIO())):
             result = d.install(self.store, opted=False, skip=False, structured=False)
@@ -366,7 +366,7 @@ class DependencyTests(unittest.TestCase):
 
     def test_skip_suppresses_tty_prompt_and_acquisition(self):
         with (patch.object(d, 'paths', return_value=dict.fromkeys(d.NAMES)),
-              patch.object(d, 'interactive', return_value=True), patch('builtins.input') as ask,
+              patch.object(d, 'interactive', return_value=True), patch('buzz_server.terminal._decision_line') as ask,
               patch.object(d, 'acquire') as acquire):
             d.install(self.store, opted=False, skip=True, structured=False)
             ask.assert_not_called()
@@ -375,13 +375,14 @@ class DependencyTests(unittest.TestCase):
     def test_prompt_plan_shows_reuse_roles_sources_versions_and_paths(self):
         output = io.StringIO()
         with (patch.object(d, 'paths', return_value={'buzz': '/usr/bin/buzz', 'buzz-acp': None, 'goose': None}),
-              patch.object(d, 'interactive', return_value=True), patch('builtins.input', return_value='no') as ask,
-              patch('sys.stderr', output)):
+              patch.object(d, 'interactive', return_value=True), patch('buzz_server.terminal._decision_line', return_value=b'no\n') as ask,
+              patch('sys.stderr', output), patch('sys.stdout', new_callable=io.StringIO) as question):
             d.install(self.store, opted=False, skip=False, structured=False, verbose=True)
         for value in ('/usr/bin/buzz', 'missing', 'ACP adapter', 'desktop-v0.5.30', 'v1.60.2',
                       str(self.store.root / 'tools/bin/goose'), 'No sudo or service changes'):
             self.assertIn(value, output.getvalue())
-        ask.assert_called_once_with('Install missing tools? [Y/n] ')
+        ask.assert_called_once_with()
+        self.assertEqual(question.getvalue(), 'Install missing tools? [Y/n] ')
 
     def test_runtime_prepare_selects_managed_adapter_and_buzz(self):
         from buzz_server import runtime

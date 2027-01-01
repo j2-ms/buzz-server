@@ -1,6 +1,5 @@
 """Installed launcher and PTY checks with two zipapps and an offline release fixture."""
 import errno
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,8 @@ import tempfile
 import time
 import unittest
 
-from buzz_server import release
+from buzz_server import bootstrap, release
+from fixture_release import SignedRelease
 
 
 class UpdatePtyTests(unittest.TestCase):
@@ -25,9 +25,10 @@ class UpdatePtyTests(unittest.TestCase):
         repo = Path(__file__).resolve().parents[1]
         shutil.copytree(repo / 'buzz_server', source / 'buzz_server')
         shutil.copy(repo / 'entry.py', source / 'entry.py')
-        # Replace transport only in the fixture zipapps. Allow the test to hold
-        # metadata until it observes the progress message on the terminal.
-        with (source / 'buzz_server/release.py').open('a') as f:
+        # Replace transport and pin a synthetic verifier only in the fixture zipapps.
+        # Delay metadata until the progress message appears on the terminal.
+        with (source / 'buzz_server/bootstrap.py').open('a') as f:
+            f.write(SignedRelease.pins())
             f.write('\ndef fetch(url, target, limit):\n'
                     f'    root = Path({str(base)!r})\n'
                     "    with (root / 'requests').open('a') as log:\n"
@@ -38,8 +39,7 @@ class UpdatePtyTests(unittest.TestCase):
                     "            if time.monotonic() >= deadline:\n"
                     "                denied()\n"
                     "            time.sleep(.01)\n"
-                    "    fixture = 'metadata' if 'releases/latest' in url else 'download'\n"
-                    "    target.write_bytes((root / fixture).read_bytes())\n")
+                    "    target.write_bytes((root / target.name).read_bytes())\n")
         with (source / 'buzz_server/cli.py').open('a') as f:
             f.write('\n_original_execute = execute\ndef execute(args):\n'
                     '    if args.operation == "start":\n'
@@ -50,11 +50,8 @@ class UpdatePtyTests(unittest.TestCase):
         self.a, self.b = base / 'a.pyz', base / 'b.pyz'
         release.build(source, self.a, '1.0.0')
         release.build(source, self.b, '1.1.0')
-        metadata = dict(tag_name='v1.1.0', draft=False, prerelease=False, assets=[dict(
-            name=release.ASSET, id=71, size=self.b.stat().st_size,
-            digest='sha256:' + hashlib.sha256(self.b.read_bytes()).hexdigest())])
-        (base / 'metadata').write_text(json.dumps(metadata))
-        (base / 'download').write_bytes(self.b.read_bytes())
+        self.signed = SignedRelease(self.b.read_bytes(), '1.1.0')
+        self.signed.stage(base)
         self.state, self.units = base / 'state', base / 'units'
         self.location = ['--state-dir', str(self.state), '--unit-dir', str(self.units)]
         self.start_args = [*self.location, 'start', 'scout']
@@ -99,10 +96,10 @@ class UpdatePtyTests(unittest.TestCase):
 
     def test_two_build_precommand_handoff(self):
         base = self.base
-        for scenario in ('accept', 'decline', 'failure', 'json', 'noTTY'):
+        for scenario in ('accept', 'decline', 'partial', 'failure', 'json', 'noTTY'):
             with self.subTest(scenario=scenario):
                 prefix, launcher = self.install(scenario)
-                (base / 'download').write_bytes(b'bad' if scenario == 'failure' else self.b.read_bytes())
+                (base / release.ASSET).write_bytes(b'bad' if scenario == 'failure' else self.b.read_bytes())
                 (base / 'dispatch').unlink(missing_ok=True)
                 (base / 'requests').unlink(missing_ok=True)
                 argv = ['--json', *self.start_args] if scenario == 'json' else self.start_args
@@ -118,7 +115,7 @@ class UpdatePtyTests(unittest.TestCase):
                         if b'[y/N]' in output and not sent:
                             self.assertFalse((base / 'dispatch').exists())
                             self.assertNotIn(b'Downloading', output)
-                            os.write(master, b'no\n' if scenario == 'decline' else b'yes\n')
+                            os.write(master, {'decline': b'no\n', 'partial': b'yes\x04'}.get(scenario, b'yes\n'))
                             sent = True
 
                     code, output = self.terminal(command, observe=answer)
@@ -142,7 +139,8 @@ class UpdatePtyTests(unittest.TestCase):
                 if scenario in ('json', 'noTTY'):
                     self.assertFalse((base / 'requests').exists())
                 else:
-                    self.assertEqual(len((base / 'requests').read_text().splitlines()), 1 if scenario == 'decline' else 2)
+                    expected_requests = {'decline': 1, 'partial': 1, 'failure': 3, 'accept': 7}
+                    self.assertEqual(len((base / 'requests').read_text().splitlines()), expected_requests[scenario])
 
     def test_installed_help_and_version_stay_offline(self):
         prefix, launcher = self.install('shortcuts')
@@ -188,7 +186,7 @@ class UpdatePtyTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(json.loads(output), {"dispatched": "scout"})
         requests = self.base / 'requests'
-        self.assertEqual(requests.read_text().splitlines(), [release.API_URL])
+        self.assertEqual(requests.read_text().splitlines(), [bootstrap.API_URL])
 
         hold = self.base / 'hold-metadata'
         hold.touch()
@@ -203,7 +201,9 @@ class UpdatePtyTests(unittest.TestCase):
                   b'Updated Buzz Server from 1.0.0 to 1.1.0. Workers were not restarted.']
         offsets = [output.index(phase) for phase in phases]
         self.assertEqual(offsets, sorted(offsets))
-        self.assertEqual(requests.read_text().splitlines(), [release.API_URL, release.API_URL, release.binary_url('1.1.0')])
+        self.assertEqual(requests.read_text().splitlines(), [
+            bootstrap.API_URL, bootstrap.API_URL, self.signed.tag_url,
+            *(self.signed.url + name for name in self.signed.files), bootstrap.COSIGN_URL])
         self.assertEqual(self.terminal([launcher, '-v']), (0, b'1.1.0\n'))
 
         p = subprocess.run([launcher, 'update'], capture_output=True, timeout=8)
@@ -213,7 +213,7 @@ class UpdatePtyTests(unittest.TestCase):
 
     def test_explicit_update_failure_and_json_contract(self):
         prefix, launcher = self.install('structured')
-        download = self.base / 'download'
+        download = self.base / release.ASSET
         download.write_bytes(b'bad')
         code, output = self.terminal([launcher, 'update'])
         self.assertEqual(code, 1, output)
