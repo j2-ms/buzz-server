@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           stage=$(mktemp -d "$RUNNER_TEMP/buzz-release.XXXXXXXX")
           version=$(/usr/bin/python3 -B entry.py --version)
-          cp scripts/bootstrap.py "$stage/install-buzz-server.py"
+          cp buzz_server/bootstrap.py "$stage/install-buzz-server.py"
           test "$version" = "$(/usr/bin/python3 -IB "$stage/install-buzz-server.py" --version)"
           /usr/bin/python3 -B scripts/build_release.py --version "$version" --output "$stage/buzz-server.pyz"
           /usr/bin/python3 -B scripts/build_release.py --version "$version" --output "$stage/rebuild.pyz"
@@ -59,6 +59,13 @@ jobs:
           sha256sum buzz-server.pyz buzz-server.pyz.sha256 install-buzz-server.py
           (ulimit -v 524288; ulimit -t 60; timeout 90s /usr/bin/python3 -IB \
             "$GITHUB_WORKSPACE/scripts/acceptance_upgrade.py" --disposable --candidate "$stage")
+      - name: Check temporary Cosign with a published signature and rejected inputs
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 6
+        run: |
+          test "$(id -u)" != 0
+          env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            timeout 300s /usr/bin/python3 -IB scripts/acceptance_publisher.py --disposable
       - name: Acquire verified Buzz tools for isolated trials
         if: github.event_name == 'pull_request'
         timeout-minutes: 3
@@ -106,7 +113,7 @@ jobs:
         timeout-minutes: 23
         run: |
           set -euo pipefail
-          export PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
+          PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
           stage=$(mktemp -d "$RUNNER_TEMP/buzz-acp.XXXXXXXX")
           timeout 210s /usr/bin/python3 -IB scripts/acceptance_harnesses.py --disposable --stage "$stage" --install
           sudo -n systemd-run --collect --wait --pipe --uid="$(id -u)" --gid="$(id -g)" \
@@ -159,7 +166,7 @@ jobs:
           app="$RUNNER_TEMP/buzz-app"
           git clone --depth=1 --branch v1.0.19 https://github.com/block/buzz-app.git "$app"
           test "$(git -C "$app" rev-parse HEAD)" = 8cdfc8845a26a85c3102eb344cb87846cfd70957
-          export PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
+          PATH="$(find "$RUNNER_TOOL_CACHE/node/" -path '*/24.*/x64/bin' -type d | sort -V | tail -1):$PATH"
           node --version
           (cd "$app" && timeout 240s npx --yes pnpm@11.28.8 install --ignore-scripts --frozen-lockfile)
           timeout 90s /usr/bin/python3 -IB scripts/acceptance_owner.py --disposable --app "$app" \

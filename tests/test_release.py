@@ -10,7 +10,8 @@ import unittest
 import zipfile
 from unittest.mock import patch, Mock
 
-from buzz_server import release
+from buzz_server import bootstrap, release
+from fixture_release import SignedRelease, VERIFIER, digest
 from buzz_server.errors import Error
 from buzz_server.storage import Store, atomic, read_json, write_json
 import test_cli
@@ -44,6 +45,9 @@ class ReleaseTests(unittest.TestCase):
         self.b = self.base / 'b.pyz'
         release.build(self.source, self.a, '1.0.0')
         release.build(self.source, self.b, '1.2.0')
+        self.signed = SignedRelease(self.b.read_bytes(), '1.2.0')
+        self.enterContext(patch.object(bootstrap, 'COSIGN_SIZE', len(VERIFIER)))
+        self.enterContext(patch.object(bootstrap, 'COSIGN_SHA256', digest(VERIFIER)))
 
     def install(self, artifact=None):
         return release.install(artifact or self.a, self.prefix, self.state, self.units)
@@ -272,11 +276,9 @@ class ReleaseTests(unittest.TestCase):
             self.install(self.b)
         self.assertEqual((self.prefix / 'active').readlink(), previous)
 
-    def metadata(self, path=None, tag='v1.2.0', **extra):
-        path = path or self.b
-        import hashlib
-        return dict(tag_name=tag, draft=False, prerelease=False, assets=[dict(id=123, name=release.ASSET,
-                    size=path.stat().st_size, digest='sha256:' + hashlib.sha256(path.read_bytes()).hexdigest())], **extra)
+    def metadata(self):
+        import copy
+        return copy.deepcopy(self.signed.metadata)
 
     def test_numeric_release_selection_and_untrusted_metadata(self):
         self.assertGreater(release.version('v1.10.0'), release.version('v1.9.0'))
@@ -294,15 +296,13 @@ class ReleaseTests(unittest.TestCase):
     def test_verified_update_and_failure_keep_previous(self):
         self.install()
         old = (self.prefix / 'active').readlink()
-        def fake_fetch(args, target, limit):
-            target.write_bytes(json.dumps(self.metadata()).encode() if 'releases/latest' in args else b'corrupt')
-        with patch.object(release, 'fetch', side_effect=fake_fetch):
+        self.signed.files[release.ASSET] = b'corrupt'
+        with patch.object(bootstrap, 'fetch', side_effect=self.signed.fetch):
             with self.assertRaises(Error):
                 release.update(self.prefix)
         self.assertEqual((self.prefix / 'active').readlink(), old)
-        def good_fetch(args, target, limit):
-            target.write_bytes(json.dumps(self.metadata()).encode() if 'releases/latest' in args else self.b.read_bytes())
-        with patch.object(release, 'fetch', side_effect=good_fetch):
+        self.signed.files[release.ASSET] = self.b.read_bytes()
+        with patch.object(bootstrap, 'fetch', side_effect=self.signed.fetch):
             self.assertEqual(release.update(self.prefix)['version'], '1.2.0')
         self.assertNotEqual((self.prefix / 'active').readlink(), old)
         self.assertTrue(read_json(self.prefix / 'installation.json')['auto_update'])
@@ -312,10 +312,8 @@ class ReleaseTests(unittest.TestCase):
 
     def test_mismatched_download_version_refused(self):
         self.install()
-        metadata = self.metadata(self.a)
-        def fake(args, target, limit):
-            target.write_bytes(json.dumps(metadata).encode() if 'releases/latest' in args else self.a.read_bytes())
-        with patch.object(release, 'fetch', side_effect=fake), self.assertRaises(Error):
+        wrong = SignedRelease(self.a.read_bytes(), '1.2.0')
+        with patch.object(bootstrap, 'fetch', side_effect=wrong.fetch), self.assertRaises(Error):
             release.update(self.prefix)
         self.assertEqual(read_json(self.prefix / 'installation.json')['version'], '1.0.0')
 
@@ -428,23 +426,23 @@ class ReleaseTests(unittest.TestCase):
     def good_download(self, args, target, limit):
         with release.locked(self.prefix, wait=0):
             pass
-        target.write_bytes(json.dumps(self.metadata()).encode() if 'releases/latest' in args else self.b.read_bytes())
+        self.signed.fetch(args, target, limit)
 
     def test_consent_accept_exact_artifact_and_argv(self):
         self.install()
-        with patch.object(release, 'fetch', side_effect=self.good_download) as fetched, patch.object(release.os, 'execv') as exe:
+        with patch.object(bootstrap, 'fetch', side_effect=self.good_download) as fetched, patch.object(release.os, 'execv') as exe:
             self.offer()
-        self.assertEqual(fetched.call_count, 2)
+        self.assertEqual(fetched.call_count, 7)
         path = (self.prefix / 'active/app.pyz').resolve()
         exe.assert_called_once_with('/usr/bin/python3', ['/usr/bin/python3', '-I', str(path), 'start', 'scout'])
         self.assertEqual(path.read_bytes(), self.b.read_bytes())
 
     def test_declines_outages_and_exclusions(self):
-        for answer in ('', 'no\n', 'maybe\n'):
+        for answer in ('', 'y', 'yes', 'no\n', 'maybe\n'):
             with self.subTest(answer=answer):
                 self.install()
                 (self.prefix / 'update-cache.json').unlink(missing_ok=True)
-                with patch.object(release, 'fetch', side_effect=self.good_download) as fetched, patch.object(release.os, 'execv') as exe:
+                with patch.object(bootstrap, 'fetch', side_effect=self.good_download) as fetched, patch.object(release.os, 'execv') as exe:
                     self.offer(answer)
                     self.offer(answer)
                 self.assertEqual(fetched.call_count, 1)
@@ -453,10 +451,10 @@ class ReleaseTests(unittest.TestCase):
                         {'operation': 'list'}, {'operation': 'status'}, {'operation': 'setup'}, {'operation': 'stop'},
                         {'operation': 'update'}, {'operation': '_worker'}, {'state': self.base / 'wrong'}):
             (self.prefix / 'update-cache.json').unlink(missing_ok=True)
-            with patch.object(release, 'fetch') as fetched:
+            with patch.object(bootstrap, 'fetch') as fetched:
                 self.offer(**options)
                 fetched.assert_not_called()
-        with patch.object(release, 'fetch', side_effect=Error('offline', 'synthetic')) as fetched:
+        with patch.object(bootstrap, 'fetch', side_effect=Error('offline', 'synthetic')) as fetched:
             self.offer()
             self.offer()
         self.assertEqual(fetched.call_count, 1)
@@ -468,7 +466,7 @@ class ReleaseTests(unittest.TestCase):
                 other = self.base / ('prefix-' + race)
                 self.prefix = other
                 self.install()
-                def download(directory, selected):
+                def download(directory, selected, *, show_progress):
                     with release.locked(self.prefix, wait=0):
                         pass
                     target = directory / release.ASSET
@@ -484,7 +482,7 @@ class ReleaseTests(unittest.TestCase):
                     else:
                         target.write_bytes(self.a.read_bytes())
                     return target
-                with (patch.object(release, 'fetch', side_effect=self.good_download),
+                with (patch.object(bootstrap, 'fetch', side_effect=self.good_download),
                       patch.object(release, 'download', side_effect=download), patch.object(release.os, 'execv') as exe):
                     self.offer()
                 exe.assert_not_called()
@@ -493,7 +491,7 @@ class ReleaseTests(unittest.TestCase):
         self.install()
         release.set_auto(self.prefix, False)
         self.assertFalse(self.install(self.b)['auto_update'])
-        with patch.object(release, 'fetch') as fetched:
+        with patch.object(bootstrap, 'fetch') as fetched:
             self.offer()
         fetched.assert_not_called()
         # Resume from a fresh prefix to exercise an actual consent read.
@@ -507,7 +505,7 @@ class ReleaseTests(unittest.TestCase):
                 return 'no\n'
         with (patch.object(release.sys, 'argv', [str((self.prefix / 'active/app.pyz').resolve())]),
               patch.object(release.sys, 'stdin', Consent()), patch.object(release.sys, 'stderr', io.StringIO()),
-              patch.object(release, 'fetch', side_effect=self.good_download)):
+              patch.object(bootstrap, 'fetch', side_effect=self.good_download)):
             release.before_command(self.prefix, 'start', False, True, self.state, self.units, ['start', 'scout'])
 
     def test_installed_corruption_rolls_back_before_commit(self):
@@ -518,7 +516,7 @@ class ReleaseTests(unittest.TestCase):
             if path.name == 'app.pyz':
                 data = self.a.read_bytes()
             real_atomic(path, data)
-        with (patch.object(release, 'fetch', side_effect=self.good_download),
+        with (patch.object(bootstrap, 'fetch', side_effect=self.good_download),
               patch.object(release, 'atomic', side_effect=corrupt), patch.object(release.os, 'execv') as exe):
             self.offer()
         exe.assert_not_called()
@@ -527,17 +525,17 @@ class ReleaseTests(unittest.TestCase):
 
     def test_root_and_invalid_installed_artifact_never_offer(self):
         self.install()
-        with patch.object(release.os, 'getuid', return_value=0), patch.object(release, 'fetch') as fetched:
+        with patch.object(release.os, 'getuid', return_value=0), patch.object(bootstrap, 'fetch') as fetched:
             release.before_command(self.prefix, 'start', False, True, self.state, self.units, ['start', 'scout'])
         fetched.assert_not_called()
         (self.prefix / 'active/app.pyz').write_bytes(b'corrupt')
-        with patch.object(release, 'fetch') as fetched:
+        with patch.object(bootstrap, 'fetch') as fetched:
             self.offer()
         fetched.assert_not_called()
 
     def test_exec_failure_is_not_successful_old_dispatch(self):
         self.install()
-        with (patch.object(release, 'fetch', side_effect=self.good_download),
+        with (patch.object(bootstrap, 'fetch', side_effect=self.good_download),
               patch.object(release.os, 'execv', side_effect=OSError('synthetic')), self.assertRaises(OSError)):
             self.offer()
         self.assertEqual(release.manifest(self.prefix)['version'], '1.2.0')
@@ -552,7 +550,7 @@ class ReleaseTests(unittest.TestCase):
               patch.object(release.sys, 'stdin', Terminal('yes\n')),
               patch.object(release.sys, 'stdout', Terminal()),
               patch.object(release.sys, 'stderr', Terminal()) as err,
-              patch.object(release, 'fetch', side_effect=self.good_download),
+              patch.object(bootstrap, 'fetch', side_effect=self.good_download),
               patch.object(release.os, 'execv', side_effect=OSError('synthetic')),
               patch.object(cli, 'execute') as execute):
             result = cli.main(['--state-dir', str(self.state), '--unit-dir', str(self.units), 'start', 'scout'])
@@ -586,7 +584,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_old_probe_never_contacts_network_or_activates(self):
         self.install()
-        with patch.object(release, 'fetch') as fetched:
+        with patch.object(bootstrap, 'fetch') as fetched:
             release.probe(self.prefix)
         fetched.assert_not_called()
         self.assertEqual(release.manifest(self.prefix)['version'], '1.0.0')
@@ -596,12 +594,12 @@ class ReleaseTests(unittest.TestCase):
         self.install()
         out, err = io.StringIO(), io.StringIO()
         import contextlib
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), patch.object(release, 'fetch', side_effect=Error('release_refused', 'Sanitized failure.')):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), patch.object(bootstrap, 'fetch', side_effect=Error('release_refused', 'Sanitized failure.')):
             code = cli.main(['--json', 'update', '--prefix', str(self.prefix)])
         self.assertEqual(code, 1)
         self.assertEqual(out.getvalue(), '')
         self.assertEqual(json.loads(err.getvalue())['operation'], 'update')
-        with patch.object(release, 'fetch') as fetched:
+        with patch.object(bootstrap, 'fetch') as fetched:
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.main(['--json', 'update', '--prefix', str(self.prefix), '--auto', 'off']), 0)
             fetched.assert_not_called()

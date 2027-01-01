@@ -15,7 +15,7 @@ sudo or a systemd session. Runtime requirements depend on the
 
 ## First install
 
-Use the [one-line installer](../README.md#buzz-server) on a fresh host.
+Use the [README install command](../README.md#install-the-cli) on a fresh host.
 It runs as you. No GitHub account or root login is needed.
 
 1. **Read the prompts.** Press Enter to accept the [private worker tools](#optional-private-prerequisites).
@@ -30,74 +30,78 @@ It runs as you. No GitHub account or root login is needed.
 
 ### Verify the download
 
-The short command runs code published by Buzz Server on GitHub. Only use it
-if you trust both. It [limits curl to HTTPS](https://curl.se/docs/manpage.html#--proto-redir),
-ignores your curl configuration file and waits up to 90 seconds for a
-successful download before starting Python. A failed curl transfer skips
-Python. There's no installer file to clean up. The installer verifies the
-CLI it downloads. It cannot verify its own publisher.
+Use a trusted copy of the [project README](../README.md#install-the-cli).
+Its command downloads the [standalone installer](../buzz_server/bootstrap.py)
+with curl and checks both a successful transfer and the SHA-256 of the
+complete response **before running those same bytes**. This protects the
+first download against substitution. Someone who can replace the README
+can also replace the pin. Review the source and the
+[release procedure](releasing.md) before trusting the publisher with your login.
 
-**Prefer to inspect it first?** These commands download the installer
-into a new private directory and show its size and checksum. They leave
-the installer there for review.
+The installer and the installed updater share one verifier. For a signed
+release they check both the CLI and the published installer against the
+exact release workflow, stable tag and reviewed commit. They verify the
+publisher independently of GitHub’s asset digests. A signature tells you
+which workflow signed those bytes. It cannot tell you whether the code
+is safe for your host. GitHub still selects which stable version is latest.
 
-```bash
-review=$(mktemp -d) &&
-  curl -qfsSLm90 --proto '=https' \
-    https://github.com/j2-ms/buzz-server/releases/latest/download/install-buzz-server.py \
-    -o "$review/install-buzz-server.py" &&
-  wc -c "$review/install-buzz-server.py" &&
-  sha256sum "$review/install-buzz-server.py"
-```
+A signed installation or accepted update downloads a temporary, pinned
+[Cosign v3.1.7 for Linux amd64](https://github.com/sigstore/cosign/releases/tag/v3.1.7)
+(about 141 MiB) and contacts Sigstore for trust material. You don't install
+a verifier or sign in. Allow space in your home directory and access to
+GitHub and Sigstore over HTTPS. A version check, a declined offer and a
+check with no newer CLI need no verifier.
 
-Compare both values with the `install-buzz-server.py` asset on the
-[stable release](https://github.com/j2-ms/buzz-server/releases/latest).
-For a source review, compare the file with `scripts/bootstrap.py` at
-that tag. If the checks pass and you trust the release, run this in
-the same terminal.
-
-```bash
-/usr/bin/python3 -I "$review/install-buzz-server.py"
-```
+**If verification stops**, keep using the existing CLI. Check network
+access, free space and the latest README command. If it still fails, ask
+the maintainer to check the published evidence. Don't run a downloaded
+file to diagnose a signature failure. A failed verification never switches
+the active CLI or restarts workers. After an interruption, check
+`~/.local/bin/buzz-server --version` before retrying with the same account,
+prefix and directories.
 
 <details>
-<summary>How the installer and updater verify the CLI</summary>
+<summary>What the installer and updater check</summary>
 
-Both bootstrap and updater pin `repos/j2-ms/buzz-server`. Neither supports an
-endpoint or repository override.
-The first-install asset is **install-buzz-server.py**, published from the standalone,
-versioned `scripts/bootstrap.py`. It imports no Buzz Server code before verifying
-the downloaded zipapp. Review the bootstrap itself before trusting it.
+1. The README pin covers the standalone source on the project's main branch.
+   Curl ignores its config, follows only HTTPS, limits the transfer to
+   256 KiB and waits up to 90 seconds. A stale pin stops installation.
+   Maintainers [review the source and replace the pin together](releasing.md#build-and-compare-offline).
+2. The anonymous metadata request starts at
+   `https://api.github.com/repos/j2-ms/buzz-server/releases/latest`.
+   Require a stable numeric `vX.Y.Z`, both draft and prerelease false, a
+   full source commit in `target_commitish` and a matching lightweight tag
+   at `https://api.github.com/repos/j2-ms/buzz-server/git/ref/tags/vX.Y.Z`.
+   The installer verifies the published copy even when the README already
+   pins a newer revision of the installer. It runs only the pinned installer
+   and the verified CLI.
+3. For each required asset check a unique name and ID, exact size, the
+   `sha256:` digest and any supplied browser URL. Downloads use
+   `https://github.com/j2-ms/buzz-server/releases/download/vX.Y.Z/buzz-server.pyz`
+   and the same path for `install-buzz-server.py` and their two
+   `.sigstore.json` bundles. No API binary downloads or repository overrides.
+4. Check the verifier's exact size and pinned SHA-256 before execution.
+   [Verify each blob with Cosign](https://docs.sigstore.dev/cosign/verifying/verify/)
+   using the issuer `https://token.actions.githubusercontent.com`, identity
+   `https://github.com/j2-ms/buzz-server/.github/workflows/release.yml@refs/tags/vX.Y.Z`,
+   manual `workflow_dispatch` event and the full commit above. Each invocation
+   gets a private temporary home and a 90-second deadline. The publisher's
+   [manual workflow](../.github/workflows/release.yml) checks review and CI.
+5. Verify the ZIP layout, member and size limits, checksums and embedded
+   version before the first CLI execution. Updates check the selected bytes
+   again under the prefix lock before activating.
 
-Bootstrap and updater use the same anonymous standard-library transport. No `gh`,
-login, credential files, netrc or inherited authentication is used. Metadata starts
-only at `https://api.github.com/repos/j2-ms/buzz-server/releases/latest`.
-The binary starts independently at
-`https://github.com/j2-ms/buzz-server/releases/download/vX.Y.Z/buzz-server.pyz`,
-constructed from the validated stable numeric version and fixed asset name.
-A supplied `browser_download_url` must equal that exact URL. REST asset endpoints
-are not used for binary acquisition because they may return JSON metadata.
-
-Downloads use direct HTTPS with TLS certificate/hostname verification and the
-Ubuntu system CA bundle, `/etc/ssl/certs/ca-certificates.crt` (provided by
-`ca-certificates`). Proxies and ambient TLS/config/credential overrides are excluded.
-Each request has a 30-second total process deadline (including DNS, TLS, redirects
-and body reads), a 10-second socket timeout and at most four redirects. Metadata
-redirects stay on `api.github.com`; binary redirects allow only `github.com` and
-`release-assets.githubusercontent.com`. Every destination requires HTTPS, no
-userinfo or fragment, and default port or 443. There are no retries or alternate
-endpoints. Metadata is limited to 1 MiB and the app to its exact declared size,
-up to 8 MiB. Rate limits, private repositories and unavailable assets fail closed
-with sanitized errors. Temporary downloads are private and removed on ordinary
-failures or interruption; after a forced kill an abandoned private
-`buzz-first-install-*` directory may need manual removal. Verified zipapp execution
-retains the scrubbed child environment and existing installation output contract.
-
-The bootstrap requires a stable numeric `vX.Y.Z`, `draft=false`,
-`prerelease=false`, exactly one `buzz-server.pyz`, and GitHub's `sha256:` asset
-digest. It verifies exact size, hash, ZIP structure and matching embedded version
-before the first execution. No prerelease or draft is used as the stable channel.
-GitHub’s digest checks integrity. It provides no independent publisher signature.
+The direct Python transfers use the system CA bundle
+`/etc/ssl/certs/ca-certificates.crt`, no proxies, credential files or
+ambient trust overrides. The API stays on `api.github.com`. Release and
+verifier downloads stay on `github.com` and `release-assets.githubusercontent.com`.
+Each uses HTTPS, a 10-second socket timeout, at most four redirects and
+a 30-second total process deadline (180 seconds for Cosign). API documents
+and bundles are limited to 1 MiB each, the installer to 256 KiB and the
+CLI to 8 MiB. Private temporary files are removed on return. After a
+forced kill, look for abandoned `buzz-first-install-*`, `buzz-update-*`
+or `buzz-consent-*` directories in temporary storage and `.buzz-verify-*`
+in your home. Check no operation is using them before cleanup.
 
 </details>
 
@@ -256,6 +260,25 @@ Continue with [agent setup](quickstart.md#create-and-configure).
 the version you plan to install. Keep using the same operator, installation
 prefix and state directories.
 
+### Move to signed releases
+
+Versions through v0.18.0 cannot check publisher signatures. Their built-in
+updater and previously saved installers continue to rely on GitHub digests.
+Decline an old offer. Finish the preparations below, then use the current
+[README command](../README.md#install-the-cli) **once** as the same operator
+with your original paths. Keep the old installation in place. You can
+append `--skip-dependencies` to leave optional tools alone. Your update
+preference, running workers and private files stay in place.
+
+Until the first signed publication, the reviewed installer also recognizes
+the exact v0.18.0 assets by pinned tag, commit, IDs, sizes and hashes.
+It describes this exception in the terminal. It does not turn that release
+into a signed one. The exception expires with the installer version change.
+The new updater always requires both signatures for a newer release.
+After the transition use `buzz-server update` normally.
+
+### Prepare your agents
+
 1. **Finish work in progress with the CLI you started with.** Run
    `buzz-server` to find pending setup. For an approved setup, use
    `buzz-server setup scout` with your ID until the agent is saved and
@@ -354,8 +377,8 @@ setup stay free of update prompts. All three streams (stdin, stdout and
 stderr) must be terminals, so offers
 skip JSON and redirected invocations and avoid interrupting scripts.
 Only `y` or `yes` (case insensitive, surrounding whitespace ignored) accepts;
-EOF and every other answer decline. The exact checked version, asset ID, digest
-and size bind the download. The first eligible command checks when due. That
+EOF and every other answer decline. The exact checked version, commit, asset IDs, digests
+and sizes bind the download. The first eligible command checks when due. That
 metadata attempt starts the 24-hour interval even if you decline, an outage
 prevents a result, or the CLI is already current. `buzz-server update` checks
 immediately regardless of the interval or offer preference. If a confirmed update
@@ -370,9 +393,8 @@ installation bindings also skip offers.
 Accepted activation executes the verified immutable new zipapp with the original
 arguments once. It does not restart workers. Exec failure reports a command error
 without dispatching the old CLI; the verified active pointer remains committed,
-so retry the command through the launcher. Only accept if you trust everyone who
-can publish releases in the repository to run code as this Linux account. The
-asset digest checks bytes against GitHub metadata, not an independent signature.
+so retry the command through the launcher. Check [what publisher verification establishes](#verify-the-download) before
+trusting code to run as this Linux account.
 
 The stable launcher resolves an immutable versioned zipapp before execution.
 Activation replaces one symlink; foreground upgrades never restart live agents.

@@ -1,0 +1,282 @@
+name: Publish signed Buzz Server
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Full approved main commit for the existing release tag
+        required: true
+        type: string
+      cli_sha256:
+        description: Reviewed SHA-256 of buzz-server.pyz
+        required: true
+        type: string
+      installer_sha256:
+        description: Reviewed SHA-256 of install-buzz-server.py
+        required: true
+        type: string
+      publish:
+        description: Exact approval for this version, commit and public Sigstore metadata from docs/releasing.md
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: publish-buzz-server
+  cancel-in-progress: false
+
+env:
+  CLI_SHA256: ${{ inputs.cli_sha256 }}
+  INSTALLER_SHA256: ${{ inputs.installer_sha256 }}
+
+jobs:
+  build:
+    if: github.repository == 'j2-ms/buzz-server' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      # Repeat the live checks immediately before signing and publishing.
+      # Neither privileged job checks out the project or runs its code.
+      - &authorize
+        name: Check consent, independent review, main CI and the existing release tag
+        shell: /usr/bin/python3 -IB {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+          CONSENT: ${{ inputs.publish }}
+        run: |
+          import json
+          import re
+          import subprocess
+          from os import environ as env
+
+          repo = 'j2-ms/buzz-server'
+          tag, commit = env['GITHUB_REF_NAME'], env['GITHUB_SHA']
+
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit(message)
+
+          def version(name):
+              require(re.fullmatch(r'v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}', name),
+                      'Expected a stable numeric vX.Y.Z tag.')
+              return tuple(map(int, name[1:].split('.')))
+
+          def api(path, *, pages=False):
+              options = ['--paginate', '--slurp'] if pages else []
+              data = json.loads(subprocess.check_output(['gh', 'api', *options, f'repos/{repo}/{path}'], timeout=60))
+              if not pages:
+                  return data
+              require(data and all(isinstance(page, list) for page in data), 'Incomplete GitHub response.')
+              return [row for page in data for row in page]
+
+          require(env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and env['GITHUB_REPOSITORY'] == repo
+                  and env['GITHUB_REF_TYPE'] == 'tag' and env['GITHUB_REF'] == f'refs/tags/{tag}'
+                  and env['GITHUB_WORKFLOW_REF'] == f'{repo}/.github/workflows/release.yml@refs/tags/{tag}',
+                  'Dispatch the release workflow on the approved tag.')
+          require(version(tag) > (0, 18, 0), 'Use a new version after the last unsigned release.')
+          require(re.fullmatch('[0-9a-f]{40}', commit) and commit == env['REVIEWED_COMMIT']
+                  and env['CONSENT'] == f'publish {tag} at {commit} with public Sigstore metadata',
+                  'Approval must name the exact tag, revision and public signing operation.')
+          require(all(re.fullmatch('[0-9a-f]{64}', env[key]) for key in ('CLI_SHA256', 'INSTALLER_SHA256')),
+                  'Supply both reviewed SHA-256 digests.')
+
+          pulls = [pr for pr in api(f'commits/{commit}/pulls', pages=True)
+                   if pr['merged_at'] and pr['merge_commit_sha'] == commit
+                   and pr['base']['ref'] == 'main' and pr['base']['repo']['full_name'] == repo]
+          require(len(pulls) == 1, 'Expected one merged release PR on main.')
+          pr = pulls[0]
+          head = pr['head']['sha']
+          require(re.fullmatch('[0-9a-f]{40}', head) and type(pr['number']) is int, 'Invalid release PR.')
+          reviews = {}
+          for review in api(f"pulls/{pr['number']}/reviews", pages=True):
+              # GitHub lists reviews chronologically. A comment is not a decision.
+              who, state = review['user']['id'], review['state']
+              if (who != pr['user']['id'] and review['author_association'] in ('OWNER', 'MEMBER', 'COLLABORATOR')
+                      and state in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED')):
+                  reviews[who] = review
+          require(any(r['state'] == 'APPROVED' and r['commit_id'] == head and r['submitted_at'] <= pr['merged_at']
+                      for r in reviews.values()) and not any(r['state'] == 'CHANGES_REQUESTED' for r in reviews.values()),
+                  'The final PR commit needs independent approval before merge.')
+          tree = api(f'git/commits/{head}')['tree']['sha']
+          require(re.fullmatch('[0-9a-f]{40}', tree) and tree == api(f'git/commits/{commit}')['tree']['sha'],
+                  'The merged tree differs from the reviewed tree.')
+          runs = api(f'actions/workflows/verify.yml/runs?branch=main&event=push&head_sha={commit}&per_page=1')['workflow_runs']
+          require(runs and runs[0]['head_sha'] == commit and runs[0]['head_branch'] == 'main'
+                  and runs[0]['event'] == 'push' and runs[0]['status'] == 'completed' and runs[0]['conclusion'] == 'success',
+                  'Verify must pass for the approved push to main.')
+          for release in api('releases?per_page=100', pages=True):
+              require(release['tag_name'] != tag, 'A release or draft already uses this tag.')
+              require(type(release['draft']) is bool and type(release['prerelease']) is bool,
+                      'Cannot determine an earlier release channel.')
+              if release['draft'] is False and release['prerelease'] is False:
+                  require(version(release['tag_name']) < version(tag), 'A newer stable release already exists.')
+          require(api('branches/main')['commit']['sha'] == commit, 'The approved main commit changed.')
+          require(all(row['ref'] != f'refs/heads/{tag}' for row in api(f'git/matching-refs/heads/{tag}')),
+                  'A branch has the same name as the release tag.')
+          ref = api(f'git/ref/tags/{tag}')
+          require(ref['ref'] == f'refs/tags/{tag}' and ref['object']['type'] == 'commit' and ref['object']['sha'] == commit,
+                  'The existing lightweight tag must name the approved commit.')
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the public installer pin and reproduce the reviewed build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" != 0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version=${GITHUB_REF_NAME#v}
+          url=https://raw.githubusercontent.com/j2-ms/buzz-server/main/buzz_server/bootstrap.py
+          grep -Fq "$url" README.md
+          grep -Fq "$INSTALLER_SHA256" README.md
+          curl -qfsS --proto '=https' --max-time 90 --max-filesize 262144 "$url" | cmp - buzz_server/bootstrap.py
+          mkdir dist
+          cp buzz_server/bootstrap.py dist/install-buzz-server.py
+          test "$(/usr/bin/python3 -B entry.py --version)" = "$version"
+          test "$(/usr/bin/python3 -IB dist/install-buzz-server.py --version)" = "$version"
+          for out in dist/buzz-server.pyz "$RUNNER_TEMP/rebuild.pyz"; do
+            timeout 60s /usr/bin/python3 -B scripts/build_release.py --version "$version" --output "$out"
+          done
+          cmp dist/buzz-server.pyz "$RUNNER_TEMP/rebuild.pyz"
+          test "$(/usr/bin/python3 -IB dist/buzz-server.pyz --version)" = "$version"
+      - &check_bytes
+        name: Match the approved CLI, installer and deterministic checksum
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in buzz-server.pyz buzz-server.pyz.sha256 install-buzz-server.py; do
+            [[ -f "$file" && -s "$file" && ! -L "$file" ]]
+          done
+          printf '%s  buzz-server.pyz\n%s  install-buzz-server.py\n' "$CLI_SHA256" "$INSTALLER_SHA256" | sha256sum -c --strict -
+          sha256sum buzz-server.pyz | cmp - buzz-server.pyz.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: build-${{ github.run_attempt }}
+          path: |
+            dist/buzz-server.pyz
+            dist/buzz-server.pyz.sha256
+            dist/install-buzz-server.py
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      id-token: write
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: dist
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Check Cosign v3.1.7 for Linux amd64
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 147611357 \
+            https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 -o cosign
+          echo '51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign' | sha256sum -c -
+          chmod 700 cosign
+      - *authorize
+      - *check_bytes
+      - name: Sign and verify both files under this release identity
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in buzz-server.pyz install-buzz-server.py; do
+            [[ ! -e "$file.sigstore.json" && ! -L "$file.sigstore.json" ]]
+            "$RUNNER_TEMP/cosign" sign-blob --yes --bundle "$file.sigstore.json" "$file"
+            "$RUNNER_TEMP/cosign" verify-blob --bundle "$file.sigstore.json" \
+              --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-github-workflow-sha "$GITHUB_SHA" \
+              --certificate-github-workflow-trigger workflow_dispatch "$file"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: signed-${{ github.run_attempt }}
+          path: |
+            dist/buzz-server.pyz
+            dist/buzz-server.pyz.sha256
+            dist/install-buzz-server.py
+            dist/buzz-server.pyz.sigstore.json
+            dist/install-buzz-server.py.sigstore.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    steps:
+      - &signed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          path: dist
+          merge-multiple: true
+          digest-mismatch: error
+      - *authorize
+      - *check_bytes
+      - name: Publish the exact signed release once
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in buzz-server.pyz.sigstore.json install-buzz-server.py.sigstore.json; do
+            [[ -f "$file" && -s "$file" && ! -L "$file" ]]
+          done
+          source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --verify-tag --latest --title "Buzz Server $GITHUB_REF_NAME" \
+            --notes "[Install the CLI](https://github.com/j2-ms/buzz-server#install-the-cli) · [Before upgrading]($source/docs/releases.md#before-upgrading) · [Verify the download]($source/docs/releases.md#verify-the-download)" \
+            --generate-notes buzz-server.pyz buzz-server.pyz.sha256 install-buzz-server.py \
+            buzz-server.pyz.sigstore.json install-buzz-server.py.sigstore.json
+
+  verify:
+    needs: [sign, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - *signed
+      - name: Compare all anonymous downloads and install in a fresh home
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" != 0
+          env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            timeout 480s /usr/bin/python3 -IB scripts/check_public_release.py "$GITHUB_REF_NAME" "$GITHUB_SHA" dist

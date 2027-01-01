@@ -28,23 +28,33 @@ def offline(event, args):
         raise RuntimeError("Unexpected socket operation during the offline upgrade trial")
 
 
-def baseline(directory):
+def baseline(directory, version=OLD, commit=COMMIT, published=PUBLISHED):
     """Rebuild from the pinned local commit. Never fetch a release or execute a moving tag."""
-    tree = subprocess.run(["/usr/bin/git", "archive", "--format=zip", COMMIT, "entry.py", "buzz_server",
+    tree = subprocess.run(["/usr/bin/git", "archive", "--format=zip", commit, "entry.py", "buzz_server",
                            "scripts/build_release.py", "scripts/bootstrap.py"], cwd=SOURCE,
                           check=True, capture_output=True, timeout=15).stdout
     with zipfile.ZipFile(io.BytesIO(tree)) as archive:
         archive.extractall(directory)
     (directory / BOOTSTRAP).write_bytes((directory / "scripts/bootstrap.py").read_bytes())
-    subprocess.run([*PYTHON, directory / "scripts/build_release.py", "--version", OLD,
+    subprocess.run([*PYTHON, directory / "scripts/build_release.py", "--version", version,
                     "--output", directory / ARCHIVE], cwd=directory, check=True, timeout=15)
-    for name, expected in PUBLISHED.items():
+    for name, expected in published.items():
         assert hashlib.sha256((directory / name).read_bytes()).hexdigest() == expected
 
 
 def local_release(module, candidate, version, invoke, *, corrupt=False):
-    """Substitute only the two network responses. Keep the distribution checks intact."""
+    """Substitute network responses and, for the new installer, a fixture verifier."""
     payload = (candidate / ARCHIVE).read_bytes()
+    if hasattr(module, "verify_signature"):
+        sys.path.insert(0, str(SOURCE / "tests"))
+        from fixture_release import SignedRelease
+
+        signed = SignedRelease(payload, version, (candidate / BOOTSTRAP).read_bytes())
+        signed.pin(module)
+        module.fetch = signed.fetch
+        result = invoke()
+        assert len(signed.requests) == 7
+        return result
     url = f"https://github.com/j2-ms/buzz-server/releases/download/v{version}/{ARCHIVE}"
     metadata = dict(tag_name="v" + version, draft=False, prerelease=False, assets=[dict(
         name=ARCHIVE, id=73, size=len(payload), browser_download_url=url,
@@ -110,6 +120,9 @@ def child(action, candidate, version):
     sys.path.insert(0, str(archive))
     sys.argv = [str(archive), "--json", "update"]
     from buzz_server import __version__, cli, release
+    if action == "seed-unsigned":
+        assert __version__ == "0.18.0"
+        return agent(True)
     assert __version__ == (version if action == "read" else OLD)
     assert release.__loader__.archive == str(archive) and release.location() == archive.parents[2]
     if action in ("seed", "read"):
@@ -147,6 +160,43 @@ def snapshot(root):
             value = hashlib.sha256(path.read_bytes()).digest() if path.is_file() else None
         result[path.relative_to(root)] = (info.st_mode, value)
     return result
+
+
+def transition(root, candidate):
+    """Return as a v0.18.0 operator via the pinned installer, without using the old updater."""
+    previous = root / "unsigned"
+    baseline(previous, "0.18.0", "4b0703aa67799eb1334723f0f85b8a62c03fc779", {
+        ARCHIVE: "880a42864a652a251b51a5b25fdd48c1ef32befe7f96a3dafb5b2d7a8a22fd06",
+        BOOTSTRAP: "4fee752b474904a9b24743b7871884620086dc52530b03ecba52d0e2ab31cedf"})
+    home = root / "transition"
+    home.mkdir()
+    prefix = home / ".local/buzz-server-cli"
+    state = home / ".local/share/buzz-server"
+    launcher = home / ".local/bin/buzz-server"
+    installer = (candidate / BOOTSTRAP).read_text()
+    version = run(home, [*PYTHON, candidate / ARCHIVE, "--version"]).decode().strip()
+    if version == "0.18.0":
+        # Before a release PR, exercise the version boundary using synthetic files.
+        candidate = root / "synthetic"
+        candidate.mkdir()
+        version = "0.19.0"
+        (candidate / BOOTSTRAP).write_text(installer.replace("__version__ = '0.18.0'", "__version__ = '0.19.0'"))
+        subprocess.run([*PYTHON, SOURCE / "scripts/build_release.py", "--version", version,
+                        "--output", candidate / ARCHIVE], check=True, timeout=15)
+    probe = [*PYTHON, __file__, "--disposable", "--candidate", candidate, "--child", version]
+    run(home, [*PYTHON, previous / ARCHIVE, "--json", "install", "--prefix", prefix, "--skip-dependencies"], "install")
+    assert run(home, [launcher, "--version"]).strip() == b"0.18.0"
+    assert not run(home, [launcher, "--json", "update", "--auto", "off"], "update")["auto_update"]
+    assert not run(home, [*probe, "seed-unsigned"])
+    original = snapshot(state)
+    installed = run(home, [*probe, "new-installer"], "install")
+    assert installed["version"] == version and not installed["workers_restarted"]
+    assert run(home, [launcher, "--version"]).strip() == version.encode()
+    assert (prefix / "active/app.pyz").read_bytes() == (candidate / ARCHIVE).read_bytes()
+    assert json.loads((prefix / "installation.json").read_bytes())["auto_update"] is False
+    assert not run(home, [*probe, "read"])
+    assert snapshot(state) == original
+    print("PASS v0.18.0 transition via the new installer retained identity, private state and update preference")
 
 
 def trial(root, candidate):
@@ -198,3 +248,4 @@ if __name__ == "__main__":
         sys.exit(child(args.child[1], args.candidate, args.child[0]))
     with tempfile.TemporaryDirectory(prefix="buzz-upgrade-", dir="/tmp") as private:
         trial(Path(private), args.candidate.resolve(strict=True))
+        transition(Path(private), args.candidate.resolve(strict=True))
