@@ -203,7 +203,7 @@ def render(data):
     report.field("Buzz key", data["identity"], literal=True)
     if step == "preview":
         report.field("Owner", data["owner"], literal=True)
-        report.field("Channel", data["channel"])
+        report.field("Channel", data["channel"], literal=True)
         report.field("Senders", terminal.sender_access(data["sender_policy"]))
         report.line(f"Pi sessions by {data['session_policy']}")
         report.line(f"Automatic core memory injection {'on' if data['memory_enabled'] else 'off'}")
@@ -220,8 +220,8 @@ def render(data):
         report.field("Signed reply", data["reply_event"], literal=True)
     if "receipt" in data:
         report.section("Receipt")
-        report.field("Attempt", data["attempt"])
-        report.field("Destination fingerprint", data["destination"][:16])
+        report.field("Attempt", data["attempt"], literal=True)
+        report.field("Destination fingerprint", data["destination"][:16], literal=True)
         report.line("Last recorded on this host. Check the service and other copies separately.")
     report.section("Next steps")
     report.line(data["next"])

@@ -156,11 +156,12 @@ class TerminalTests(unittest.TestCase):
                   "origin": {"kind": "local", "additions": 0}, "prompt_bytes": 10,
                   "prompt_sha256": "01" * 32, "check": "02" * 32,
                   "next": "buzz-server create hollis --account ACCOUNT --config 'path with spaces'"}
+        ident = "hollis-" + "a" * 33
         removal = {"step": "preview", "changed": False, "host": "fixture", "account": "buzz-hollis", "uid": 1001,
-                   "id": "hollis", "identity": "cd" * 32, "selected": {"key": 1}, "remaining": {"key": 1},
+                   "id": ident, "identity": "cd" * 32, "selected": {"key": 1}, "remaining": {"key": 1},
                    "retained": ["Work files"], "outside_verification": ["Community messages"],
-                   "next": "buzz-server purge remove hollis --confirm-key " + "cd" * 32}
-        for width in (44, 80):
+                   "next": f"buzz-server purge remove {ident} --confirm-key " + "cd" * 32}
+        for width in (32, 44, 80):
             with self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)):
                 review = cli.render("inputs", inputs)
                 self.assertIn("\x1b[1;36mPrivate instructions\x1b[0m", review)
@@ -169,6 +170,7 @@ class TerminalTests(unittest.TestCase):
                 for field in ("config_path", "next"):
                     self.assertIn("  " + inputs[field], review.splitlines())
                 preview = cli.render("purge", removal)
+                self.assertIn(ident, preview.splitlines())
                 self.assertIn(removal["identity"], preview.splitlines())
                 self.assertIn("  " + removal["next"], preview.splitlines())
                 warning = preview.split("\x1b[1;33m! ")[-1].split("\x1b[0m")[0]

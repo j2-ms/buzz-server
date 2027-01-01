@@ -1,4 +1,5 @@
 """Destination CLI and interlocks using synthetic NSS, worker, relay and system manager."""
+import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -71,6 +72,21 @@ class AdoptionTests(unittest.TestCase):
         doc = read_json(self.manifest)
         self.assertEqual(doc["session_policy"], "thread")
         self.assertIs(doc["memory_enabled"], False)
+
+    def test_preview_and_receipt_keep_identifiers_on_their_own_lines(self):
+        for width in (32, 44, 80):
+            with (self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)),
+                  patch("sys.stdin.isatty", return_value=True)):
+                lines = self.call("preview", *self.options, structured=False).splitlines()
+                self.assertIn(CHANNEL, lines)
+                self.assertIn(self.key, lines)
+        staged = self.stage()
+        for width in (32, 44, 80):
+            with (self.subTest(width=width), patch.dict(os.environ, COLUMNS=str(width)),
+                  patch("sys.stdin.isatty", return_value=True)):
+                lines = self.call("status", structured=False).splitlines()
+                self.assertIn(staged["attempt"], lines)
+                self.assertIn(staged["destination"][:16], lines)
 
     def test_offline_preview_and_status_explain_scope_and_next_actions(self):
         with patch.object(release, "before_command") as offers:

@@ -292,7 +292,7 @@ def render(data):
     summary = terminal.Report(status[data["step"]], "success" if data["step"] == "complete" else "warning")
     summary.field("Host", data["host"], literal=True)
     summary.field("Account", f"{data['account']} (UID {data['uid']})")
-    summary.field("Agent", data["id"])
+    summary.field("Agent", data["id"], literal=True)
     summary.line("Full Buzz public key", "heading")
     summary.line(data["identity"], literal=True)
     summary.line("Managed service absent. Automatic starts are off.")
